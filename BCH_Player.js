@@ -1,0 +1,1985 @@
+// ==UserScript==
+// @name         Bandcamp Persistent Hybrid Player
+// @namespace    https://github.com/ArchKaine
+// @version      1.3.0
+// @description  Single-stream persistent Bandcamp player that always displays the currently playing song, adapts to page colors, and supports whole-discography playback.
+// @match        *://*.bandcamp.com/*
+// @match        *://bandcamp.com/*
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_deleteValue
+// @grant        GM_addValueChangeListener
+// @grant        GM_xmlhttpRequest
+// @connect      bandcamp.com
+// @connect      *.bandcamp.com
+// @connect      bcbits.com
+// @connect      *.bcbits.com
+// @run-at       document-idle
+// ==/UserScript==
+
+(() => {
+  'use strict';
+
+  const STORAGE_KEY = 'bc_persistent_player_state_v3';
+  const PREFS_KEY = 'bc_persistent_player_prefs_v3';
+  const TAB_ID = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const STALE_STATE_MS = 4 * 60 * 60 * 1000; // 4 hours
+
+  let lastUserGestureAt = 0;
+  let lastClickedElement = null;
+  let basePageTitle = document.title;
+  let state = null;
+  let prefs = Object.assign(
+    { volume: 0.85, muted: false, collapsed: false },
+    GM_getValue(PREFS_KEY, {})
+  );
+  let ui = null;
+  let audio = null;
+  let prebufferAudio = null;
+  let prebufferedUrl = '';
+  let isQueueOpen = false;
+  let isRefreshingTokens = false;
+  let isLoadingDiscog = false;
+  let discogAbortController = null;
+  let lastPersistSaveAt = 0;
+  let pendingAutoplayResume = false;
+  let lastThemeSig = '';
+  let themeObserver = null;
+  let themeApplyTimer = null;
+  const pingedTrackIds = new Set();
+
+  // ---------------------------------------------------------------------------
+  // 1. User Gesture & Click-Target Tracking
+  // ---------------------------------------------------------------------------
+  const recordGesture = (e) => {
+    if (e && e.isTrusted) {
+      lastUserGestureAt = Date.now();
+      if (e.target instanceof Element) {
+        lastClickedElement = e.target;
+      }
+    }
+  };
+
+  document.addEventListener('pointerdown', recordGesture, true);
+  document.addEventListener('click', recordGesture, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.isTrusted && (e.key === ' ' || e.key === 'Enter')) {
+      lastUserGestureAt = Date.now();
+      if (e.target instanceof Element) {
+        lastClickedElement = e.target;
+      }
+    }
+  }, true);
+
+  function hasRecentUserGesture(windowMs = 3500) {
+    return Date.now() - lastUserGestureAt <= windowMs;
+  }
+
+  function isTypingTarget(target) {
+    if (!(target instanceof Element)) return false;
+    const tag = target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    return Boolean(target.isContentEditable || target.closest('[contenteditable="true"]'));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 2. Kill Bandcamp's Native Stream at Prototype Level (Single-Stream Lock)
+  // ---------------------------------------------------------------------------
+  function neutralizeNativeAudio(el) {
+    if (!el || el === audio || el === prebufferAudio) return;
+    try {
+      el.pause();
+      el.muted = true;
+      el.removeAttribute('src');
+      el.querySelectorAll?.('source')?.forEach((s) => s.remove());
+      el.load();
+    } catch (_) {}
+  }
+
+  const nativePlay = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function (...args) {
+    if (this instanceof HTMLAudioElement && this !== audio && this !== prebufferAudio) {
+      const nativeSrc = this.currentSrc || this.src || '';
+      const startOffset = this.currentTime || 0;
+
+      neutralizeNativeAudio(this);
+
+      if (hasRecentUserGesture()) {
+        takeOverFromNativeStream(nativeSrc, startOffset);
+      }
+      return Promise.resolve();
+    }
+    return nativePlay.apply(this, args);
+  };
+
+  document.addEventListener('play', (e) => {
+    const target = e.target;
+    if (!(target instanceof HTMLAudioElement)) return;
+    if (target === audio || target === prebufferAudio) return;
+
+    const nativeSrc = target.currentSrc || target.src || '';
+    const startOffset = target.currentTime || 0;
+    neutralizeNativeAudio(target);
+
+    if (hasRecentUserGesture()) {
+      takeOverFromNativeStream(nativeSrc, startOffset);
+    }
+  }, true);
+
+  function takeOverFromNativeStream(nativeSrc, startOffset = 0) {
+    cancelDiscographyLoad();
+
+    const clickedEl = lastClickedElement;
+    const pageRelease = extractPageReleaseData(document, location.href);
+    const contextRelease = extractContextualTrackData(nativeSrc, clickedEl);
+
+    // Prefer full album tracklist when we're actually on that album/track page;
+    // otherwise (Discover / Collection / Fan Feed) use the clicked item's metadata.
+    const isAlbumOrTrackPage = Boolean(pageRelease && /^\/(album|track)\//i.test(location.pathname));
+    const releaseData = isAlbumOrTrackPage
+      ? pageRelease
+      : (contextRelease || pageRelease);
+
+    if (!releaseData || !releaseData.tracks.length) return;
+
+    const trackIdx = findMatchingTrackIndex(releaseData.tracks, nativeSrc, clickedEl);
+
+    if (
+      state &&
+      state.tracks[state.currentIndex]?.id === releaseData.tracks[trackIdx]?.id &&
+      audio &&
+      !audio.paused &&
+      Math.abs((audio.currentTime || 0) - startOffset) < 1.2
+    ) {
+      return;
+    }
+
+    state = {
+      tracks: releaseData.tracks,
+      currentIndex: trackIdx,
+      currentTime: startOffset,
+      isPlaying: true,
+      isDiscography: false,
+      updatedAt: Date.now(),
+      ownerTabId: TAB_ID
+    };
+
+    loadTrack(trackIdx, true, startOffset);
+
+    // Re-check MediaSession / active DOM nodes after Bandcamp's click handler finishes updating labels
+    if (!isAlbumOrTrackPage) {
+      setTimeout(() => enrichActiveTrackMetadata(nativeSrc, clickedEl), 120);
+      setTimeout(() => enrichActiveTrackMetadata(nativeSrc, clickedEl), 450);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3. Page Color Scheme Extraction, RGBA Tinting & Contrast Math
+  // ---------------------------------------------------------------------------
+  function parseCssColor(raw) {
+    if (!raw || typeof raw !== 'string') return null;
+    const str = raw.trim().toLowerCase();
+    if (!str || str === 'transparent' || str === 'inherit' || str === 'initial') return null;
+
+    const rgbaMatch = str.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/);
+    if (rgbaMatch) {
+      const a = rgbaMatch[4] !== undefined ? parseFloat(rgbaMatch[4]) : 1;
+      if (a <= 0.05) return null;
+      return {
+        r: Math.round(Number(rgbaMatch[1])),
+        g: Math.round(Number(rgbaMatch[2])),
+        b: Math.round(Number(rgbaMatch[3])),
+        a
+      };
+    }
+
+    const hexMatch = str.match(/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i);
+    if (hexMatch) {
+      let hex = hexMatch[1];
+      if (hex.length === 3) {
+        hex = hex.split('').map((c) => c + c).join('');
+      }
+      const num = parseInt(hex.slice(0, 6), 16);
+      const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1;
+      if (a <= 0.05) return null;
+      return {
+        r: (num >> 16) & 255,
+        g: (num >> 8) & 255,
+        b: num & 255,
+        a
+      };
+    }
+
+    return null;
+  }
+
+  function toRgba(c, alpha = 1) {
+    if (!c) return `rgba(29, 160, 195, ${alpha})`;
+    return `rgba(${c.r}, ${c.g}, ${c.b}, ${alpha})`;
+  }
+
+  function getLuminance(c) {
+    if (!c) return 0;
+    const channel = (v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b);
+  }
+
+  function mixColors(c1, c2, weight = 0.5) {
+    const w = Math.max(0, Math.min(1, weight));
+    return {
+      r: Math.round(c1.r * (1 - w) + c2.r * w),
+      g: Math.round(c1.g * (1 - w) + c2.g * w),
+      b: Math.round(c1.b * (1 - w) + c2.b * w),
+      a: 1
+    };
+  }
+
+  function pickFirstOpaqueBg(selectors) {
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      if (!el) continue;
+      const parsed = parseCssColor(getComputedStyle(el).backgroundColor);
+      if (parsed && parsed.a >= 0.85) return parsed;
+    }
+    return null;
+  }
+
+  function pickFirstColor(selectors, prop = 'color') {
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      if (!el) continue;
+      const parsed = parseCssColor(getComputedStyle(el)[prop]);
+      if (parsed) return parsed;
+    }
+    return null;
+  }
+
+  function extractPageTheme() {
+    const surfaceBg =
+      pickFirstOpaqueBg(['#centerWrapper', '#pgBd', '.discover-detail', 'main', 'body']) ||
+      { r: 27, g: 29, b: 33, a: 1 };
+
+    const outerBg = pickFirstOpaqueBg(['body', 'html']) || surfaceBg;
+    const isDark = getLuminance(surfaceBg) < 0.42;
+
+    const rawText =
+      pickFirstColor(['#centerWrapper', '#pgBd', '#name-section h2.trackTitle', 'body'], 'color') ||
+      (isDark ? { r: 241, g: 243, b: 245, a: 1 } : { r: 24, g: 26, b: 30, a: 1 });
+
+    const textLum = getLuminance(rawText);
+    const surfLum = getLuminance(surfaceBg);
+    const contrastRatio = (Math.max(textLum, surfLum) + 0.05) / (Math.min(textLum, surfLum) + 0.05);
+    const textColor = contrastRatio >= 3.2
+      ? rawText
+      : (isDark ? { r: 243, g: 244, b: 246, a: 1 } : { r: 20, g: 22, b: 26, a: 1 });
+
+    const accent =
+      pickFirstColor(['#name-section h3 a', '#pgBd a', '#centerWrapper a', '.follow-unfollow', 'a'], 'color') ||
+      pickFirstColor(['.playbutton'], 'backgroundColor') ||
+      { r: 29, g: 160, b: 195, a: 1 };
+
+    const accentFg = getLuminance(accent) > 0.48
+      ? { r: 15, g: 18, b: 22, a: 1 }
+      : { r: 255, g: 255, b: 255, a: 1 };
+
+    const drawerBg = mixColors(surfaceBg, outerBg, 0.45);
+    const mutedText = mixColors(textColor, surfaceBg, 0.36);
+    const borderColor = mixColors(textColor, surfaceBg, 0.76);
+    const hoverBg = isDark
+      ? mixColors(surfaceBg, { r: 255, g: 255, b: 255, a: 1 }, 0.09)
+      : mixColors(surfaceBg, { r: 0, g: 0, b: 0, a: 1 }, 0.06);
+    const trackBg = isDark
+      ? mixColors(surfaceBg, { r: 255, g: 255, b: 255, a: 1 }, 0.18)
+      : mixColors(surfaceBg, { r: 0, g: 0, b: 0, a: 1 }, 0.15);
+
+    return {
+      bg: toRgba(surfaceBg, 0.97),
+      drawerBg: toRgba(drawerBg, 0.98),
+      text: toRgba(textColor, 1),
+      muted: toRgba(mutedText, 1),
+      border: toRgba(borderColor, 0.55),
+      hover: toRgba(hoverBg, 1),
+      track: toRgba(trackBg, 1),
+      accent: toRgba(accent, 1),
+      accentFg: toRgba(accentFg, 1),
+      accentTint: toRgba(accent, 0.18),
+      accentBorder: toRgba(accent, 0.55),
+      shadow: isDark ? '0 -4px 22px rgba(0, 0, 0, 0.52)' : '0 -4px 18px rgba(0, 0, 0, 0.15)'
+    };
+  }
+
+  function applyPageTheme(force = false) {
+    const theme = extractPageTheme();
+    const sig = JSON.stringify(theme);
+    if (!force && sig === lastThemeSig) return;
+    lastThemeSig = sig;
+
+    if (ui?.host) {
+      const s = ui.host.style;
+      s.setProperty('--bc-bg', theme.bg);
+      s.setProperty('--bc-drawer-bg', theme.drawerBg);
+      s.setProperty('--bc-text', theme.text);
+      s.setProperty('--bc-muted', theme.muted);
+      s.setProperty('--bc-border', theme.border);
+      s.setProperty('--bc-hover', theme.hover);
+      s.setProperty('--bc-track', theme.track);
+      s.setProperty('--bc-accent', theme.accent);
+      s.setProperty('--bc-accent-fg', theme.accentFg);
+      s.setProperty('--bc-accent-tint', theme.accentTint);
+      s.setProperty('--bc-accent-border', theme.accentBorder);
+      s.setProperty('--bc-shadow', theme.shadow);
+    }
+
+    const headerBtn = document.getElementById('bc-header-discog-btn');
+    if (headerBtn) {
+      headerBtn.style.background = theme.accent;
+      headerBtn.style.color = theme.accentFg;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4. Observer Isolation
+  // ---------------------------------------------------------------------------
+  function withObserverPaused(fn) {
+    if (themeObserver) themeObserver.disconnect();
+    try {
+      return fn();
+    } finally {
+      startThemeObserver();
+    }
+  }
+
+  function startThemeObserver() {
+    if (!themeObserver) {
+      themeObserver = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          if (m.target === ui?.host || ui?.host?.contains(m.target)) return;
+          if (m.target?.id === 'bc-header-discog-btn') return;
+          if (m.target?.nodeName === 'TITLE' || m.target?.parentNode?.nodeName === 'TITLE') return;
+        }
+        clearTimeout(themeApplyTimer);
+        themeApplyTimer = setTimeout(() => applyPageTheme(false), 140);
+      });
+    }
+    if (document.head) {
+      themeObserver.observe(document.head, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['href', 'disabled']
+      });
+    }
+    if (document.body) {
+      themeObserver.observe(document.body, {
+        attributes: true,
+        attributeFilter: ['class', 'style']
+      });
+    }
+  }
+
+  function stopThemeObserver() {
+    clearTimeout(themeApplyTimer);
+    if (themeObserver) {
+      themeObserver.disconnect();
+      themeObserver = null;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5. Release, Contextual Feed/Discover & Discography Extraction
+  // ---------------------------------------------------------------------------
+  function extractPageReleaseData(doc = document, sourceUrl = location.href) {
+    try {
+      const tralbumEl = doc.querySelector('script[data-tralbum]');
+      if (tralbumEl) {
+        const raw = tralbumEl.getAttribute('data-tralbum');
+        const tralbum = JSON.parse(raw);
+
+        let bandData = {};
+        const bandEl = doc.querySelector('script[data-band]');
+        if (bandEl) {
+          try {
+            bandData = JSON.parse(bandEl.getAttribute('data-band') || '{}');
+          } catch (_) {}
+        }
+
+        const artist =
+          tralbum.artist ||
+          bandData.name ||
+          doc.querySelector('#name-section h3 a, #name-section h3 span')?.textContent?.trim() ||
+          'Unknown Artist';
+        const albumTitle =
+          tralbum.current?.title ||
+          doc.querySelector('#name-section h2.trackTitle')?.textContent?.trim() ||
+          'Bandcamp Release';
+        const artUrl = tralbum.art_id
+          ? `https://f4.bcbits.com/img/a${tralbum.art_id}_16.jpg`
+          : (doc.querySelector('#tralbumArt img')?.src || '');
+        const canonicalUrl = tralbum.url || sourceUrl.split('#')[0];
+        const bandId = tralbum.current?.band_id || bandData.id || null;
+        const tralbumId = tralbum.id || tralbum.current?.id || null;
+        const tralbumType = tralbum.item_type === 'track' ? 't' : 'a';
+
+        const tracks = (tralbum.trackinfo || [])
+          .filter((t) => t && t.file && t.file['mp3-128'])
+          .map((t, idx) => ({
+            id: String(t.id || `${canonicalUrl}-${idx}`),
+            trackId: t.track_id || t.id || null,
+            bandId,
+            tralbumId,
+            tralbumType,
+            trackNum: t.track_num || idx + 1,
+            title: t.title || `Track ${idx + 1}`,
+            artist: t.artist || artist,
+            albumTitle,
+            artUrl,
+            streamUrl: t.file['mp3-128'],
+            duration: Number(t.duration) || 0,
+            pageUrl: t.title_link ? new URL(t.title_link, canonicalUrl).href : canonicalUrl,
+            releaseUrl: canonicalUrl
+          }));
+
+        if (tracks.length > 0) {
+          return { artist, albumTitle, artUrl, releaseUrl: canonicalUrl, tracks };
+        }
+      }
+    } catch (err) {
+      console.warn('[BC Persistent Player] Failed to parse data-tralbum:', err);
+    }
+    return null;
+  }
+
+  function cleanMetaText(str) {
+    return (str || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function extractContextualTrackData(nativeSrc, clickedEl) {
+    if (!nativeSrc) return null;
+
+    const ms = navigator.mediaSession?.metadata;
+    const card = clickedEl instanceof Element
+      ? clickedEl.closest(
+          '.discover-item, .collection-item-container, .fan-bio-item, .story, .track_row_view, .mplayer, .carousel-player, .discover-player, #collection-player, tr, li, article'
+        )
+      : null;
+
+    const cardTitle = cleanMetaText(
+      card?.querySelector('.track-title, .collection-item-title, .title, .fav-track-title, a[href*="/album/"], a[href*="/track/"]')?.textContent
+    );
+    const cardArtist = cleanMetaText(
+      card?.querySelector('.artist-name, .collection-item-artist, .artist, .subhead a, .by-artist')?.textContent
+    ).replace(/^by\s+/i, '');
+    const cardArt =
+      card?.querySelector('img')?.src || '';
+    const cardLinkEl = card?.querySelector('a[href*="/album/"], a[href*="/track/"]');
+    const releaseUrl = cardLinkEl
+      ? new URL(cardLinkEl.getAttribute('href'), location.href).href.split('#')[0]
+      : location.href.split('#')[0];
+
+    const globalTitle = cleanMetaText(
+      document.querySelector(
+        '.discover-player .track-title, #collection-player .track_title, .track_info .title, .playing .track-title, .current_track .track-title'
+      )?.textContent
+    );
+    const globalArtist = cleanMetaText(
+      document.querySelector(
+        '.discover-player .artist-name, #collection-player .artist, .track_info .artist, #name-section h3 a'
+      )?.textContent
+    ).replace(/^by\s+/i, '');
+    const globalAlbum = cleanMetaText(
+      document.querySelector(
+        '.discover-player .album-title, #collection-player .album_title, #name-section h2.trackTitle'
+      )?.textContent
+    );
+    const globalArt =
+      document.querySelector('.discover-player img, #collection-player img, #tralbumArt img')?.src || '';
+
+    const fallbackPageTitle = cleanMetaText(
+      basePageTitle.replace(/\s*\|\s*Bandcamp.*$/i, '')
+    );
+
+    const title =
+      cleanMetaText(ms?.title) ||
+      globalTitle ||
+      cardTitle ||
+      (!/^(Discover|Your Collection|Feed|Bandcamp)$/i.test(fallbackPageTitle) ? fallbackPageTitle : '') ||
+      'Bandcamp Track';
+
+    const artist =
+      cleanMetaText(ms?.artist) ||
+      globalArtist ||
+      cardArtist ||
+      'Bandcamp Artist';
+
+    const albumTitle =
+      cleanMetaText(ms?.album) ||
+      globalAlbum ||
+      cardTitle ||
+      title;
+
+    const artUrl =
+      (ms?.artwork && ms.artwork.length ? ms.artwork[ms.artwork.length - 1].src : '') ||
+      globalArt ||
+      cardArt ||
+      '';
+
+    return {
+      artist,
+      albumTitle,
+      artUrl,
+      releaseUrl,
+      tracks: [
+        {
+          id: nativeSrc.split('?')[0],
+          trackId: null,
+          bandId: null,
+          tralbumId: null,
+          tralbumType: 't',
+          trackNum: 1,
+          title,
+          artist,
+          albumTitle,
+          artUrl,
+          streamUrl: nativeSrc,
+          duration: 0,
+          pageUrl: releaseUrl,
+          releaseUrl
+        }
+      ]
+    };
+  }
+
+  function enrichActiveTrackMetadata(nativeSrc, clickedEl) {
+    if (!state || !state.tracks?.[state.currentIndex]) return;
+    const current = state.tracks[state.currentIndex];
+    const fresh = extractContextualTrackData(nativeSrc || current.streamUrl, clickedEl)?.tracks?.[0];
+    if (!fresh) return;
+
+    let changed = false;
+    if (fresh.title && fresh.title !== 'Bandcamp Track' && fresh.title !== current.title) {
+      current.title = fresh.title;
+      changed = true;
+    }
+    if (fresh.artist && fresh.artist !== 'Bandcamp Artist' && fresh.artist !== current.artist) {
+      current.artist = fresh.artist;
+      changed = true;
+    }
+    if (fresh.albumTitle && fresh.albumTitle !== 'Bandcamp Track' && fresh.albumTitle !== current.albumTitle) {
+      current.albumTitle = fresh.albumTitle;
+      changed = true;
+    }
+    if (fresh.artUrl && fresh.artUrl !== current.artUrl) {
+      current.artUrl = fresh.artUrl;
+      changed = true;
+    }
+    if (fresh.releaseUrl && fresh.releaseUrl !== current.releaseUrl) {
+      current.releaseUrl = fresh.releaseUrl;
+      current.pageUrl = fresh.releaseUrl;
+      changed = true;
+    }
+
+    if (changed) {
+      syncUI();
+      saveState(true);
+    }
+  }
+
+  function findMatchingTrackIndex(tracks, nativeSrc, clickedEl) {
+    if (!tracks?.length) return 0;
+
+    // 1. Check the exact album row the user clicked first
+    const clickedRow = clickedEl instanceof Element ? clickedEl.closest('.track_row_view') : null;
+    if (clickedRow) {
+      const clickedTitle = cleanMetaText(clickedRow.querySelector('.track-title')?.textContent);
+      if (clickedTitle) {
+        const byClickedTitle = tracks.findIndex((t) => cleanMetaText(t.title) === clickedTitle);
+        if (byClickedTitle !== -1) return byClickedTitle;
+      }
+      const allRows = Array.from(document.querySelectorAll('.track_list tr.track_row_view'));
+      const rowIdx = allRows.indexOf(clickedRow);
+      if (rowIdx >= 0 && rowIdx < tracks.length) return rowIdx;
+    }
+
+    // 2. Match by stream URL path
+    if (nativeSrc) {
+      const cleanNativePath = nativeSrc.split('?')[0];
+      const byStream = tracks.findIndex((t) => t.streamUrl && t.streamUrl.split('?')[0] === cleanNativePath);
+      if (byStream !== -1) return byStream;
+    }
+
+    // 3. Match by active row highlight
+    const activeRowTitle = cleanMetaText(
+      document.querySelector('.track_list tr.current_track .track-title, .track_list tr.playing .track-title')?.textContent
+    );
+    if (activeRowTitle) {
+      const byTitle = tracks.findIndex((t) => cleanMetaText(t.title) === activeRowTitle);
+      if (byTitle !== -1) return byTitle;
+    }
+    return 0;
+  }
+
+  function extractDiscographyReleaseUrls(doc, baseUrl) {
+    const urls = [];
+    const seen = new Set();
+
+    const addUrl = (rawHref) => {
+      if (!rawHref) return;
+      try {
+        const full = new URL(rawHref, baseUrl);
+        if (full.origin !== new URL(baseUrl).origin) return;
+        if (!/^\/(album|track)\//i.test(full.pathname)) return;
+        const clean = `${full.origin}${full.pathname}`;
+        if (!seen.has(clean)) {
+          seen.add(clean);
+          urls.push(clean);
+        }
+      } catch (_) {}
+    };
+
+    doc.querySelectorAll('#music-grid .music-grid-item a[href], .music-grid .music-grid-item a[href]').forEach((a) => {
+      addUrl(a.getAttribute('href'));
+    });
+
+    const gridEl = doc.querySelector('#music-grid[data-client-items]');
+    if (gridEl) {
+      try {
+        const extraItems = JSON.parse(gridEl.getAttribute('data-client-items') || '[]');
+        if (Array.isArray(extraItems)) {
+          extraItems.forEach((item) => addUrl(item?.page_url));
+        }
+      } catch (_) {}
+    }
+
+    if (urls.length === 0 && /^\/(album|track)\//i.test(new URL(baseUrl).pathname)) {
+      addUrl(baseUrl);
+    }
+
+    return urls;
+  }
+
+  function cancelDiscographyLoad() {
+    if (discogAbortController) {
+      discogAbortController.abort();
+      discogAbortController = null;
+    }
+    isLoadingDiscog = false;
+  }
+
+  async function loadFullDiscography() {
+    if (isLoadingDiscog) {
+      cancelDiscographyLoad();
+      syncUI();
+      return;
+    }
+
+    const origin = location.origin;
+    if (origin === 'https://bandcamp.com' || origin === 'http://bandcamp.com') {
+      return;
+    }
+
+    isLoadingDiscog = true;
+    discogAbortController = new AbortController();
+    const signal = discogAbortController.signal;
+
+    const musicUrl = `${origin}/music`;
+    const els = mountUI();
+    els.discogBtn.textContent = '⏳ Scanning...';
+    els.discogBtn.classList.add('active');
+
+    try {
+      let musicDoc = document;
+      if (location.pathname !== '/music' && location.pathname !== '/') {
+        const res = await fetch(musicUrl, { credentials: 'include', signal });
+        const html = await res.text();
+        musicDoc = new DOMParser().parseFromString(html, 'text/html');
+      }
+
+      let releaseUrls = extractDiscographyReleaseUrls(musicDoc, musicUrl);
+      if (releaseUrls.length === 0 && musicDoc === document) {
+        const res = await fetch(musicUrl, { credentials: 'include', signal });
+        const html = await res.text();
+        const fetchedDoc = new DOMParser().parseFromString(html, 'text/html');
+        releaseUrls = extractDiscographyReleaseUrls(fetchedDoc, musicUrl);
+      }
+
+      if (releaseUrls.length === 0) {
+        isLoadingDiscog = false;
+        syncUI();
+        return;
+      }
+
+      const collectedTracks = [];
+      const seenTrackIds = new Set();
+      let startedPlayback = false;
+      let completed = 0;
+      const total = releaseUrls.length;
+
+      const appendReleaseTracks = (releaseData) => {
+        if (!releaseData?.tracks?.length) return;
+        let addedAny = false;
+        for (const t of releaseData.tracks) {
+          if (seenTrackIds.has(t.id)) continue;
+          seenTrackIds.add(t.id);
+          collectedTracks.push(t);
+          addedAny = true;
+        }
+        if (!addedAny) return;
+
+        if (!startedPlayback) {
+          startedPlayback = true;
+          state = {
+            tracks: [...collectedTracks],
+            currentIndex: 0,
+            currentTime: 0,
+            isPlaying: true,
+            isDiscography: true,
+            updatedAt: Date.now(),
+            ownerTabId: TAB_ID
+          };
+          loadTrack(0, true, 0);
+        } else if (state) {
+          state.tracks = [...collectedTracks];
+          state.isDiscography = true;
+          saveState(true);
+          syncUI();
+        }
+      };
+
+      const BATCH_SIZE = 3;
+      for (let i = 0; i < releaseUrls.length; i += BATCH_SIZE) {
+        if (signal.aborted) break;
+        const batch = releaseUrls.slice(i, i + BATCH_SIZE);
+
+        await Promise.all(
+          batch.map(async (relUrl) => {
+            if (signal.aborted) return;
+            try {
+              if (relUrl === location.href.split('#')[0]) {
+                appendReleaseTracks(extractPageReleaseData(document, relUrl));
+              } else {
+                const r = await fetch(relUrl, { credentials: 'include', signal });
+                if (r.ok) {
+                  const text = await r.text();
+                  const doc = new DOMParser().parseFromString(text, 'text/html');
+                  appendReleaseTracks(extractPageReleaseData(doc, relUrl));
+                }
+              }
+            } catch (_) {
+            } finally {
+              completed += 1;
+              if (ui?.discogBtn && isLoadingDiscog) {
+                ui.discogBtn.textContent = `⏳ ${completed}/${total}`;
+              }
+            }
+          })
+        );
+      }
+    } catch (_) {
+    } finally {
+      isLoadingDiscog = false;
+      discogAbortController = null;
+      syncUI();
+    }
+  }
+
+  function injectArtistHeaderDiscogButton() {
+    if (location.origin === 'https://bandcamp.com' || location.origin === 'http://bandcamp.com') return;
+    if (document.getElementById('bc-header-discog-btn')) return;
+
+    const targetBar = document.querySelector('#band-navbar ul, #name-section h3, .artists-bio-pic');
+    if (!targetBar) return;
+
+    withObserverPaused(() => {
+      const btn = document.createElement('button');
+      btn.id = 'bc-header-discog-btn';
+      btn.type = 'button';
+      btn.textContent = '▶ Play Discography';
+      btn.title = 'Queue and play this entire discography in the persistent player';
+      btn.style.cssText = [
+        'margin-left: 12px',
+        'padding: 5px 12px',
+        'border-radius: 5px',
+        'border: none',
+        'font-size: 12px',
+        'font-weight: 700',
+        'cursor: pointer',
+        'vertical-align: middle',
+        'box-shadow: 0 2px 6px rgba(0,0,0,0.22)'
+      ].join(';');
+
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        loadFullDiscography();
+      });
+
+      targetBar.appendChild(btn);
+      applyPageTheme(true);
+    });
+  }
+
+  function syncPageTracklistHighlight() {
+    if (!state || !state.tracks?.length) return;
+    const track = state.tracks[state.currentIndex];
+    if (!track) return;
+
+    const rows = document.querySelectorAll('.track_list tr.track_row_view');
+    if (!rows.length) return;
+
+    withObserverPaused(() => {
+      rows.forEach((row, idx) => {
+        const titleText = cleanMetaText(row.querySelector('.track-title')?.textContent);
+        const isCurrent =
+          (titleText && titleText === cleanMetaText(track.title)) ||
+          (!state.isDiscography && idx === state.currentIndex);
+
+        row.classList.toggle('current_track', isCurrent);
+        const statusCell = row.querySelector('.play_status');
+        if (statusCell) {
+          statusCell.classList.toggle('playing', isCurrent && audio && !audio.paused);
+        }
+      });
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6. Browser MediaSession & Tab Title Sync (Always Shows Active Song)
+  // ---------------------------------------------------------------------------
+  function syncBrowserMediaSession(track, isPlaying) {
+    if (!track) return;
+
+    // 1. Update browser tab title so active song is always visible in tab bar
+    if (isPlaying) {
+      document.title = `▶ ${track.title} — ${track.artist} | ${basePageTitle}`;
+    } else if (document.title !== basePageTitle) {
+      document.title = basePageTitle;
+    }
+
+    // 2. Update OS / Browser MediaSession metadata & controls
+    if ('mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: track.title || 'Bandcamp Track',
+          artist: track.artist || 'Bandcamp Artist',
+          album: track.albumTitle || track.title || 'Bandcamp',
+          artwork: track.artUrl
+            ? [{ src: track.artUrl, sizes: '700x700', type: 'image/jpeg' }]
+            : []
+        });
+        navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+        navigator.mediaSession.setActionHandler('play', togglePlayPause);
+        navigator.mediaSession.setActionHandler('pause', togglePlayPause);
+        navigator.mediaSession.setActionHandler('previoustrack', playPreviousTrack);
+        navigator.mediaSession.setActionHandler('nexttrack', playNextTrack);
+        navigator.mediaSession.setActionHandler('seekto', (details) => {
+          if (audio && Number.isFinite(details?.seekTime)) {
+            audio.currentTime = details.seekTime;
+          }
+        });
+      } catch (_) {}
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 7. Lightweight Play-Count Beacon (No Second Audio Stream)
+  // ---------------------------------------------------------------------------
+  function sendBandcampPlayStatIfNeeded(track, currentTimeSec) {
+    if (!track || currentTimeSec < 12) return;
+    const uniqueKey = String(track.trackId || track.id);
+    if (!uniqueKey || pingedTrackIds.has(uniqueKey)) return;
+    pingedTrackIds.add(uniqueKey);
+
+    if (!track.trackId) return;
+
+    try {
+      const origin = track.releaseUrl ? new URL(track.releaseUrl).origin : location.origin;
+      const params = new URLSearchParams({
+        track_id: String(track.trackId),
+        ...(track.bandId ? { band_id: String(track.bandId) } : {}),
+        ...(track.tralbumId ? { tralbum_id: String(track.tralbumId) } : {}),
+        tralbum_type: track.tralbumType || 't'
+      });
+
+      GM_xmlhttpRequest({
+        method: 'POST',
+        url: `${origin}/statdownload/track?${params.toString()}`,
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          'X-Requested-With': 'XMLHttpRequest'
+        },
+        data: params.toString()
+      });
+    } catch (_) {}
+  }
+
+  // ---------------------------------------------------------------------------
+  // 8. State Persistence Across Subdomains & Tabs
+  // ---------------------------------------------------------------------------
+  function saveState(force = false, handingOff = false) {
+    if (!state || !state.tracks?.length) return;
+    const now = Date.now();
+    if (!force && now - lastPersistSaveAt < 3500) return;
+    lastPersistSaveAt = now;
+
+    state.updatedAt = now;
+    state.ownerTabId = TAB_ID;
+    state.handingOff = handingOff;
+    if (audio && audio.src) {
+      state.currentTime = audio.currentTime || 0;
+      state.isPlaying = !audio.paused && !audio.ended;
+    }
+    GM_setValue(STORAGE_KEY, state);
+  }
+
+  function savePrefs() {
+    GM_setValue(PREFS_KEY, prefs);
+  }
+
+  function clearState() {
+    cancelDiscographyLoad();
+    state = null;
+    pendingAutoplayResume = false;
+    GM_deleteValue(STORAGE_KEY);
+    if (audio) {
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+    }
+    if (prebufferAudio) {
+      prebufferAudio.removeAttribute('src');
+      prebufferAudio.load();
+      prebufferedUrl = '';
+    }
+    document.title = basePageTitle;
+    if ('mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.playbackState = 'none';
+      } catch (_) {}
+    }
+    unmountUI();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 9. Shadow DOM Mini-Player UI (Always Shows Current Song + Page Theme)
+  // ---------------------------------------------------------------------------
+  function formatTime(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return '0:00';
+    const s = Math.floor(sec);
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${m}:${rem < 10 ? '0' : ''}${rem}`;
+  }
+
+  function mountUI() {
+    if (ui) return ui;
+
+    const host = document.createElement('div');
+    host.id = 'bc-persistent-player-host';
+    host.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:2147483647;pointer-events:none;';
+
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = `
+      <style>
+        :host {
+          all: initial;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+          --bc-bg: rgba(27, 29, 33, 0.97);
+          --bc-drawer-bg: rgba(22, 24, 28, 0.98);
+          --bc-text: #f1f3f5;
+          --bc-muted: #9aa1ac;
+          --bc-border: rgba(82, 88, 102, 0.55);
+          --bc-hover: rgba(255, 255, 255, 0.08);
+          --bc-track: rgba(255, 255, 255, 0.18);
+          --bc-accent: #1da0c3;
+          --bc-accent-fg: #ffffff;
+          --bc-accent-tint: rgba(29, 160, 195, 0.18);
+          --bc-accent-border: rgba(29, 160, 195, 0.55);
+          --bc-shadow: 0 -4px 22px rgba(0, 0, 0, 0.5);
+        }
+        * {
+          box-sizing: border-box;
+        }
+        .shell {
+          pointer-events: auto;
+          background: var(--bc-bg);
+          color: var(--bc-text);
+          border-top: 1px solid var(--bc-border);
+          box-shadow: var(--bc-shadow);
+          backdrop-filter: blur(12px);
+          width: 100%;
+          position: relative;
+          transition: background-color 0.25s ease, color 0.25s ease, border-color 0.25s ease;
+        }
+        .shell.collapsed {
+          width: auto;
+          max-width: 520px;
+          margin: 0 18px 16px auto;
+          border: 1px solid var(--bc-border);
+          border-radius: 12px;
+          box-shadow: 0 8px 26px rgba(0, 0, 0, 0.38);
+        }
+        .bar {
+          max-width: 1360px;
+          margin: 0 auto;
+          height: 78px;
+          padding: 0 20px;
+          display: grid;
+          grid-template-columns: minmax(250px, 1.4fr) auto minmax(220px, 1.4fr) auto;
+          align-items: center;
+          gap: 18px;
+        }
+        .shell.collapsed .bar {
+          height: 62px;
+          padding: 0 14px;
+          grid-template-columns: minmax(190px, 1fr) auto auto;
+          gap: 10px;
+        }
+        .shell.collapsed .scrubber-wrap,
+        .shell.collapsed .vol,
+        .shell.collapsed #mute-btn,
+        .shell.collapsed #discog-btn,
+        .shell.collapsed #queue-btn,
+        .shell.collapsed #prev-btn {
+          display: none;
+        }
+        .shell.collapsed .art {
+          width: 42px;
+          height: 42px;
+        }
+        .meta {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+          min-width: 0;
+        }
+        .art {
+          width: 54px;
+          height: 54px;
+          border-radius: 6px;
+          background: var(--bc-track);
+          object-fit: cover;
+          flex-shrink: 0;
+          border: 1px solid var(--bc-border);
+        }
+        .titles {
+          min-width: 0;
+          display: flex;
+          flex-direction: column;
+          gap: 2px;
+        }
+        .now-badge {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          font-size: 10.5px;
+          font-weight: 750;
+          letter-spacing: 0.05em;
+          text-transform: uppercase;
+          color: var(--bc-accent);
+        }
+        .pulse-dot {
+          width: 7px;
+          height: 7px;
+          border-radius: 50%;
+          background: var(--bc-accent);
+          flex-shrink: 0;
+        }
+        .pulse-dot.paused {
+          opacity: 0.4;
+        }
+        .track-link {
+          color: var(--bc-text);
+          font-size: 14.5px;
+          font-weight: 700;
+          text-decoration: none;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          cursor: pointer;
+        }
+        .track-link:hover {
+          color: var(--bc-accent);
+          text-decoration: underline;
+        }
+        .artist-sub {
+          color: var(--bc-muted);
+          font-size: 12.5px;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .controls {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+        }
+        button {
+          background: transparent;
+          border: 1px solid transparent;
+          color: var(--bc-text);
+          cursor: pointer;
+          border-radius: 7px;
+          min-width: 38px;
+          height: 38px;
+          padding: 0 10px;
+          font-size: 16px;
+          line-height: 1;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 5px;
+          transition: background-color 0.14s, color 0.14s, border-color 0.14s, transform 0.1s;
+        }
+        button:hover:not(:disabled) {
+          background: var(--bc-hover);
+        }
+        button:active:not(:disabled) {
+          transform: scale(0.96);
+        }
+        button:disabled {
+          opacity: 0.35;
+          cursor: default;
+        }
+        .play-btn {
+          background: var(--bc-accent);
+          color: var(--bc-accent-fg);
+          font-weight: 700;
+          min-width: 44px;
+          height: 44px;
+          padding: 0 14px;
+          border-radius: 22px;
+          font-size: 17px;
+        }
+        .shell.collapsed .play-btn {
+          min-width: 36px;
+          height: 36px;
+          padding: 0 11px;
+          font-size: 15px;
+        }
+        .play-btn:hover:not(:disabled) {
+          filter: brightness(1.08);
+          background: var(--bc-accent);
+        }
+        .play-btn.needs-gesture {
+          background: #f59e0b;
+          color: #111827;
+          font-size: 13px;
+          border-radius: 8px;
+          padding: 0 12px;
+        }
+        .scrubber-wrap {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+          min-width: 0;
+        }
+        .time {
+          font-size: 12.5px;
+          color: var(--bc-muted);
+          font-variant-numeric: tabular-nums;
+          min-width: 42px;
+          text-align: center;
+        }
+        input[type="range"] {
+          -webkit-appearance: none;
+          appearance: none;
+          background: var(--bc-track);
+          height: 6px;
+          border-radius: 3px;
+          cursor: pointer;
+          outline: none;
+        }
+        input[type="range"]::-webkit-slider-thumb {
+          -webkit-appearance: none;
+          appearance: none;
+          width: 15px;
+          height: 15px;
+          border-radius: 50%;
+          background: var(--bc-accent);
+          cursor: pointer;
+          transition: transform 0.12s;
+        }
+        input[type="range"]:hover::-webkit-slider-thumb {
+          transform: scale(1.15);
+        }
+        input[type="range"]::-moz-range-thumb {
+          width: 15px;
+          height: 15px;
+          border-radius: 50%;
+          border: none;
+          background: var(--bc-accent);
+          cursor: pointer;
+        }
+        .seek {
+          flex: 1;
+          min-width: 100px;
+        }
+        .right-tools {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+        }
+        .vol {
+          width: 92px;
+        }
+        .discog-btn {
+          font-size: 12.5px;
+          font-weight: 600;
+          padding: 0 11px;
+          border-color: var(--bc-border);
+          white-space: nowrap;
+        }
+        .discog-btn.active,
+        .queue-btn.active {
+          background: var(--bc-accent-tint);
+          border-color: var(--bc-accent-border);
+          color: var(--bc-accent);
+        }
+        .close-btn {
+          color: var(--bc-muted);
+          font-size: 15px;
+        }
+        .close-btn:hover {
+          color: #ef4444;
+          background: rgba(239, 68, 68, 0.15);
+        }
+        .drawer {
+          display: none;
+          background: var(--bc-drawer-bg);
+          border-top: 1px solid var(--bc-border);
+          max-height: 320px;
+          overflow-y: auto;
+        }
+        .drawer.open {
+          display: block;
+        }
+        .drawer-inner {
+          max-width: 1360px;
+          margin: 0 auto;
+          padding: 10px 20px;
+        }
+        .q-album-hdr {
+          font-size: 11.5px;
+          font-weight: 700;
+          text-transform: uppercase;
+          letter-spacing: 0.04em;
+          color: var(--bc-accent);
+          padding: 10px 10px 4px;
+          margin-top: 4px;
+          border-bottom: 1px solid var(--bc-border);
+        }
+        .q-album-hdr:first-child {
+          margin-top: 0;
+        }
+        .q-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding: 8px 12px;
+          border-radius: 6px;
+          font-size: 13.5px;
+          color: var(--bc-text);
+          cursor: pointer;
+          gap: 14px;
+          margin-top: 2px;
+        }
+        .q-row:hover {
+          background: var(--bc-hover);
+        }
+        .q-row.current {
+          background: var(--bc-accent-tint);
+          border: 1px solid var(--bc-accent-border);
+          color: var(--bc-accent);
+          font-weight: 650;
+        }
+        .q-left {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+          min-width: 0;
+        }
+        .q-num {
+          color: var(--bc-muted);
+          width: 24px;
+          text-align: right;
+          font-variant-numeric: tabular-nums;
+          flex-shrink: 0;
+        }
+        .q-row.current .q-num {
+          color: var(--bc-accent);
+        }
+        .q-title {
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .q-dur {
+          color: var(--bc-muted);
+          font-size: 12.5px;
+          font-variant-numeric: tabular-nums;
+          flex-shrink: 0;
+        }
+        @media (max-width: 860px) {
+          .bar {
+            grid-template-columns: 1fr auto auto;
+            height: 70px;
+          }
+          .scrubber-wrap, .vol {
+            display: none;
+          }
+        }
+      </style>
+      <div class="shell" id="shell">
+        <div class="drawer" id="drawer">
+          <div class="drawer-inner" id="drawer-list"></div>
+        </div>
+        <div class="bar">
+          <div class="meta">
+            <img class="art" id="art" alt="" />
+            <div class="titles">
+              <div class="now-badge">
+                <span class="pulse-dot" id="pulse-dot"></span>
+                <span id="now-status">NOW PLAYING</span>
+              </div>
+              <a class="track-link" id="track-link" title="Go to release page"></a>
+              <div class="artist-sub" id="artist-sub"></div>
+            </div>
+          </div>
+          <div class="controls">
+            <button id="prev-btn" title="Previous track (Alt+[)">⏮</button>
+            <button class="play-btn" id="play-btn" title="Play / Pause (Alt+P)">▶</button>
+            <button id="next-btn" title="Next track (Alt+])">⏭</button>
+          </div>
+          <div class="scrubber-wrap">
+            <span class="time" id="cur-time">0:00</span>
+            <input class="seek" id="seek" type="range" min="0" max="100" step="0.25" value="0" />
+            <span class="time" id="dur-time">0:00</span>
+          </div>
+          <div class="right-tools">
+            <button id="mute-btn" title="Mute / Unmute (Alt+M)">🔊</button>
+            <input class="vol" id="vol" type="range" min="0" max="1" step="0.02" value="0.85" />
+            <button class="discog-btn" id="discog-btn" title="Load and play artist's entire discography">💿 Discog</button>
+            <button class="queue-btn" id="queue-btn" title="Toggle tracklist">☰</button>
+            <button id="collapse-btn" title="Collapse / Expand player bar">▼</button>
+            <button class="close-btn" id="close-btn" title="Stop and close persistent player">✕</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    for (const evtName of ['keydown', 'keyup', 'keypress']) {
+      shadow.addEventListener(evtName, (e) => {
+        e.stopPropagation();
+      });
+    }
+
+    withObserverPaused(() => {
+      document.documentElement.appendChild(host);
+      if (document.body) {
+        document.body.style.paddingBottom = prefs.collapsed ? '' : '82px';
+      }
+    });
+
+    const els = {
+      host,
+      shadow,
+      shell: shadow.getElementById('shell'),
+      drawer: shadow.getElementById('drawer'),
+      drawerList: shadow.getElementById('drawer-list'),
+      art: shadow.getElementById('art'),
+      pulseDot: shadow.getElementById('pulse-dot'),
+      nowStatus: shadow.getElementById('now-status'),
+      trackLink: shadow.getElementById('track-link'),
+      artistSub: shadow.getElementById('artist-sub'),
+      prevBtn: shadow.getElementById('prev-btn'),
+      playBtn: shadow.getElementById('play-btn'),
+      nextBtn: shadow.getElementById('next-btn'),
+      curTime: shadow.getElementById('cur-time'),
+      seek: shadow.getElementById('seek'),
+      durTime: shadow.getElementById('dur-time'),
+      muteBtn: shadow.getElementById('mute-btn'),
+      vol: shadow.getElementById('vol'),
+      discogBtn: shadow.getElementById('discog-btn'),
+      queueBtn: shadow.getElementById('queue-btn'),
+      collapseBtn: shadow.getElementById('collapse-btn'),
+      closeBtn: shadow.getElementById('close-btn')
+    };
+
+    els.playBtn.addEventListener('click', togglePlayPause);
+    els.prevBtn.addEventListener('click', playPreviousTrack);
+    els.nextBtn.addEventListener('click', playNextTrack);
+
+    els.seek.addEventListener('input', () => {
+      if (!audio || !Number.isFinite(audio.duration)) return;
+      audio.currentTime = Number(els.seek.value);
+      els.curTime.textContent = formatTime(audio.currentTime);
+    });
+
+    els.seek.addEventListener('change', () => {
+      saveState(true);
+    });
+
+    els.vol.value = String(prefs.volume ?? 0.85);
+    els.vol.addEventListener('input', () => {
+      const v = Number(els.vol.value);
+      prefs.volume = v;
+      prefs.muted = v === 0;
+      if (audio) {
+        audio.volume = v;
+        audio.muted = prefs.muted;
+      }
+      savePrefs();
+      syncUI();
+    });
+
+    els.muteBtn.addEventListener('click', toggleMute);
+    els.discogBtn.addEventListener('click', loadFullDiscography);
+
+    els.queueBtn.addEventListener('click', () => {
+      if (prefs.collapsed) {
+        prefs.collapsed = false;
+        savePrefs();
+      }
+      isQueueOpen = !isQueueOpen;
+      syncUI();
+    });
+
+    els.collapseBtn.addEventListener('click', () => {
+      prefs.collapsed = !prefs.collapsed;
+      if (prefs.collapsed) isQueueOpen = false;
+      savePrefs();
+      syncUI();
+    });
+
+    els.closeBtn.addEventListener('click', clearState);
+
+    els.trackLink.addEventListener('click', (e) => {
+      const track = state?.tracks?.[state.currentIndex];
+      if (!track?.releaseUrl) return;
+      const targetUrl = new URL(track.releaseUrl, location.href);
+      if (targetUrl.origin === location.origin) {
+        e.preventDefault();
+        navigateSpa(targetUrl.href, true);
+      }
+    });
+
+    ui = els;
+    applyPageTheme(true);
+    startThemeObserver();
+    return ui;
+  }
+
+  function unmountUI() {
+    stopThemeObserver();
+    lastThemeSig = '';
+    if (ui?.host) {
+      ui.host.remove();
+    }
+    ui = null;
+    isQueueOpen = false;
+    if (document.body) {
+      document.body.style.paddingBottom = '';
+    }
+  }
+
+  function syncUI() {
+    if (!state || !state.tracks?.length) return;
+    const els = mountUI();
+    const safeIndex = Math.min(Math.max(0, state.currentIndex || 0), state.tracks.length - 1);
+    state.currentIndex = safeIndex;
+    const track = state.tracks[safeIndex];
+
+    els.shell.classList.toggle('collapsed', Boolean(prefs.collapsed));
+    els.collapseBtn.textContent = prefs.collapsed ? '▲' : '▼';
+    els.collapseBtn.title = prefs.collapsed ? 'Expand player bar' : 'Collapse into corner pill';
+    if (document.body) {
+      document.body.style.paddingBottom = prefs.collapsed ? '' : '82px';
+    }
+
+    els.drawer.classList.toggle('open', isQueueOpen && !prefs.collapsed);
+    els.queueBtn.classList.toggle('active', isQueueOpen && !prefs.collapsed);
+
+    const isArtistSubdomain = location.origin !== 'https://bandcamp.com' && location.origin !== 'http://bandcamp.com';
+    els.discogBtn.style.display = isArtistSubdomain ? 'inline-flex' : 'none';
+    if (!isLoadingDiscog) {
+      els.discogBtn.textContent = state.isDiscography ? `💿 Discog (${state.tracks.length})` : '💿 Discog';
+      els.discogBtn.classList.toggle('active', Boolean(state.isDiscography));
+    }
+
+    const isPlayingLocal = audio ? !audio.paused && !audio.ended : false;
+    const isPlayingGlobal = isPlayingLocal || Boolean(state.isPlaying && state.ownerTabId !== TAB_ID);
+
+    els.pulseDot.classList.toggle('paused', !isPlayingGlobal);
+    const posTag = state.tracks.length > 1 ? ` · ${safeIndex + 1}/${state.tracks.length}` : '';
+    els.nowStatus.textContent = isPlayingGlobal ? `NOW PLAYING${posTag}` : `PAUSED${posTag}`;
+
+    els.trackLink.textContent = track.title || 'Bandcamp Track';
+    els.trackLink.href = track.releaseUrl || '#';
+    els.artistSub.textContent = `${track.artist || 'Bandcamp Artist'}${track.albumTitle && track.albumTitle !== track.title ? ` — ${track.albumTitle}` : ''}`;
+
+    if (track.artUrl) {
+      if (els.art.src !== track.artUrl) els.art.src = track.artUrl;
+      els.art.style.visibility = 'visible';
+    } else {
+      els.art.style.visibility = 'hidden';
+    }
+
+    if (pendingAutoplayResume && !isPlayingLocal) {
+      els.playBtn.textContent = '▶ Resume';
+      els.playBtn.classList.add('needs-gesture');
+    } else {
+      els.playBtn.textContent = isPlayingLocal ? '❚❚' : '▶';
+      els.playBtn.classList.remove('needs-gesture');
+    }
+
+    els.prevBtn.disabled = safeIndex <= 0 && (!audio || audio.currentTime <= 4);
+    els.nextBtn.disabled = safeIndex >= state.tracks.length - 1;
+
+    const dur = (audio && Number.isFinite(audio.duration) && audio.duration > 0)
+      ? audio.duration
+      : (track.duration || 0);
+    const cur = (audio && audio.src) ? audio.currentTime : (state.currentTime || 0);
+
+    els.seek.max = String(Math.max(dur, 1));
+    els.seek.value = String(Math.min(cur, dur || 1));
+    els.curTime.textContent = formatTime(cur);
+    els.durTime.textContent = formatTime(dur);
+
+    els.muteBtn.textContent = (prefs.muted || prefs.volume === 0) ? '🔇' : '🔊';
+    els.vol.value = String(prefs.muted ? 0 : (prefs.volume ?? 0.85));
+
+    els.drawerList.innerHTML = '';
+    let lastAlbumHeader = '';
+    const hasMultipleAlbums = new Set(state.tracks.map((t) => t.albumTitle)).size > 1;
+
+    state.tracks.forEach((t, idx) => {
+      if (hasMultipleAlbums && t.albumTitle && t.albumTitle !== lastAlbumHeader) {
+        lastAlbumHeader = t.albumTitle;
+        const hdr = document.createElement('div');
+        hdr.className = 'q-album-hdr';
+        hdr.textContent = t.albumTitle;
+        els.drawerList.appendChild(hdr);
+      }
+
+      const row = document.createElement('div');
+      row.className = `q-row${idx === safeIndex ? ' current' : ''}`;
+      row.innerHTML = `
+        <div class="q-left">
+          <span class="q-num">${t.trackNum || idx + 1}</span>
+          <span class="q-title">${escapeHtml(t.title)}</span>
+        </div>
+        <span class="q-dur">${formatTime(t.duration)}</span>
+      `;
+      row.addEventListener('click', () => {
+        loadTrack(idx, true, 0);
+      });
+      els.drawerList.appendChild(row);
+    });
+
+    syncBrowserMediaSession(track, isPlayingLocal);
+    syncPageTracklistHighlight();
+  }
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  // ---------------------------------------------------------------------------
+  // 10. Single-Stream Audio Engine, Lookahead Prebuffer & Token Refresh
+  // ---------------------------------------------------------------------------
+  function togglePlayPause() {
+    if (!state) return;
+    if (!audio || !audio.src) {
+      loadTrack(state.currentIndex || 0, true, state.currentTime || 0);
+      return;
+    }
+    if (audio.paused) {
+      pendingAutoplayResume = false;
+      nativePlay.call(audio).catch(() => {});
+    } else {
+      audio.pause();
+    }
+  }
+
+  function playPreviousTrack() {
+    if (!state) return;
+    if (audio && audio.currentTime > 4) {
+      audio.currentTime = 0;
+      return;
+    }
+    if (state.currentIndex > 0) {
+      loadTrack(state.currentIndex - 1, true, 0);
+    }
+  }
+
+  function playNextTrack() {
+    if (!state) return;
+    if (state.currentIndex < state.tracks.length - 1) {
+      loadTrack(state.currentIndex + 1, true, 0);
+    }
+  }
+
+  function toggleMute() {
+    prefs.muted = !prefs.muted;
+    if (audio) audio.muted = prefs.muted;
+    savePrefs();
+    syncUI();
+  }
+
+  function ensureAudio() {
+    if (audio) return audio;
+    audio = document.createElement('audio');
+    audio.preload = 'auto';
+    audio.volume = prefs.volume ?? 0.85;
+    audio.muted = Boolean(prefs.muted);
+
+    audio.addEventListener('play', () => {
+      pendingAutoplayResume = false;
+      syncUI();
+      saveState(true);
+    });
+
+    audio.addEventListener('pause', () => {
+      syncUI();
+      saveState(true);
+    });
+
+    audio.addEventListener('timeupdate', () => {
+      if (!ui || !state) return;
+      const track = state.tracks[state.currentIndex];
+      const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (track?.duration || 0);
+      ui.seek.max = String(Math.max(dur, 1));
+      ui.seek.value = String(audio.currentTime);
+      ui.curTime.textContent = formatTime(audio.currentTime);
+      ui.durTime.textContent = formatTime(dur);
+
+      sendBandcampPlayStatIfNeeded(track, audio.currentTime);
+
+      if (dur > 0 && (audio.currentTime / dur >= 0.55 || dur - audio.currentTime <= 30)) {
+        prebufferNextTrack();
+      }
+
+      saveState(false);
+    });
+
+    audio.addEventListener('ended', () => {
+      if (!state) return;
+      if (state.currentIndex < state.tracks.length - 1) {
+        loadTrack(state.currentIndex + 1, true, 0);
+      } else {
+        state.isPlaying = false;
+        state.currentTime = 0;
+        saveState(true);
+        syncUI();
+      }
+    });
+
+    audio.addEventListener('error', () => {
+      refreshExpiredTokensAndResume();
+    });
+
+    return audio;
+  }
+
+  function prebufferNextTrack() {
+    if (!state || state.currentIndex >= state.tracks.length - 1) return;
+    const nextTrack = state.tracks[state.currentIndex + 1];
+    if (!nextTrack?.streamUrl || nextTrack.streamUrl === prebufferedUrl) return;
+
+    prebufferedUrl = nextTrack.streamUrl;
+    if (!prebufferAudio) {
+      prebufferAudio = document.createElement('audio');
+      prebufferAudio.muted = true;
+      prebufferAudio.volume = 0;
+    }
+    prebufferAudio.preload = 'auto';
+    prebufferAudio.src = nextTrack.streamUrl;
+  }
+
+  function loadTrack(index, autoplay = true, startTime = 0) {
+    if (!state || !state.tracks?.[index]) return;
+    state.currentIndex = index;
+    state.currentTime = startTime;
+    state.isPlaying = autoplay;
+
+    if (!autoplay) {
+      syncUI();
+      return;
+    }
+
+    const player = ensureAudio();
+    const track = state.tracks[index];
+    if (player.src !== track.streamUrl) {
+      player.src = track.streamUrl;
+    }
+    player.currentTime = startTime;
+    syncUI();
+    saveState(true);
+
+    nativePlay.call(player).catch((err) => {
+      if (err && err.name === 'NotAllowedError') {
+        pendingAutoplayResume = true;
+        syncUI();
+        armOneClickResume();
+      }
+    });
+  }
+
+  function armOneClickResume() {
+    const resumeHandler = (e) => {
+      if (!e.isTrusted || !pendingAutoplayResume || !audio || !state) return;
+      pendingAutoplayResume = false;
+      nativePlay.call(audio).catch(() => {});
+      document.removeEventListener('pointerdown', resumeHandler, true);
+      document.removeEventListener('keydown', resumeHandler, true);
+      window.removeEventListener('wheel', resumeHandler, true);
+    };
+    document.addEventListener('pointerdown', resumeHandler, true);
+    document.addEventListener('keydown', resumeHandler, true);
+    window.addEventListener('wheel', resumeHandler, { capture: true, passive: true });
+  }
+
+  function refreshExpiredTokensAndResume() {
+    if (isRefreshingTokens || !state) return;
+    const currentTrack = state.tracks[state.currentIndex];
+    const targetUrl = currentTrack?.releaseUrl || currentTrack?.pageUrl;
+    if (!targetUrl) return;
+
+    isRefreshingTokens = true;
+    const resumeAt = audio?.currentTime || state.currentTime || 0;
+    const wasPlaying = state.isPlaying;
+
+    GM_xmlhttpRequest({
+      method: 'GET',
+      url: targetUrl,
+      onload: (res) => {
+        isRefreshingTokens = false;
+        try {
+          const doc = new DOMParser().parseFromString(res.responseText, 'text/html');
+          const freshRelease = extractPageReleaseData(doc, targetUrl);
+          if (freshRelease && freshRelease.tracks.length > 0) {
+            const byId = new Map(freshRelease.tracks.map((t) => [t.id, t.streamUrl]));
+            state.tracks.forEach((t) => {
+              if (byId.has(t.id)) t.streamUrl = byId.get(t.id);
+            });
+            loadTrack(state.currentIndex, wasPlaying, resumeAt);
+          }
+        } catch (err) {
+          console.warn('[BC Persistent Player] Token refresh parse failed:', err);
+        }
+      },
+      onerror: () => {
+        isRefreshingTokens = false;
+      }
+    });
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (!state || isTypingTarget(e.target)) return;
+    if (!e.altKey || e.ctrlKey || e.metaKey) return;
+
+    const key = e.key.toLowerCase();
+    if (key === 'p') {
+      e.preventDefault();
+      togglePlayPause();
+    } else if (e.key === '[') {
+      e.preventDefault();
+      playPreviousTrack();
+    } else if (e.key === ']') {
+      e.preventDefault();
+      playNextTrack();
+    } else if (key === 'm') {
+      e.preventDefault();
+      toggleMute();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 11. Same-Origin SPA Navigation + Theme Sync
+  // ---------------------------------------------------------------------------
+  function shouldInterceptLink(anchor, event) {
+    if (!anchor || !state || !audio || audio.paused) return false;
+    if (event.defaultPrevented || event.button !== 0) return false;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
+    if (anchor.target && anchor.target !== '_self') return false;
+    if (anchor.hasAttribute('download')) return false;
+
+    const href = anchor.getAttribute('href');
+    if (!href || href.startsWith('#') || href.startsWith('javascript:') || href.startsWith('mailto:')) return false;
+
+    let url;
+    try {
+      url = new URL(anchor.href, location.href);
+    } catch (_) {
+      return false;
+    }
+
+    if (url.origin !== location.origin) return false;
+    if (url.pathname === location.pathname && url.search === location.search) return false;
+    if (/^\/(cart|checkout|download|login|signup|logout)/i.test(url.pathname)) return false;
+
+    return true;
+  }
+
+  async function navigateSpa(targetUrl, pushHistory = true) {
+    try {
+      const res = await fetch(targetUrl, { credentials: 'include' });
+      if (!res.ok) {
+        location.href = targetUrl;
+        return;
+      }
+
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('text/html')) {
+        location.href = targetUrl;
+        return;
+      }
+
+      const html = await res.text();
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+
+      withObserverPaused(() => {
+        basePageTitle = doc.title;
+
+        const existingCustomStyle = document.getElementById('custom-design-rules-style');
+        const incomingCustomStyle = doc.getElementById('custom-design-rules-style');
+        if (incomingCustomStyle) {
+          if (existingCustomStyle) {
+            existingCustomStyle.textContent = incomingCustomStyle.textContent;
+          } else {
+            document.head.appendChild(incomingCustomStyle.cloneNode(true));
+          }
+        } else if (existingCustomStyle) {
+          existingCustomStyle.remove();
+        }
+
+        const existingHrefs = new Set(
+          Array.from(document.head.querySelectorAll('link[rel="stylesheet"]')).map((l) => l.href)
+        );
+        doc.head.querySelectorAll('link[rel="stylesheet"]').forEach((linkEl) => {
+          const resolvedHref = new URL(linkEl.getAttribute('href'), targetUrl).href;
+          if (!existingHrefs.has(resolvedHref)) {
+            const clone = document.createElement('link');
+            clone.rel = 'stylesheet';
+            clone.href = resolvedHref;
+            document.head.appendChild(clone);
+          }
+        });
+
+        const curCenter = document.getElementById('centerWrapper');
+        const newCenter = doc.getElementById('centerWrapper');
+        const curPgBd = document.getElementById('pgBd');
+        const newPgBd = doc.getElementById('pgBd');
+
+        if (curCenter && newCenter) {
+          curCenter.replaceWith(newCenter);
+        } else if (curPgBd && newPgBd) {
+          curPgBd.replaceWith(newPgBd);
+        } else {
+          document.body.className = doc.body.className;
+          document.body.innerHTML = doc.body.innerHTML;
+          document.body.style.paddingBottom = prefs.collapsed ? '' : '82px';
+        }
+      });
+
+      if (pushHistory) {
+        history.pushState({ bcSpa: true, url: targetUrl }, '', targetUrl);
+      }
+
+      requestAnimationFrame(() => {
+        injectArtistHeaderDiscogButton();
+        applyPageTheme(true);
+        syncUI();
+      });
+
+      const parsedUrl = new URL(targetUrl);
+      if (parsedUrl.hash) {
+        const targetEl = document.getElementById(parsedUrl.hash.slice(1));
+        if (targetEl) targetEl.scrollIntoView();
+      } else {
+        window.scrollTo(0, 0);
+      }
+    } catch (_) {
+      location.href = targetUrl;
+    }
+  }
+
+  document.addEventListener('click', (e) => {
+    const anchor = e.target instanceof Element ? e.target.closest('a[href]') : null;
+    if (!shouldInterceptLink(anchor, e)) return;
+    e.preventDefault();
+    navigateSpa(anchor.href, true);
+  }, true);
+
+  window.addEventListener('popstate', () => {
+    if (state && audio && !audio.paused) {
+      navigateSpa(location.href, false);
+    }
+  });
+
+  window.addEventListener('pagehide', () => {
+    saveState(true, true);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 12. Restore & Live-Sync Active Song Across All Subdomains and Open Tabs
+  // ---------------------------------------------------------------------------
+  function restoreCrossSubdomainSession() {
+    const saved = GM_getValue(STORAGE_KEY, null);
+    if (!saved || !saved.tracks?.length) return;
+    if (Date.now() - (saved.updatedAt || 0) > STALE_STATE_MS) {
+      GM_deleteValue(STORAGE_KEY);
+      return;
+    }
+
+    const anotherTabActivelyPlaying =
+      saved.ownerTabId !== TAB_ID &&
+      saved.isPlaying &&
+      !saved.handingOff &&
+      Date.now() - (saved.updatedAt || 0) < 5000;
+
+    state = {
+      ...saved,
+      ownerTabId: anotherTabActivelyPlaying ? saved.ownerTabId : TAB_ID,
+      handingOff: false
+    };
+
+    const shouldPlay = Boolean(saved.isPlaying) && !anotherTabActivelyPlaying;
+    loadTrack(
+      Math.min(state.currentIndex || 0, state.tracks.length - 1),
+      shouldPlay,
+      state.currentTime || 0
+    );
+  }
+
+  GM_addValueChangeListener(STORAGE_KEY, (_key, _oldVal, newVal, remote) => {
+    if (!remote) return;
+    if (!newVal || !newVal.tracks?.length) {
+      state = null;
+      if (audio) audio.pause();
+      document.title = basePageTitle;
+      unmountUI();
+      return;
+    }
+
+    // If another tab took over playback, stop local audio so only 1 stream runs,
+    // while keeping this tab's UI updated with the currently playing song.
+    if (newVal.ownerTabId !== TAB_ID && newVal.isPlaying && audio && !audio.paused) {
+      audio.pause();
+    }
+
+    state = newVal;
+    syncUI();
+  });
+
+  injectArtistHeaderDiscogButton();
+  startThemeObserver();
+  restoreCrossSubdomainSession();
+})();
