@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Bandcamp Persistent Hybrid Player
 // @namespace    https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player
-// @version      1.5.0
-// @description  Single-stream persistent Bandcamp player with shuffle, repeat, queue editing/rearrangement, saved mixes, detachable mini-window, discography queuing, adaptive page colors, and silent update checks.
+// @version      1.6.0
+// @description  Single-stream persistent Bandcamp player with shuffle, repeat, queue editing/rearrangement, saved mixes, 16:9 detachable mini-window, discography queuing, adaptive page colors, and silent update checks.
 // @updateURL    https://raw.githubusercontent.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/main/BCH_Player.js
 // @downloadURL  https://raw.githubusercontent.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/main/BCH_Player.js
 // @match        *://*.bandcamp.com/*
@@ -23,7 +23,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = '1.5.0';
+  const SCRIPT_VERSION = '1.6.0';
   const RAW_SCRIPT_URL = 'https://raw.githubusercontent.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/main/BCH_Player.js';
 
   // Permanent storage keys so updates preserve active queues, prefs, and mixes
@@ -180,7 +180,6 @@
       return;
     }
 
-    // Defer if a track is within 15 seconds of ending so prebuffering/transitions stay untouched
     if (!force && audio && !audio.paused && Number.isFinite(audio.duration) && audio.duration > 0) {
       if (audio.duration - audio.currentTime < 15) {
         setTimeout(() => checkForScriptUpdate(false), 20000);
@@ -310,7 +309,8 @@
       isShuffled: false,
       repeatMode: state?.repeatMode || 'off',
       updatedAt: Date.now(),
-      ownerTabId: TAB_ID
+      ownerTabId: TAB_ID,
+      theme: state?.theme || null
     };
 
     loadTrack(trackIdx, true, startOffset);
@@ -406,6 +406,11 @@
   }
 
   function extractPageTheme() {
+    // In a detached popup window, Bandcamp's DOM has been cleared; reuse the theme captured before detach
+    if (IS_DETACHED_POPUP && state?.theme && typeof state.theme === 'object') {
+      return state.theme;
+    }
+
     const surfaceBg =
       pickFirstOpaqueBg(['#centerWrapper', '#pgBd', '.discover-detail', 'main', 'body']) ||
       { r: 27, g: 29, b: 33, a: 1 };
@@ -487,6 +492,13 @@
     }
     if (pipWindow && !pipWindow.closed) {
       applyThemeVarsToElement(pipWindow.document.documentElement, theme);
+      if (pipWindow.document.body) {
+        pipWindow.document.body.style.background = theme.bg;
+      }
+    }
+    if (IS_DETACHED_POPUP && document.body) {
+      applyThemeVarsToElement(document.documentElement, theme);
+      document.body.style.background = theme.bg;
     }
 
     const headerDiscogBtn = document.getElementById('bc-header-discog-btn');
@@ -516,6 +528,7 @@
   }
 
   function startThemeObserver() {
+    if (IS_DETACHED_POPUP) return;
     if (!themeObserver) {
       themeObserver = new MutationObserver((mutations) => {
         for (const m of mutations) {
@@ -901,7 +914,8 @@
             isShuffled: false,
             repeatMode: state?.repeatMode || 'off',
             updatedAt: Date.now(),
-            ownerTabId: TAB_ID
+            ownerTabId: TAB_ID,
+            theme: state?.theme || null
           };
           loadTrack(0, true, 0);
         } else if (state) {
@@ -963,7 +977,8 @@
         isShuffled: false,
         repeatMode: 'off',
         updatedAt: Date.now(),
-        ownerTabId: TAB_ID
+        ownerTabId: TAB_ID,
+        theme: extractPageTheme()
       };
       isQueueOpen = true;
       prefs.collapsed = false;
@@ -1061,7 +1076,7 @@
   }
 
   function syncPageTracklistHighlight() {
-    if (!state || !state.tracks?.length) return;
+    if (IS_DETACHED_POPUP || !state || !state.tracks?.length) return;
     const track = state.tracks[state.currentIndex];
     if (!track) return;
 
@@ -1208,7 +1223,8 @@
       isShuffled: false,
       repeatMode: state?.repeatMode || 'off',
       updatedAt: Date.now(),
-      ownerTabId: TAB_ID
+      ownerTabId: TAB_ID,
+      theme: state?.theme || null
     };
     loadTrack(0, true, 0);
   }
@@ -1306,7 +1322,8 @@
       repeatMode: raw.repeatMode || 'off',
       updatedAt: Number(raw.updatedAt) || Date.now(),
       ownerTabId: raw.ownerTabId || TAB_ID,
-      handingOff: Boolean(raw.handingOff)
+      handingOff: Boolean(raw.handingOff),
+      theme: raw.theme && typeof raw.theme === 'object' ? raw.theme : null
     };
   }
 
@@ -1362,8 +1379,23 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 11. Detach Mode (Document Picture-in-Picture + Popup Fallback)
+  // 11. Detach Mode (Exact 16:9 Document Picture-in-Picture + Popup Fallback)
   // ---------------------------------------------------------------------------
+  function getDetachedWindowSize() {
+    const availW = window.screen?.availWidth || 1280;
+    const availH = window.screen?.availHeight || 720;
+    // Target 960x540 (exact 16:9) so full controls + hero + queue render without crowding;
+    // scale down in exact 16:9 increments on smaller displays (floor 640x360).
+    const maxW = Math.min(960, Math.floor(availW * 0.85));
+    const maxH = Math.min(540, Math.floor(availH * 0.85));
+    const boundedW = Math.min(maxW, Math.floor((maxH * 16) / 9));
+    const unit = Math.max(40, Math.floor(boundedW / 16));
+    return {
+      width: unit * 16,
+      height: unit * 9
+    };
+  }
+
   async function toggleDetachPlayer() {
     if (!state || !ui?.host) return;
 
@@ -1378,18 +1410,20 @@
       return;
     }
 
+    const size = getDetachedWindowSize();
+    const activeTheme = extractPageTheme();
+
     if ('documentPictureInPicture' in window && typeof window.documentPictureInPicture?.requestWindow === 'function') {
       try {
         const win = await window.documentPictureInPicture.requestWindow({
-          width: 480,
-          height: 430
+          width: size.width,
+          height: size.height
         });
         pipWindow = win;
 
-        const theme = extractPageTheme();
-        applyThemeVarsToElement(win.document.documentElement, theme);
-        win.document.documentElement.style.height = '100%';
-        win.document.body.style.cssText = 'margin:0;padding:0;height:100%;overflow:hidden;background:var(--bc-bg);';
+        applyThemeVarsToElement(win.document.documentElement, activeTheme);
+        win.document.documentElement.style.cssText = 'height:100%;margin:0;padding:0;overflow:hidden;';
+        win.document.body.style.cssText = `margin:0;padding:0;height:100%;overflow:hidden;background:${activeTheme.bg};`;
 
         ui.host.style.cssText = 'position:relative;width:100%;height:100%;pointer-events:auto;display:block;';
         isQueueOpen = true;
@@ -1400,7 +1434,10 @@
           document.body.style.paddingBottom = '';
         }
 
+        win.document.addEventListener('keydown', handleGlobalKeydown);
+
         win.addEventListener('pagehide', () => {
+          win.document.removeEventListener('keydown', handleGlobalKeydown);
           pipWindow = null;
           if (ui?.host && state) {
             ui.host.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:2147483647;pointer-events:none;';
@@ -1418,12 +1455,18 @@
       }
     }
 
+    // Persist the current page theme so the detached popup inherits its color scheme
+    state.theme = activeTheme;
     saveState(true, true);
     if (audio && !audio.paused) {
       audio.pause();
     }
     const popupUrl = `${location.origin}/?bc_detached_player=1`;
-    window.open(popupUrl, 'bc_persistent_detached_player', 'popup=yes,width=500,height=460,resizable=yes');
+    window.open(
+      popupUrl,
+      'bc_persistent_detached_player',
+      `popup=yes,width=${size.width},height=${size.height},resizable=yes`
+    );
     syncUI();
   }
 
@@ -1431,15 +1474,16 @@
     if (!IS_DETACHED_POPUP) return;
     document.title = 'Bandcamp Persistent Player';
     const clearDom = () => {
+      document.documentElement.style.cssText = 'margin:0;padding:0;height:100%;overflow:hidden;';
       document.body.innerHTML = '';
-      document.body.style.cssText = 'margin:0;padding:0;height:100vh;overflow:hidden;background:#1b1d21;';
+      document.body.style.cssText = 'margin:0;padding:0;height:100%;overflow:hidden;background:#1b1d21;';
     };
     if (document.body) clearDom();
     else document.addEventListener('DOMContentLoaded', clearDom);
   }
 
   // ---------------------------------------------------------------------------
-  // 12. Shadow DOM Player UI (Full Controls + Queue Editor + Update Pill)
+  // 12. Shadow DOM Player UI (Docked Bar + 16:9 Detached Widescreen Deck)
   // ---------------------------------------------------------------------------
   function formatTime(sec) {
     if (!Number.isFinite(sec) || sec < 0) return '0:00';
@@ -1455,7 +1499,7 @@
     const host = document.createElement('div');
     host.id = 'bc-persistent-player-host';
     host.style.cssText = IS_DETACHED_POPUP
-      ? 'position:relative;width:100%;height:100vh;pointer-events:auto;display:block;'
+      ? 'position:relative;width:100%;height:100%;pointer-events:auto;display:block;'
       : 'position:fixed;left:0;right:0;bottom:0;z-index:2147483647;pointer-events:none;';
 
     const shadow = host.attachShadow({ mode: 'open' });
@@ -1493,36 +1537,6 @@
           flex-direction: column;
           transition: background-color 0.25s ease, color 0.25s ease, border-color 0.25s ease;
         }
-        .shell.detached {
-          height: 100%;
-          border-top: none;
-          box-shadow: none;
-        }
-        .shell.detached .drawer {
-          flex: 1;
-          max-height: none;
-          border-top: none;
-          border-bottom: 1px solid var(--bc-border);
-        }
-        .shell.detached .bar {
-          grid-template-columns: 1fr;
-          height: auto;
-          padding: 12px 14px;
-          gap: 10px;
-        }
-        .shell.detached .controls,
-        .shell.detached .right-tools {
-          justify-content: space-between;
-          flex-wrap: wrap;
-        }
-        .shell.collapsed {
-          width: auto;
-          max-width: 520px;
-          margin: 0 18px 16px auto;
-          border: 1px solid var(--bc-border);
-          border-radius: 12px;
-          box-shadow: 0 8px 26px rgba(0, 0, 0, 0.38);
-        }
         .bar {
           max-width: 1460px;
           width: 100%;
@@ -1533,6 +1547,14 @@
           grid-template-columns: minmax(220px, 1.25fr) auto minmax(180px, 1.15fr) auto;
           align-items: center;
           gap: 14px;
+        }
+        .shell.collapsed {
+          width: auto;
+          max-width: 520px;
+          margin: 0 18px 16px auto;
+          border: 1px solid var(--bc-border);
+          border-radius: 12px;
+          box-shadow: 0 8px 26px rgba(0, 0, 0, 0.38);
         }
         .shell.collapsed .bar {
           min-height: 62px;
@@ -1560,6 +1582,168 @@
           width: 42px;
           height: 42px;
         }
+
+        /* -------------------------------------------------------------------
+         * 16:9 Detached Widescreen Studio Deck Layout
+         * ------------------------------------------------------------------- */
+        .shell.detached {
+          display: grid;
+          width: 100%;
+          height: 100%;
+          grid-template-columns: repeat(12, minmax(0, 1fr));
+          grid-template-rows: minmax(0, 1fr) auto auto;
+          column-gap: 0;
+          row-gap: 0;
+          border-top: none;
+          box-shadow: none;
+          overflow: hidden;
+        }
+        .shell.detached .bar {
+          display: contents;
+        }
+        .shell.detached .meta {
+          grid-column: 1 / 5;
+          grid-row: 1;
+          flex-direction: column;
+          justify-content: center;
+          align-items: center;
+          text-align: center;
+          gap: 14px;
+          padding: 20px 18px;
+          background: var(--bc-bg);
+          border-right: 1px solid var(--bc-border);
+          overflow: hidden;
+        }
+        .shell.detached .art {
+          width: clamp(96px, min(220px, 38vh), 220px);
+          height: auto;
+          aspect-ratio: 1 / 1;
+          border-radius: 10px;
+          box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+        }
+        .shell.detached .titles {
+          width: 100%;
+          align-items: center;
+          gap: 5px;
+        }
+        .shell.detached .now-badge {
+          justify-content: center;
+        }
+        .shell.detached .track-link {
+          font-size: 17px;
+          line-height: 1.25;
+          white-space: normal;
+          display: -webkit-box;
+          -webkit-line-clamp: 3;
+          -webkit-box-orient: vertical;
+          overflow: hidden;
+          text-align: center;
+        }
+        .shell.detached .artist-sub {
+          font-size: 13px;
+          line-height: 1.3;
+          white-space: normal;
+          display: -webkit-box;
+          -webkit-line-clamp: 2;
+          -webkit-box-orient: vertical;
+          overflow: hidden;
+          text-align: center;
+        }
+        .shell.detached .drawer {
+          grid-column: 5 / 13;
+          grid-row: 1;
+          max-height: none;
+          height: 100%;
+          border-top: none;
+          overflow-y: auto;
+          min-height: 0;
+        }
+        .shell.detached .drawer-toolbar {
+          flex-direction: column;
+          align-items: stretch;
+          gap: 8px;
+          padding: 10px 14px;
+        }
+        .shell.detached .drawer-top {
+          justify-content: space-between;
+          width: 100%;
+        }
+        .shell.detached .drawer-mixes {
+          width: 100%;
+        }
+        .shell.detached .drawer-mixes input {
+          flex: 1;
+          min-width: 110px;
+        }
+        .shell.detached .drawer-mixes select {
+          flex: 1;
+          min-width: 130px;
+          max-width: 240px;
+        }
+        .shell.detached .drawer-inner {
+          padding: 8px 14px 14px;
+        }
+        .shell.detached .scrubber-wrap {
+          grid-column: 1 / 13;
+          grid-row: 2;
+          padding: 12px 18px 4px;
+          background: var(--bc-drawer-bg);
+          border-top: 1px solid var(--bc-border);
+        }
+        .shell.detached .controls {
+          grid-column: 1 / 6;
+          grid-row: 3;
+          padding: 4px 8px 12px 18px;
+          background: var(--bc-drawer-bg);
+          min-height: 58px;
+          gap: 4px;
+          justify-content: flex-start;
+        }
+        .shell.detached .right-tools {
+          grid-column: 6 / 13;
+          grid-row: 3;
+          padding: 4px 18px 12px 8px;
+          background: var(--bc-drawer-bg);
+          min-height: 58px;
+          gap: 5px;
+          justify-content: flex-end;
+        }
+
+        /* Detached window with Queue toggled off -> centered widescreen hero */
+        .shell.detached.queue-closed .meta {
+          grid-column: 1 / 13;
+          flex-direction: row;
+          justify-content: center;
+          text-align: left;
+          gap: 28px;
+          padding: 24px 36px;
+          border-right: none;
+        }
+        .shell.detached.queue-closed .art {
+          width: clamp(120px, min(240px, 46vh), 240px);
+        }
+        .shell.detached.queue-closed .titles {
+          width: auto;
+          max-width: 460px;
+          align-items: flex-start;
+          gap: 8px;
+        }
+        .shell.detached.queue-closed .now-badge {
+          justify-content: flex-start;
+          font-size: 11.5px;
+        }
+        .shell.detached.queue-closed .track-link {
+          font-size: 24px;
+          text-align: left;
+        }
+        .shell.detached.queue-closed .artist-sub {
+          font-size: 15px;
+          text-align: left;
+        }
+        .shell.detached.queue-closed .drawer {
+          display: none;
+        }
+
         .meta {
           display: flex;
           align-items: center;
@@ -1690,6 +1874,7 @@
           font-size: 11.5px;
           font-weight: 700;
           font-variant-numeric: tabular-nums;
+          white-space: nowrap;
         }
         .scrubber-wrap {
           display: flex;
@@ -1801,10 +1986,21 @@
           gap: 10px;
           flex-wrap: wrap;
         }
+        .drawer-top,
+        .drawer-mixes {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          flex-wrap: wrap;
+        }
+        .drawer-top {
+          gap: 10px;
+        }
         .drawer-stats {
           font-size: 12px;
           font-weight: 650;
           color: var(--bc-muted);
+          white-space: nowrap;
         }
         .drawer-actions {
           display: flex;
@@ -1813,8 +2009,9 @@
           flex-wrap: wrap;
         }
         .drawer-actions button,
-        .drawer-actions select,
-        .drawer-actions input {
+        .drawer-mixes button,
+        .drawer-mixes select,
+        .drawer-mixes input {
           height: 30px;
           min-width: auto;
           font-size: 12px;
@@ -1824,7 +2021,7 @@
           background: var(--bc-bg);
           color: var(--bc-text);
         }
-        .drawer-actions input {
+        .drawer-mixes input {
           width: 145px;
           cursor: text;
         }
@@ -1904,6 +2101,7 @@
           display: flex;
           flex-direction: column;
           min-width: 0;
+          flex: 1;
         }
         .q-title {
           white-space: nowrap;
@@ -1945,24 +2143,76 @@
           color: #ef4444;
           background: rgba(239, 68, 68, 0.15);
         }
+
+        /* Docked-bar responsive trimming (excluded when detached so full UI remains visible at 960x540) */
         @media (max-width: 960px) {
-          .bar {
+          .shell:not(.detached) .bar {
             grid-template-columns: 1fr auto auto;
             min-height: 70px;
           }
-          .scrubber-wrap, .vol, #skip-back-btn, #skip-fwd-btn, #speed-btn {
+          .shell:not(.detached) .scrubber-wrap,
+          .shell:not(.detached) .vol,
+          .shell:not(.detached) #skip-back-btn,
+          .shell:not(.detached) #skip-fwd-btn,
+          .shell:not(.detached) #speed-btn {
             display: none;
+          }
+        }
+
+        /* Detached window narrower than 820px: stack transport + utility rows cleanly without hiding controls */
+        @media (max-width: 820px) {
+          .shell.detached {
+            grid-template-columns: minmax(175px, 210px) minmax(0, 1fr);
+            grid-template-rows: minmax(0, 1fr) auto auto auto;
+          }
+          .shell.detached .meta {
+            grid-column: 1 / 2;
+            grid-row: 1;
+            padding: 12px;
+            gap: 10px;
+          }
+          .shell.detached .drawer {
+            grid-column: 2 / 3;
+            grid-row: 1;
+          }
+          .shell.detached .scrubber-wrap {
+            grid-column: 1 / -1;
+            grid-row: 2;
+            padding: 8px 14px 2px;
+          }
+          .shell.detached .controls {
+            grid-column: 1 / -1;
+            grid-row: 3;
+            min-height: 48px;
+            justify-content: center;
+            flex-wrap: wrap;
+            padding: 2px 12px;
+          }
+          .shell.detached .right-tools {
+            grid-column: 1 / -1;
+            grid-row: 4;
+            min-height: 44px;
+            justify-content: center;
+            flex-wrap: wrap;
+            padding: 2px 12px 10px;
+          }
+          .shell.detached.queue-closed .meta {
+            grid-column: 1 / -1;
           }
         }
       </style>
       <div class="shell" id="shell">
         <div class="drawer" id="drawer">
           <div class="drawer-toolbar">
-            <span class="drawer-stats" id="drawer-stats">Queue</span>
-            <div class="drawer-actions">
-              <button type="button" id="scroll-cur-btn" title="Scroll to currently playing track">⌖ Current</button>
-              <button type="button" id="drawer-shuffle-btn" title="Shuffle or restore original track order">🔀 Shuffle</button>
-              <button type="button" id="clear-upcoming-btn" title="Remove all tracks after the current track">🧹 Clear Up Next</button>
+            <div class="drawer-top">
+              <span class="drawer-stats" id="drawer-stats">Queue</span>
+              <div class="drawer-actions">
+                <button type="button" id="scroll-cur-btn" title="Scroll to currently playing track">⌖ Current</button>
+                <button type="button" id="drawer-shuffle-btn" title="Shuffle or restore original track order">🔀 Shuffle</button>
+                <button type="button" id="clear-upcoming-btn" title="Remove all tracks after the current track">🧹 Clear Up Next</button>
+              </div>
+            </div>
+            <div class="drawer-mixes">
               <input type="text" id="mix-name-input" placeholder="Mix name..." />
               <button type="button" id="save-mix-btn" title="Save current queue as a local mix">💾 Save</button>
               <select id="saved-mixes-select" title="Load a saved local mix">
@@ -2008,7 +2258,7 @@
             <button class="discog-btn" id="discog-btn" title="Load and play artist's entire discography">💿 Discog</button>
             <button class="update-pill" id="update-btn" title="Update available — click to install in a new tab without interrupting playback (Shift+Click to dismiss)"></button>
             <button class="queue-btn" id="queue-btn" title="Toggle editable track queue">☰</button>
-            <button id="detach-btn" title="Detach into floating mini-window">⧉</button>
+            <button id="detach-btn" title="Detach into 16:9 floating mini-window">⧉</button>
             <button id="collapse-btn" title="Collapse / Expand player bar">▼</button>
             <button class="close-btn" id="close-btn" title="Stop and close persistent player">✕</button>
           </div>
@@ -2159,6 +2409,11 @@
     els.discogBtn.addEventListener('click', loadFullDiscography);
 
     els.queueBtn.addEventListener('click', () => {
+      if (pipWindow || IS_DETACHED_POPUP) {
+        isQueueOpen = !isQueueOpen;
+        syncUI();
+        return;
+      }
       if (prefs.collapsed) {
         prefs.collapsed = false;
         savePrefs();
@@ -2212,7 +2467,7 @@
     }
     ui = null;
     isQueueOpen = false;
-    if (document.body) {
+    if (document.body && !IS_DETACHED_POPUP) {
       document.body.style.paddingBottom = '';
     }
   }
@@ -2226,20 +2481,21 @@
 
     const isDetached = Boolean((pipWindow && !pipWindow.closed) || IS_DETACHED_POPUP);
     const isCollapsed = !isDetached && Boolean(prefs.collapsed);
+    const drawerShouldOpen = isQueueOpen && !isCollapsed;
 
     els.shell.classList.toggle('detached', isDetached);
+    els.shell.classList.toggle('queue-closed', isDetached && !drawerShouldOpen);
     els.shell.classList.toggle('collapsed', isCollapsed);
     els.collapseBtn.style.display = isDetached ? 'none' : 'inline-flex';
     els.collapseBtn.textContent = isCollapsed ? '▲' : '▼';
     els.collapseBtn.title = isCollapsed ? 'Expand player bar' : 'Collapse into corner pill';
     els.detachBtn.classList.toggle('active', isDetached);
-    els.detachBtn.title = isDetached ? 'Dock player back into tab' : 'Detach into floating mini-window';
+    els.detachBtn.title = isDetached ? 'Dock player back into tab' : 'Detach into 16:9 floating mini-window';
 
     if (document.body && !IS_DETACHED_POPUP) {
       document.body.style.paddingBottom = (isCollapsed || isDetached) ? '' : '84px';
     }
 
-    const drawerShouldOpen = isDetached || (isQueueOpen && !isCollapsed);
     els.drawer.classList.toggle('open', drawerShouldOpen);
     els.queueBtn.classList.toggle('active', drawerShouldOpen);
 
@@ -2671,7 +2927,7 @@
     });
   }
 
-  document.addEventListener('keydown', (e) => {
+  function handleGlobalKeydown(e) {
     if (!state || isTypingTarget(e.target)) return;
     if (!e.altKey || e.ctrlKey || e.metaKey) return;
 
@@ -2695,7 +2951,9 @@
       e.preventDefault();
       cycleRepeatMode();
     }
-  });
+  }
+
+  document.addEventListener('keydown', handleGlobalKeydown);
 
   // ---------------------------------------------------------------------------
   // 14. Same-Origin SPA Navigation + Theme Sync
