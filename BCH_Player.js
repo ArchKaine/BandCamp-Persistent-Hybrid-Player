@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Bandcamp Persistent Hybrid Player
-// @namespace    https://github.com/ArchKaine
-// @version      1.3.0
-// @description  Single-stream persistent Bandcamp player that always displays the currently playing song, adapts to page colors, and supports whole-discography playback.
+// @namespace    https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player
+// @version      1.4.0
+// @description  Single-stream persistent Bandcamp player with shuffle, repeat, queue editing/rearrangement, saved mixes, detachable mini-window, discography queuing, and adaptive page colors.
 // @match        *://*.bandcamp.com/*
 // @match        *://bandcamp.com/*
 // @grant        GM_setValue
@@ -20,24 +20,27 @@
 (() => {
   'use strict';
 
-  const STORAGE_KEY = 'bc_persistent_player_state_v3';
-  const PREFS_KEY = 'bc_persistent_player_prefs_v3';
+  const STORAGE_KEY = 'bc_persistent_player_state_v4';
+  const PREFS_KEY = 'bc_persistent_player_prefs_v4';
+  const MIXES_KEY = 'bc_persistent_saved_mixes_v1';
   const TAB_ID = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const STALE_STATE_MS = 4 * 60 * 60 * 1000; // 4 hours
+  const IS_DETACHED_POPUP = new URLSearchParams(location.search).get('bc_detached_player') === '1';
 
   let lastUserGestureAt = 0;
   let lastClickedElement = null;
   let basePageTitle = document.title;
   let state = null;
   let prefs = Object.assign(
-    { volume: 0.85, muted: false, collapsed: false },
+    { volume: 0.85, muted: false, collapsed: false, playbackRate: 1.0 },
     GM_getValue(PREFS_KEY, {})
   );
   let ui = null;
+  let pipWindow = null;
   let audio = null;
   let prebufferAudio = null;
   let prebufferedUrl = '';
-  let isQueueOpen = false;
+  let isQueueOpen = IS_DETACHED_POPUP;
   let isRefreshingTokens = false;
   let isLoadingDiscog = false;
   let discogAbortController = null;
@@ -46,6 +49,7 @@
   let lastThemeSig = '';
   let themeObserver = null;
   let themeApplyTimer = null;
+  let draggedTrackIndex = null;
   const pingedTrackIds = new Set();
 
   // ---------------------------------------------------------------------------
@@ -126,6 +130,13 @@
     }
   }, true);
 
+  function stampOriginalIndices(tracks, startOffset = 0) {
+    return tracks.map((t, i) => ({
+      ...t,
+      originalIndex: typeof t.originalIndex === 'number' ? t.originalIndex : startOffset + i
+    }));
+  }
+
   function takeOverFromNativeStream(nativeSrc, startOffset = 0) {
     cancelDiscographyLoad();
 
@@ -133,8 +144,6 @@
     const pageRelease = extractPageReleaseData(document, location.href);
     const contextRelease = extractContextualTrackData(nativeSrc, clickedEl);
 
-    // Prefer full album tracklist when we're actually on that album/track page;
-    // otherwise (Discover / Collection / Fan Feed) use the clicked item's metadata.
     const isAlbumOrTrackPage = Boolean(pageRelease && /^\/(album|track)\//i.test(location.pathname));
     const releaseData = isAlbumOrTrackPage
       ? pageRelease
@@ -142,11 +151,12 @@
 
     if (!releaseData || !releaseData.tracks.length) return;
 
-    const trackIdx = findMatchingTrackIndex(releaseData.tracks, nativeSrc, clickedEl);
+    const stampedTracks = stampOriginalIndices(releaseData.tracks, 0);
+    const trackIdx = findMatchingTrackIndex(stampedTracks, nativeSrc, clickedEl);
 
     if (
       state &&
-      state.tracks[state.currentIndex]?.id === releaseData.tracks[trackIdx]?.id &&
+      state.tracks[state.currentIndex]?.id === stampedTracks[trackIdx]?.id &&
       audio &&
       !audio.paused &&
       Math.abs((audio.currentTime || 0) - startOffset) < 1.2
@@ -155,18 +165,19 @@
     }
 
     state = {
-      tracks: releaseData.tracks,
+      tracks: stampedTracks,
       currentIndex: trackIdx,
       currentTime: startOffset,
       isPlaying: true,
       isDiscography: false,
+      isShuffled: false,
+      repeatMode: state?.repeatMode || 'off',
       updatedAt: Date.now(),
       ownerTabId: TAB_ID
     };
 
     loadTrack(trackIdx, true, startOffset);
 
-    // Re-check MediaSession / active DOM nodes after Bandcamp's click handler finishes updating labels
     if (!isAlbumOrTrackPage) {
       setTimeout(() => enrichActiveTrackMetadata(nativeSrc, clickedEl), 120);
       setTimeout(() => enrichActiveTrackMetadata(nativeSrc, clickedEl), 450);
@@ -311,6 +322,23 @@
     };
   }
 
+  function applyThemeVarsToElement(el, theme) {
+    if (!el) return;
+    const s = el.style;
+    s.setProperty('--bc-bg', theme.bg);
+    s.setProperty('--bc-drawer-bg', theme.drawerBg);
+    s.setProperty('--bc-text', theme.text);
+    s.setProperty('--bc-muted', theme.muted);
+    s.setProperty('--bc-border', theme.border);
+    s.setProperty('--bc-hover', theme.hover);
+    s.setProperty('--bc-track', theme.track);
+    s.setProperty('--bc-accent', theme.accent);
+    s.setProperty('--bc-accent-fg', theme.accentFg);
+    s.setProperty('--bc-accent-tint', theme.accentTint);
+    s.setProperty('--bc-accent-border', theme.accentBorder);
+    s.setProperty('--bc-shadow', theme.shadow);
+  }
+
   function applyPageTheme(force = false) {
     const theme = extractPageTheme();
     const sig = JSON.stringify(theme);
@@ -318,25 +346,23 @@
     lastThemeSig = sig;
 
     if (ui?.host) {
-      const s = ui.host.style;
-      s.setProperty('--bc-bg', theme.bg);
-      s.setProperty('--bc-drawer-bg', theme.drawerBg);
-      s.setProperty('--bc-text', theme.text);
-      s.setProperty('--bc-muted', theme.muted);
-      s.setProperty('--bc-border', theme.border);
-      s.setProperty('--bc-hover', theme.hover);
-      s.setProperty('--bc-track', theme.track);
-      s.setProperty('--bc-accent', theme.accent);
-      s.setProperty('--bc-accent-fg', theme.accentFg);
-      s.setProperty('--bc-accent-tint', theme.accentTint);
-      s.setProperty('--bc-accent-border', theme.accentBorder);
-      s.setProperty('--bc-shadow', theme.shadow);
+      applyThemeVarsToElement(ui.host, theme);
+    }
+    if (pipWindow && !pipWindow.closed) {
+      applyThemeVarsToElement(pipWindow.document.documentElement, theme);
     }
 
-    const headerBtn = document.getElementById('bc-header-discog-btn');
-    if (headerBtn) {
-      headerBtn.style.background = theme.accent;
-      headerBtn.style.color = theme.accentFg;
+    const headerDiscogBtn = document.getElementById('bc-header-discog-btn');
+    if (headerDiscogBtn) {
+      headerDiscogBtn.style.background = theme.accent;
+      headerDiscogBtn.style.color = theme.accentFg;
+    }
+
+    const addQueueBtn = document.getElementById('bc-add-queue-btn');
+    if (addQueueBtn) {
+      addQueueBtn.style.background = theme.accentTint;
+      addQueueBtn.style.color = theme.accent;
+      addQueueBtn.style.borderColor = theme.accentBorder;
     }
   }
 
@@ -357,7 +383,7 @@
       themeObserver = new MutationObserver((mutations) => {
         for (const m of mutations) {
           if (m.target === ui?.host || ui?.host?.contains(m.target)) return;
-          if (m.target?.id === 'bc-header-discog-btn') return;
+          if (m.target?.id === 'bc-header-discog-btn' || m.target?.id === 'bc-add-queue-btn') return;
           if (m.target?.nodeName === 'TITLE' || m.target?.parentNode?.nodeName === 'TITLE') return;
         }
         clearTimeout(themeApplyTimer);
@@ -472,8 +498,7 @@
     const cardArtist = cleanMetaText(
       card?.querySelector('.artist-name, .collection-item-artist, .artist, .subhead a, .by-artist')?.textContent
     ).replace(/^by\s+/i, '');
-    const cardArt =
-      card?.querySelector('img')?.src || '';
+    const cardArt = card?.querySelector('img')?.src || '';
     const cardLinkEl = card?.querySelector('a[href*="/album/"], a[href*="/track/"]');
     const releaseUrl = cardLinkEl
       ? new URL(cardLinkEl.getAttribute('href'), location.href).href.split('#')[0]
@@ -590,7 +615,6 @@
   function findMatchingTrackIndex(tracks, nativeSrc, clickedEl) {
     if (!tracks?.length) return 0;
 
-    // 1. Check the exact album row the user clicked first
     const clickedRow = clickedEl instanceof Element ? clickedEl.closest('.track_row_view') : null;
     if (clickedRow) {
       const clickedTitle = cleanMetaText(clickedRow.querySelector('.track-title')?.textContent);
@@ -603,14 +627,12 @@
       if (rowIdx >= 0 && rowIdx < tracks.length) return rowIdx;
     }
 
-    // 2. Match by stream URL path
     if (nativeSrc) {
       const cleanNativePath = nativeSrc.split('?')[0];
       const byStream = tracks.findIndex((t) => t.streamUrl && t.streamUrl.split('?')[0] === cleanNativePath);
       if (byStream !== -1) return byStream;
     }
 
-    // 3. Match by active row highlight
     const activeRowTitle = cleanMetaText(
       document.querySelector('.track_list tr.current_track .track-title, .track_list tr.playing .track-title')?.textContent
     );
@@ -723,7 +745,10 @@
         for (const t of releaseData.tracks) {
           if (seenTrackIds.has(t.id)) continue;
           seenTrackIds.add(t.id);
-          collectedTracks.push(t);
+          collectedTracks.push({
+            ...t,
+            originalIndex: collectedTracks.length
+          });
           addedAny = true;
         }
         if (!addedAny) return;
@@ -736,6 +761,8 @@
             currentTime: 0,
             isPlaying: true,
             isDiscography: true,
+            isShuffled: false,
+            repeatMode: state?.repeatMode || 'off',
             updatedAt: Date.now(),
             ownerTabId: TAB_ID
           };
@@ -785,38 +812,113 @@
     }
   }
 
-  function injectArtistHeaderDiscogButton() {
-    if (location.origin === 'https://bandcamp.com' || location.origin === 'http://bandcamp.com') return;
-    if (document.getElementById('bc-header-discog-btn')) return;
+  function appendCurrentReleaseToQueue() {
+    const releaseData = extractPageReleaseData(document, location.href);
+    if (!releaseData || !releaseData.tracks.length) return;
 
-    const targetBar = document.querySelector('#band-navbar ul, #name-section h3, .artists-bio-pic');
-    if (!targetBar) return;
+    if (!state || !state.tracks?.length) {
+      state = {
+        tracks: stampOriginalIndices(releaseData.tracks, 0),
+        currentIndex: 0,
+        currentTime: 0,
+        isPlaying: false,
+        isDiscography: false,
+        isShuffled: false,
+        repeatMode: 'off',
+        updatedAt: Date.now(),
+        ownerTabId: TAB_ID
+      };
+      isQueueOpen = true;
+      prefs.collapsed = false;
+      savePrefs();
+      saveState(true);
+      syncUI();
+      return;
+    }
+
+    const baseOffset = state.tracks.reduce((max, t) => Math.max(max, (t.originalIndex ?? 0) + 1), state.tracks.length);
+    const additions = releaseData.tracks.map((t, idx) => ({
+      ...t,
+      id: `${t.id}-q-${Date.now()}-${idx}`,
+      originalIndex: baseOffset + idx
+    }));
+
+    state.tracks.push(...additions);
+    isQueueOpen = true;
+    prefs.collapsed = false;
+    savePrefs();
+    saveState(true);
+    syncUI();
+  }
+
+  function injectPageActionButtons() {
+    if (IS_DETACHED_POPUP) return;
+    const isMainHost = location.origin === 'https://bandcamp.com' || location.origin === 'http://bandcamp.com';
 
     withObserverPaused(() => {
-      const btn = document.createElement('button');
-      btn.id = 'bc-header-discog-btn';
-      btn.type = 'button';
-      btn.textContent = '▶ Play Discography';
-      btn.title = 'Queue and play this entire discography in the persistent player';
-      btn.style.cssText = [
-        'margin-left: 12px',
-        'padding: 5px 12px',
-        'border-radius: 5px',
-        'border: none',
-        'font-size: 12px',
-        'font-weight: 700',
-        'cursor: pointer',
-        'vertical-align: middle',
-        'box-shadow: 0 2px 6px rgba(0,0,0,0.22)'
-      ].join(';');
+      if (!isMainHost && !document.getElementById('bc-header-discog-btn')) {
+        const targetBar = document.querySelector('#band-navbar ul, #name-section h3, .artists-bio-pic');
+        if (targetBar) {
+          const btn = document.createElement('button');
+          btn.id = 'bc-header-discog-btn';
+          btn.type = 'button';
+          btn.textContent = '▶ Play Discography';
+          btn.title = 'Queue and play this entire discography in the persistent player';
+          btn.style.cssText = [
+            'margin-left: 12px',
+            'padding: 5px 12px',
+            'border-radius: 5px',
+            'border: none',
+            'font-size: 12px',
+            'font-weight: 700',
+            'cursor: pointer',
+            'vertical-align: middle',
+            'box-shadow: 0 2px 6px rgba(0,0,0,0.22)'
+          ].join(';');
 
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        loadFullDiscography();
-      });
+          btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            loadFullDiscography();
+          });
 
-      targetBar.appendChild(btn);
+          targetBar.appendChild(btn);
+        }
+      }
+
+      if (/^\/(album|track)\//i.test(location.pathname) && !document.getElementById('bc-add-queue-btn')) {
+        const titleHeading = document.querySelector('#name-section h2.trackTitle');
+        if (titleHeading) {
+          const qBtn = document.createElement('button');
+          qBtn.id = 'bc-add-queue-btn';
+          qBtn.type = 'button';
+          qBtn.textContent = '+ Queue';
+          qBtn.title = 'Append this release to the persistent player queue';
+          qBtn.style.cssText = [
+            'margin-left: 10px',
+            'padding: 4px 10px',
+            'border-radius: 5px',
+            'border: 1px solid currentColor',
+            'font-size: 12px',
+            'font-weight: 700',
+            'cursor: pointer',
+            'vertical-align: middle'
+          ].join(';');
+
+          qBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            appendCurrentReleaseToQueue();
+            qBtn.textContent = '✓ Queued';
+            setTimeout(() => {
+              if (qBtn.isConnected) qBtn.textContent = '+ Queue';
+            }, 1400);
+          });
+
+          titleHeading.appendChild(qBtn);
+        }
+      }
+
       applyPageTheme(true);
     });
   }
@@ -834,7 +936,7 @@
         const titleText = cleanMetaText(row.querySelector('.track-title')?.textContent);
         const isCurrent =
           (titleText && titleText === cleanMetaText(track.title)) ||
-          (!state.isDiscography && idx === state.currentIndex);
+          (!state.isDiscography && !state.isShuffled && idx === state.currentIndex);
 
         row.classList.toggle('current_track', isCurrent);
         const statusCell = row.querySelector('.play_status');
@@ -846,19 +948,156 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 6. Browser MediaSession & Tab Title Sync (Always Shows Active Song)
+  // 6. Queue Editing, Shuffle, Repeat & Saved Mixes
+  // ---------------------------------------------------------------------------
+  function toggleShuffle() {
+    if (!state || state.tracks.length < 2) return;
+    const activeTrack = state.tracks[state.currentIndex];
+
+    if (!state.isShuffled) {
+      // Anchor active track at index 0 so playback never interrupts; Fisher-Yates shuffle the rest
+      const others = state.tracks.filter((_, idx) => idx !== state.currentIndex);
+      for (let i = others.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [others[i], others[j]] = [others[j], others[i]];
+      }
+      state.tracks = [activeTrack, ...others];
+      state.currentIndex = 0;
+      state.isShuffled = true;
+    } else {
+      // Restore original album/discography order while keeping active track playing
+      state.tracks.sort((a, b) => (a.originalIndex ?? 0) - (b.originalIndex ?? 0));
+      const restoredIdx = state.tracks.indexOf(activeTrack);
+      state.currentIndex = restoredIdx !== -1 ? restoredIdx : 0;
+      state.isShuffled = false;
+    }
+
+    prebufferedUrl = '';
+    saveState(true);
+    syncUI();
+  }
+
+  function cycleRepeatMode() {
+    if (!state) return;
+    const order = ['off', 'all', 'one'];
+    const next = order[(order.indexOf(state.repeatMode || 'off') + 1) % order.length];
+    state.repeatMode = next;
+    saveState(true);
+    syncUI();
+  }
+
+  function moveQueueTrack(fromIndex, toIndex) {
+    if (!state || fromIndex === toIndex) return;
+    if (fromIndex < 0 || fromIndex >= state.tracks.length) return;
+    if (toIndex < 0 || toIndex >= state.tracks.length) return;
+
+    const currentTrack = state.tracks[state.currentIndex];
+    const [moved] = state.tracks.splice(fromIndex, 1);
+    state.tracks.splice(toIndex, 0, moved);
+
+    const newActiveIndex = state.tracks.indexOf(currentTrack);
+    state.currentIndex = newActiveIndex !== -1 ? newActiveIndex : 0;
+    prebufferedUrl = '';
+    saveState(true);
+    syncUI();
+  }
+
+  function removeQueueTrack(index) {
+    if (!state || index < 0 || index >= state.tracks.length) return;
+
+    if (state.tracks.length === 1) {
+      clearState();
+      return;
+    }
+
+    const wasCurrent = index === state.currentIndex;
+    const wasPlaying = audio ? !audio.paused && !audio.ended : Boolean(state.isPlaying);
+    state.tracks.splice(index, 1);
+    prebufferedUrl = '';
+
+    if (index < state.currentIndex) {
+      state.currentIndex -= 1;
+      saveState(true);
+      syncUI();
+    } else if (wasCurrent) {
+      const nextIdx = Math.min(index, state.tracks.length - 1);
+      loadTrack(nextIdx, wasPlaying, 0);
+    } else {
+      saveState(true);
+      syncUI();
+    }
+  }
+
+  function clearUpcomingTracks() {
+    if (!state || state.currentIndex >= state.tracks.length - 1) return;
+    state.tracks = state.tracks.slice(0, state.currentIndex + 1);
+    prebufferedUrl = '';
+    saveState(true);
+    syncUI();
+  }
+
+  function getSavedMixes() {
+    return GM_getValue(MIXES_KEY, {});
+  }
+
+  function saveCurrentQueueAsMix(name) {
+    if (!state || !state.tracks?.length) return;
+    const cleanName = cleanMetaText(name);
+    if (!cleanName) return;
+
+    const mixes = getSavedMixes();
+    mixes[cleanName] = {
+      name: cleanName,
+      savedAt: Date.now(),
+      tracks: state.tracks.map((t, idx) => ({
+        ...t,
+        originalIndex: idx
+      }))
+    };
+    GM_setValue(MIXES_KEY, mixes);
+    syncUI();
+  }
+
+  function loadSavedMix(name) {
+    const mixes = getSavedMixes();
+    const mix = mixes[name];
+    if (!mix || !mix.tracks?.length) return;
+
+    cancelDiscographyLoad();
+    state = {
+      tracks: stampOriginalIndices(mix.tracks, 0),
+      currentIndex: 0,
+      currentTime: 0,
+      isPlaying: true,
+      isDiscography: false,
+      isShuffled: false,
+      repeatMode: state?.repeatMode || 'off',
+      updatedAt: Date.now(),
+      ownerTabId: TAB_ID
+    };
+    loadTrack(0, true, 0);
+  }
+
+  function deleteSavedMix(name) {
+    const mixes = getSavedMixes();
+    if (!mixes[name]) return;
+    delete mixes[name];
+    GM_setValue(MIXES_KEY, mixes);
+    syncUI();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 7. Browser MediaSession & Tab Title Sync
   // ---------------------------------------------------------------------------
   function syncBrowserMediaSession(track, isPlaying) {
     if (!track) return;
 
-    // 1. Update browser tab title so active song is always visible in tab bar
     if (isPlaying) {
       document.title = `▶ ${track.title} — ${track.artist} | ${basePageTitle}`;
     } else if (document.title !== basePageTitle) {
       document.title = basePageTitle;
     }
 
-    // 2. Update OS / Browser MediaSession metadata & controls
     if ('mediaSession' in navigator) {
       try {
         navigator.mediaSession.metadata = new MediaMetadata({
@@ -874,6 +1113,8 @@
         navigator.mediaSession.setActionHandler('pause', togglePlayPause);
         navigator.mediaSession.setActionHandler('previoustrack', playPreviousTrack);
         navigator.mediaSession.setActionHandler('nexttrack', playNextTrack);
+        navigator.mediaSession.setActionHandler('seekbackward', () => seekBySeconds(-10));
+        navigator.mediaSession.setActionHandler('seekforward', () => seekBySeconds(10));
         navigator.mediaSession.setActionHandler('seekto', (details) => {
           if (audio && Number.isFinite(details?.seekTime)) {
             audio.currentTime = details.seekTime;
@@ -884,7 +1125,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 7. Lightweight Play-Count Beacon (No Second Audio Stream)
+  // 8. Lightweight Play-Count Beacon (No Second Audio Stream)
   // ---------------------------------------------------------------------------
   function sendBandcampPlayStatIfNeeded(track, currentTimeSec) {
     if (!track || currentTimeSec < 12) return;
@@ -916,7 +1157,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 8. State Persistence Across Subdomains & Tabs
+  // 9. State Persistence Across Subdomains & Tabs
   // ---------------------------------------------------------------------------
   function saveState(force = false, handingOff = false) {
     if (!state || !state.tracks?.length) return;
@@ -940,6 +1181,10 @@
 
   function clearState() {
     cancelDiscographyLoad();
+    if (pipWindow && !pipWindow.closed) {
+      pipWindow.close();
+    }
+    pipWindow = null;
     state = null;
     pendingAutoplayResume = false;
     GM_deleteValue(STORAGE_KEY);
@@ -960,10 +1205,94 @@
       } catch (_) {}
     }
     unmountUI();
+    if (IS_DETACHED_POPUP) {
+      window.close();
+    }
   }
 
   // ---------------------------------------------------------------------------
-  // 9. Shadow DOM Mini-Player UI (Always Shows Current Song + Page Theme)
+  // 10. Detach Mode (Document Picture-in-Picture + Popup Fallback)
+  // ---------------------------------------------------------------------------
+  async function toggleDetachPlayer() {
+    if (!state || !ui?.host) return;
+
+    // If already in Document PiP, dock back into the main page
+    if (pipWindow && !pipWindow.closed) {
+      pipWindow.close();
+      return;
+    }
+
+    // If currently in a detached popup window, close it and hand back to opener/tabs
+    if (IS_DETACHED_POPUP) {
+      saveState(true, true);
+      window.close();
+      return;
+    }
+
+    // Path A: Chromium Document Picture-in-Picture (True Floating Always-On-Top Window)
+    if ('documentPictureInPicture' in window && typeof window.documentPictureInPicture?.requestWindow === 'function') {
+      try {
+        const win = await window.documentPictureInPicture.requestWindow({
+          width: 480,
+          height: 430
+        });
+        pipWindow = win;
+
+        const theme = extractPageTheme();
+        applyThemeVarsToElement(win.document.documentElement, theme);
+        win.document.documentElement.style.height = '100%';
+        win.document.body.style.cssText = 'margin:0;padding:0;height:100%;overflow:hidden;background:var(--bc-bg);';
+
+        ui.host.style.cssText = 'position:relative;width:100%;height:100%;pointer-events:auto;display:block;';
+        isQueueOpen = true;
+        prefs.collapsed = false;
+        win.document.body.appendChild(ui.host);
+
+        if (document.body) {
+          document.body.style.paddingBottom = '';
+        }
+
+        win.addEventListener('pagehide', () => {
+          pipWindow = null;
+          if (ui?.host && state) {
+            ui.host.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:2147483647;pointer-events:none;';
+            withObserverPaused(() => {
+              document.documentElement.appendChild(ui.host);
+            });
+            syncUI();
+          }
+        });
+
+        syncUI();
+        return;
+      } catch (err) {
+        console.warn('[BC Persistent Player] Document PiP unavailable, falling back to popup:', err);
+      }
+    }
+
+    // Path B: Fallback Popup Window (Firefox & browsers without Document PiP)
+    saveState(true, true);
+    if (audio && !audio.paused) {
+      audio.pause();
+    }
+    const popupUrl = `${location.origin}/?bc_detached_player=1`;
+    window.open(popupUrl, 'bc_persistent_detached_player', 'popup=yes,width=500,height=460,resizable=yes');
+    syncUI();
+  }
+
+  function initDetachedPopupShell() {
+    if (!IS_DETACHED_POPUP) return;
+    document.title = 'Bandcamp Persistent Player';
+    const clearDom = () => {
+      document.body.innerHTML = '';
+      document.body.style.cssText = 'margin:0;padding:0;height:100vh;overflow:hidden;background:#1b1d21;';
+    };
+    if (document.body) clearDom();
+    else document.addEventListener('DOMContentLoaded', clearDom);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 11. Shadow DOM Player UI (Full Controls + Queue Editor + Saved Mixes)
   // ---------------------------------------------------------------------------
   function formatTime(sec) {
     if (!Number.isFinite(sec) || sec < 0) return '0:00';
@@ -978,7 +1307,9 @@
 
     const host = document.createElement('div');
     host.id = 'bc-persistent-player-host';
-    host.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:2147483647;pointer-events:none;';
+    host.style.cssText = IS_DETACHED_POPUP
+      ? 'position:relative;width:100%;height:100vh;pointer-events:auto;display:block;'
+      : 'position:fixed;left:0;right:0;bottom:0;z-index:2147483647;pointer-events:none;';
 
     const shadow = host.attachShadow({ mode: 'open' });
     shadow.innerHTML = `
@@ -1011,7 +1342,31 @@
           backdrop-filter: blur(12px);
           width: 100%;
           position: relative;
+          display: flex;
+          flex-direction: column;
           transition: background-color 0.25s ease, color 0.25s ease, border-color 0.25s ease;
+        }
+        .shell.detached {
+          height: 100%;
+          border-top: none;
+          box-shadow: none;
+        }
+        .shell.detached .drawer {
+          flex: 1;
+          max-height: none;
+          border-top: none;
+          border-bottom: 1px solid var(--bc-border);
+        }
+        .shell.detached .bar {
+          grid-template-columns: 1fr;
+          height: auto;
+          padding: 12px 14px;
+          gap: 10px;
+        }
+        .shell.detached .controls,
+        .shell.detached .right-tools {
+          justify-content: space-between;
+          flex-wrap: wrap;
         }
         .shell.collapsed {
           width: auto;
@@ -1022,17 +1377,18 @@
           box-shadow: 0 8px 26px rgba(0, 0, 0, 0.38);
         }
         .bar {
-          max-width: 1360px;
+          max-width: 1440px;
+          width: 100%;
           margin: 0 auto;
-          height: 78px;
-          padding: 0 20px;
+          min-height: 78px;
+          padding: 6px 18px;
           display: grid;
-          grid-template-columns: minmax(250px, 1.4fr) auto minmax(220px, 1.4fr) auto;
+          grid-template-columns: minmax(220px, 1.25fr) auto minmax(190px, 1.2fr) auto;
           align-items: center;
-          gap: 18px;
+          gap: 14px;
         }
         .shell.collapsed .bar {
-          height: 62px;
+          min-height: 62px;
           padding: 0 14px;
           grid-template-columns: minmax(190px, 1fr) auto auto;
           gap: 10px;
@@ -1042,7 +1398,14 @@
         .shell.collapsed #mute-btn,
         .shell.collapsed #discog-btn,
         .shell.collapsed #queue-btn,
-        .shell.collapsed #prev-btn {
+        .shell.collapsed #prev-btn,
+        .shell.collapsed #stop-btn,
+        .shell.collapsed #shuffle-btn,
+        .shell.collapsed #repeat-btn,
+        .shell.collapsed #skip-back-btn,
+        .shell.collapsed #skip-fwd-btn,
+        .shell.collapsed #speed-btn,
+        .shell.collapsed #detach-btn {
           display: none;
         }
         .shell.collapsed .art {
@@ -1114,7 +1477,7 @@
         .controls {
           display: flex;
           align-items: center;
-          gap: 8px;
+          gap: 5px;
         }
         button {
           background: transparent;
@@ -1122,15 +1485,15 @@
           color: var(--bc-text);
           cursor: pointer;
           border-radius: 7px;
-          min-width: 38px;
-          height: 38px;
-          padding: 0 10px;
-          font-size: 16px;
+          min-width: 36px;
+          height: 36px;
+          padding: 0 8px;
+          font-size: 15px;
           line-height: 1;
           display: inline-flex;
           align-items: center;
           justify-content: center;
-          gap: 5px;
+          gap: 4px;
           transition: background-color 0.14s, color 0.14s, border-color 0.14s, transform 0.1s;
         }
         button:hover:not(:disabled) {
@@ -1142,6 +1505,11 @@
         button:disabled {
           opacity: 0.35;
           cursor: default;
+        }
+        button.active {
+          background: var(--bc-accent-tint);
+          border-color: var(--bc-accent-border);
+          color: var(--bc-accent);
         }
         .play-btn {
           background: var(--bc-accent);
@@ -1170,17 +1538,22 @@
           border-radius: 8px;
           padding: 0 12px;
         }
+        .mini-label {
+          font-size: 11.5px;
+          font-weight: 700;
+          font-variant-numeric: tabular-nums;
+        }
         .scrubber-wrap {
           display: flex;
           align-items: center;
-          gap: 12px;
+          gap: 10px;
           min-width: 0;
         }
         .time {
-          font-size: 12.5px;
+          font-size: 12px;
           color: var(--bc-muted);
           font-variant-numeric: tabular-nums;
-          min-width: 42px;
+          min-width: 40px;
           text-align: center;
         }
         input[type="range"] {
@@ -1215,28 +1588,22 @@
         }
         .seek {
           flex: 1;
-          min-width: 100px;
+          min-width: 80px;
         }
         .right-tools {
           display: flex;
           align-items: center;
-          gap: 8px;
+          gap: 6px;
         }
         .vol {
-          width: 92px;
+          width: 80px;
         }
         .discog-btn {
-          font-size: 12.5px;
+          font-size: 12px;
           font-weight: 600;
-          padding: 0 11px;
+          padding: 0 10px;
           border-color: var(--bc-border);
           white-space: nowrap;
-        }
-        .discog-btn.active,
-        .queue-btn.active {
-          background: var(--bc-accent-tint);
-          border-color: var(--bc-accent-border);
-          color: var(--bc-accent);
         }
         .close-btn {
           color: var(--bc-muted);
@@ -1250,16 +1617,56 @@
           display: none;
           background: var(--bc-drawer-bg);
           border-top: 1px solid var(--bc-border);
-          max-height: 320px;
+          max-height: 360px;
           overflow-y: auto;
         }
         .drawer.open {
           display: block;
         }
+        .drawer-toolbar {
+          position: sticky;
+          top: 0;
+          z-index: 2;
+          background: var(--bc-drawer-bg);
+          border-bottom: 1px solid var(--bc-border);
+          padding: 8px 18px;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          flex-wrap: wrap;
+        }
+        .drawer-stats {
+          font-size: 12px;
+          font-weight: 650;
+          color: var(--bc-muted);
+        }
+        .drawer-actions {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          flex-wrap: wrap;
+        }
+        .drawer-actions button,
+        .drawer-actions select,
+        .drawer-actions input {
+          height: 30px;
+          min-width: auto;
+          font-size: 12px;
+          padding: 0 9px;
+          border-radius: 5px;
+          border: 1px solid var(--bc-border);
+          background: var(--bc-bg);
+          color: var(--bc-text);
+        }
+        .drawer-actions input {
+          width: 145px;
+          cursor: text;
+        }
         .drawer-inner {
-          max-width: 1360px;
+          max-width: 1440px;
           margin: 0 auto;
-          padding: 10px 20px;
+          padding: 8px 18px 14px;
         }
         .q-album-hdr {
           font-size: 11.5px;
@@ -1278,28 +1685,45 @@
           display: flex;
           align-items: center;
           justify-content: space-between;
-          padding: 8px 12px;
+          padding: 6px 10px;
           border-radius: 6px;
           font-size: 13.5px;
           color: var(--bc-text);
           cursor: pointer;
-          gap: 14px;
-          margin-top: 2px;
+          gap: 10px;
+          margin-top: 3px;
+          border: 1px solid transparent;
         }
         .q-row:hover {
           background: var(--bc-hover);
         }
+        .q-row.dragging {
+          opacity: 0.45;
+          border-style: dashed;
+          border-color: var(--bc-accent);
+        }
+        .q-row.drag-over {
+          border-top: 2px solid var(--bc-accent);
+        }
         .q-row.current {
           background: var(--bc-accent-tint);
-          border: 1px solid var(--bc-accent-border);
+          border-color: var(--bc-accent-border);
           color: var(--bc-accent);
           font-weight: 650;
         }
         .q-left {
           display: flex;
           align-items: center;
-          gap: 12px;
+          gap: 10px;
           min-width: 0;
+          flex: 1;
+        }
+        .q-drag {
+          color: var(--bc-muted);
+          cursor: grab;
+          font-size: 13px;
+          user-select: none;
+          flex-shrink: 0;
         }
         .q-num {
           color: var(--bc-muted);
@@ -1311,29 +1735,78 @@
         .q-row.current .q-num {
           color: var(--bc-accent);
         }
+        .q-title-wrap {
+          display: flex;
+          flex-direction: column;
+          min-width: 0;
+        }
         .q-title {
           white-space: nowrap;
           overflow: hidden;
           text-overflow: ellipsis;
         }
-        .q-dur {
+        .q-sub {
+          font-size: 11px;
           color: var(--bc-muted);
-          font-size: 12.5px;
-          font-variant-numeric: tabular-nums;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .q-right {
+          display: flex;
+          align-items: center;
+          gap: 4px;
           flex-shrink: 0;
         }
-        @media (max-width: 860px) {
+        .q-dur {
+          color: var(--bc-muted);
+          font-size: 12px;
+          font-variant-numeric: tabular-nums;
+          margin-right: 4px;
+        }
+        .q-act {
+          min-width: 26px;
+          height: 26px;
+          padding: 0 5px;
+          font-size: 12px;
+          border-radius: 4px;
+          color: var(--bc-muted);
+        }
+        .q-act:hover:not(:disabled) {
+          color: var(--bc-text);
+          background: var(--bc-hover);
+        }
+        .q-act.del:hover {
+          color: #ef4444;
+          background: rgba(239, 68, 68, 0.15);
+        }
+        @media (max-width: 960px) {
           .bar {
             grid-template-columns: 1fr auto auto;
-            height: 70px;
+            min-height: 70px;
           }
-          .scrubber-wrap, .vol {
+          .scrubber-wrap, .vol, #skip-back-btn, #skip-fwd-btn, #speed-btn {
             display: none;
           }
         }
       </style>
       <div class="shell" id="shell">
         <div class="drawer" id="drawer">
+          <div class="drawer-toolbar">
+            <span class="drawer-stats" id="drawer-stats">Queue</span>
+            <div class="drawer-actions">
+              <button type="button" id="scroll-cur-btn" title="Scroll to currently playing track">⌖ Current</button>
+              <button type="button" id="drawer-shuffle-btn" title="Shuffle or restore original track order">🔀 Shuffle</button>
+              <button type="button" id="clear-upcoming-btn" title="Remove all tracks after the current track">🧹 Clear Up Next</button>
+              <input type="text" id="mix-name-input" placeholder="Mix name..." />
+              <button type="button" id="save-mix-btn" title="Save current queue as a local mix">💾 Save</button>
+              <select id="saved-mixes-select" title="Load a saved local mix">
+                <option value="">Saved Mixes (0)</option>
+              </select>
+              <button type="button" id="load-mix-btn" title="Load selected mix">Load</button>
+              <button type="button" id="del-mix-btn" title="Delete selected mix">🗑</button>
+            </div>
+          </div>
           <div class="drawer-inner" id="drawer-list"></div>
         </div>
         <div class="bar">
@@ -1349,9 +1822,14 @@
             </div>
           </div>
           <div class="controls">
+            <button id="shuffle-btn" title="Shuffle / Unshuffle Queue (Alt+S)">🔀</button>
             <button id="prev-btn" title="Previous track (Alt+[)">⏮</button>
+            <button id="skip-back-btn" class="mini-label" title="Rewind 10 seconds">-10s</button>
             <button class="play-btn" id="play-btn" title="Play / Pause (Alt+P)">▶</button>
+            <button id="stop-btn" title="Stop and reset to start of track">⏹</button>
+            <button id="skip-fwd-btn" class="mini-label" title="Forward 10 seconds">+10s</button>
             <button id="next-btn" title="Next track (Alt+])">⏭</button>
+            <button id="repeat-btn" title="Repeat Mode: Off / All / One (Alt+R)">🔁</button>
           </div>
           <div class="scrubber-wrap">
             <span class="time" id="cur-time">0:00</span>
@@ -1361,8 +1839,10 @@
           <div class="right-tools">
             <button id="mute-btn" title="Mute / Unmute (Alt+M)">🔊</button>
             <input class="vol" id="vol" type="range" min="0" max="1" step="0.02" value="0.85" />
+            <button id="speed-btn" class="mini-label" title="Playback Speed">1.0x</button>
             <button class="discog-btn" id="discog-btn" title="Load and play artist's entire discography">💿 Discog</button>
-            <button class="queue-btn" id="queue-btn" title="Toggle tracklist">☰</button>
+            <button class="queue-btn" id="queue-btn" title="Toggle editable track queue">☰</button>
+            <button id="detach-btn" title="Detach into floating mini-window">⧉</button>
             <button id="collapse-btn" title="Collapse / Expand player bar">▼</button>
             <button class="close-btn" id="close-btn" title="Stop and close persistent player">✕</button>
           </div>
@@ -1378,8 +1858,8 @@
 
     withObserverPaused(() => {
       document.documentElement.appendChild(host);
-      if (document.body) {
-        document.body.style.paddingBottom = prefs.collapsed ? '' : '82px';
+      if (document.body && !IS_DETACHED_POPUP) {
+        document.body.style.paddingBottom = prefs.collapsed ? '' : '84px';
       }
     });
 
@@ -1388,29 +1868,80 @@
       shadow,
       shell: shadow.getElementById('shell'),
       drawer: shadow.getElementById('drawer'),
+      drawerStats: shadow.getElementById('drawer-stats'),
+      scrollCurBtn: shadow.getElementById('scroll-cur-btn'),
+      drawerShuffleBtn: shadow.getElementById('drawer-shuffle-btn'),
+      clearUpcomingBtn: shadow.getElementById('clear-upcoming-btn'),
+      mixNameInput: shadow.getElementById('mix-name-input'),
+      saveMixBtn: shadow.getElementById('save-mix-btn'),
+      savedMixesSelect: shadow.getElementById('saved-mixes-select'),
+      loadMixBtn: shadow.getElementById('load-mix-btn'),
+      delMixBtn: shadow.getElementById('del-mix-btn'),
       drawerList: shadow.getElementById('drawer-list'),
       art: shadow.getElementById('art'),
       pulseDot: shadow.getElementById('pulse-dot'),
       nowStatus: shadow.getElementById('now-status'),
       trackLink: shadow.getElementById('track-link'),
       artistSub: shadow.getElementById('artist-sub'),
+      shuffleBtn: shadow.getElementById('shuffle-btn'),
       prevBtn: shadow.getElementById('prev-btn'),
+      skipBackBtn: shadow.getElementById('skip-back-btn'),
       playBtn: shadow.getElementById('play-btn'),
+      stopBtn: shadow.getElementById('stop-btn'),
+      skipFwdBtn: shadow.getElementById('skip-fwd-btn'),
       nextBtn: shadow.getElementById('next-btn'),
+      repeatBtn: shadow.getElementById('repeat-btn'),
       curTime: shadow.getElementById('cur-time'),
       seek: shadow.getElementById('seek'),
       durTime: shadow.getElementById('dur-time'),
       muteBtn: shadow.getElementById('mute-btn'),
       vol: shadow.getElementById('vol'),
+      speedBtn: shadow.getElementById('speed-btn'),
       discogBtn: shadow.getElementById('discog-btn'),
       queueBtn: shadow.getElementById('queue-btn'),
+      detachBtn: shadow.getElementById('detach-btn'),
       collapseBtn: shadow.getElementById('collapse-btn'),
       closeBtn: shadow.getElementById('close-btn')
     };
 
-    els.playBtn.addEventListener('click', togglePlayPause);
+    els.shuffleBtn.addEventListener('click', toggleShuffle);
+    els.drawerShuffleBtn.addEventListener('click', toggleShuffle);
     els.prevBtn.addEventListener('click', playPreviousTrack);
+    els.skipBackBtn.addEventListener('click', () => seekBySeconds(-10));
+    els.playBtn.addEventListener('click', togglePlayPause);
+    els.stopBtn.addEventListener('click', stopPlayback);
+    els.skipFwdBtn.addEventListener('click', () => seekBySeconds(10));
     els.nextBtn.addEventListener('click', playNextTrack);
+    els.repeatBtn.addEventListener('click', cycleRepeatMode);
+    els.detachBtn.addEventListener('click', toggleDetachPlayer);
+
+    els.scrollCurBtn.addEventListener('click', () => {
+      const curRow = els.drawerList.querySelector('.q-row.current');
+      if (curRow) curRow.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    });
+
+    els.clearUpcomingBtn.addEventListener('click', clearUpcomingTracks);
+
+    els.saveMixBtn.addEventListener('click', () => {
+      const defaultName = state?.tracks?.[0]?.artist
+        ? `${state.tracks[0].artist} Mix (${state.tracks.length})`
+        : `Mix ${new Date().toLocaleDateString()}`;
+      const chosen = els.mixNameInput.value.trim() || defaultName;
+      saveCurrentQueueAsMix(chosen);
+      els.mixNameInput.value = '';
+    });
+
+    els.loadMixBtn.addEventListener('click', () => {
+      if (els.savedMixesSelect.value) {
+        loadSavedMix(els.savedMixesSelect.value);
+      }
+    });
+
+    els.delMixBtn.addEventListener('click', () => {
+      if (els.savedMixesSelect.value) {
+        deleteSavedMix(els.savedMixesSelect.value);
+      }
+    });
 
     els.seek.addEventListener('input', () => {
       if (!audio || !Number.isFinite(audio.duration)) return;
@@ -1436,6 +1967,16 @@
     });
 
     els.muteBtn.addEventListener('click', toggleMute);
+
+    els.speedBtn.addEventListener('click', () => {
+      const speeds = [1.0, 1.25, 1.5, 0.75];
+      const next = speeds[(speeds.indexOf(prefs.playbackRate || 1.0) + 1) % speeds.length];
+      prefs.playbackRate = next;
+      if (audio) audio.playbackRate = next;
+      savePrefs();
+      syncUI();
+    });
+
     els.discogBtn.addEventListener('click', loadFullDiscography);
 
     els.queueBtn.addEventListener('click', () => {
@@ -1445,9 +1986,16 @@
       }
       isQueueOpen = !isQueueOpen;
       syncUI();
+      if (isQueueOpen) {
+        requestAnimationFrame(() => {
+          const curRow = els.drawerList.querySelector('.q-row.current');
+          if (curRow) curRow.scrollIntoView({ block: 'nearest' });
+        });
+      }
     });
 
     els.collapseBtn.addEventListener('click', () => {
+      if (pipWindow || IS_DETACHED_POPUP) return;
       prefs.collapsed = !prefs.collapsed;
       if (prefs.collapsed) isQueueOpen = false;
       savePrefs();
@@ -1459,6 +2007,11 @@
     els.trackLink.addEventListener('click', (e) => {
       const track = state?.tracks?.[state.currentIndex];
       if (!track?.releaseUrl) return;
+      if (pipWindow || IS_DETACHED_POPUP) {
+        e.preventDefault();
+        window.open(track.releaseUrl, '_blank');
+        return;
+      }
       const targetUrl = new URL(track.releaseUrl, location.href);
       if (targetUrl.origin === location.origin) {
         e.preventDefault();
@@ -1492,18 +2045,44 @@
     state.currentIndex = safeIndex;
     const track = state.tracks[safeIndex];
 
-    els.shell.classList.toggle('collapsed', Boolean(prefs.collapsed));
-    els.collapseBtn.textContent = prefs.collapsed ? '▲' : '▼';
-    els.collapseBtn.title = prefs.collapsed ? 'Expand player bar' : 'Collapse into corner pill';
-    if (document.body) {
-      document.body.style.paddingBottom = prefs.collapsed ? '' : '82px';
+    const isDetached = Boolean((pipWindow && !pipWindow.closed) || IS_DETACHED_POPUP);
+    const isCollapsed = !isDetached && Boolean(prefs.collapsed);
+
+    els.shell.classList.toggle('detached', isDetached);
+    els.shell.classList.toggle('collapsed', isCollapsed);
+    els.collapseBtn.style.display = isDetached ? 'none' : 'inline-flex';
+    els.collapseBtn.textContent = isCollapsed ? '▲' : '▼';
+    els.collapseBtn.title = isCollapsed ? 'Expand player bar' : 'Collapse into corner pill';
+    els.detachBtn.classList.toggle('active', isDetached);
+    els.detachBtn.title = isDetached ? 'Dock player back into tab' : 'Detach into floating mini-window';
+
+    if (document.body && !IS_DETACHED_POPUP) {
+      document.body.style.paddingBottom = (isCollapsed || isDetached) ? '' : '84px';
     }
 
-    els.drawer.classList.toggle('open', isQueueOpen && !prefs.collapsed);
-    els.queueBtn.classList.toggle('active', isQueueOpen && !prefs.collapsed);
+    const drawerShouldOpen = isDetached || (isQueueOpen && !isCollapsed);
+    els.drawer.classList.toggle('open', drawerShouldOpen);
+    els.queueBtn.classList.toggle('active', drawerShouldOpen);
+
+    // Shuffle & Repeat button states
+    const isShuffled = Boolean(state.isShuffled);
+    els.shuffleBtn.classList.toggle('active', isShuffled);
+    els.drawerShuffleBtn.classList.toggle('active', isShuffled);
+    els.drawerShuffleBtn.textContent = isShuffled ? '⇄ Restore Order' : '🔀 Shuffle';
+
+    const rep = state.repeatMode || 'off';
+    els.repeatBtn.classList.toggle('active', rep !== 'off');
+    els.repeatBtn.textContent = rep === 'one' ? '🔂' : '🔁';
+    els.repeatBtn.title = rep === 'one'
+      ? 'Repeat: Current Track (Alt+R)'
+      : rep === 'all'
+        ? 'Repeat: All Queue (Alt+R)'
+        : 'Repeat: Off (Alt+R)';
+
+    els.speedBtn.textContent = `${(prefs.playbackRate || 1.0).toFixed(2).replace(/\.00$/, '.0')}x`;
 
     const isArtistSubdomain = location.origin !== 'https://bandcamp.com' && location.origin !== 'http://bandcamp.com';
-    els.discogBtn.style.display = isArtistSubdomain ? 'inline-flex' : 'none';
+    els.discogBtn.style.display = (isArtistSubdomain && !IS_DETACHED_POPUP) ? 'inline-flex' : 'none';
     if (!isLoadingDiscog) {
       els.discogBtn.textContent = state.isDiscography ? `💿 Discog (${state.tracks.length})` : '💿 Discog';
       els.discogBtn.classList.toggle('active', Boolean(state.isDiscography));
@@ -1514,7 +2093,8 @@
 
     els.pulseDot.classList.toggle('paused', !isPlayingGlobal);
     const posTag = state.tracks.length > 1 ? ` · ${safeIndex + 1}/${state.tracks.length}` : '';
-    els.nowStatus.textContent = isPlayingGlobal ? `NOW PLAYING${posTag}` : `PAUSED${posTag}`;
+    const modeTag = `${isShuffled ? ' · SHUFFLE' : ''}${rep === 'one' ? ' · LOOP 1' : rep === 'all' ? ' · LOOP ALL' : ''}`;
+    els.nowStatus.textContent = `${isPlayingGlobal ? 'NOW PLAYING' : 'PAUSED'}${posTag}${modeTag}`;
 
     els.trackLink.textContent = track.title || 'Bandcamp Track';
     els.trackLink.href = track.releaseUrl || '#';
@@ -1535,8 +2115,8 @@
       els.playBtn.classList.remove('needs-gesture');
     }
 
-    els.prevBtn.disabled = safeIndex <= 0 && (!audio || audio.currentTime <= 4);
-    els.nextBtn.disabled = safeIndex >= state.tracks.length - 1;
+    els.prevBtn.disabled = rep !== 'all' && safeIndex <= 0 && (!audio || audio.currentTime <= 4);
+    els.nextBtn.disabled = rep !== 'all' && safeIndex >= state.tracks.length - 1;
 
     const dur = (audio && Number.isFinite(audio.duration) && audio.duration > 0)
       ? audio.duration
@@ -1551,31 +2131,111 @@
     els.muteBtn.textContent = (prefs.muted || prefs.volume === 0) ? '🔇' : '🔊';
     els.vol.value = String(prefs.muted ? 0 : (prefs.volume ?? 0.85));
 
+    // Drawer stats & Saved Mixes selector
+    const remainingSec = state.tracks
+      .slice(safeIndex)
+      .reduce((acc, t, offset) => acc + Math.max(0, (t.duration || 0) - (offset === 0 ? cur : 0)), 0);
+    els.drawerStats.textContent = `${state.tracks.length} track${state.tracks.length === 1 ? '' : 's'} · ${formatTime(remainingSec)} left`;
+    els.clearUpcomingBtn.disabled = safeIndex >= state.tracks.length - 1;
+
+    const mixes = getSavedMixes();
+    const mixNames = Object.keys(mixes);
+    const prevSel = els.savedMixesSelect.value;
+    els.savedMixesSelect.innerHTML = `<option value="">Saved Mixes (${mixNames.length})</option>`;
+    mixNames.forEach((name) => {
+      const opt = document.createElement('option');
+      opt.value = name;
+      opt.textContent = `${name} (${mixes[name].tracks?.length || 0})`;
+      if (name === prevSel) opt.selected = true;
+      els.savedMixesSelect.appendChild(opt);
+    });
+
+    // Render editable, drag-sortable queue rows
     els.drawerList.innerHTML = '';
     let lastAlbumHeader = '';
-    const hasMultipleAlbums = new Set(state.tracks.map((t) => t.albumTitle)).size > 1;
+    const distinctAlbums = new Set(state.tracks.map((t) => t.albumTitle));
+    const distinctArtists = new Set(state.tracks.map((t) => t.artist));
+    const showAlbumHeaders = !isShuffled && distinctAlbums.size > 1;
+    const showArtistSub = isShuffled || distinctArtists.size > 1;
 
     state.tracks.forEach((t, idx) => {
-      if (hasMultipleAlbums && t.albumTitle && t.albumTitle !== lastAlbumHeader) {
+      if (showAlbumHeaders && t.albumTitle && t.albumTitle !== lastAlbumHeader) {
         lastAlbumHeader = t.albumTitle;
         const hdr = document.createElement('div');
         hdr.className = 'q-album-hdr';
-        hdr.textContent = t.albumTitle;
+        hdr.textContent = `${t.albumTitle}${distinctArtists.size > 1 ? ` — ${t.artist}` : ''}`;
         els.drawerList.appendChild(hdr);
       }
 
       const row = document.createElement('div');
       row.className = `q-row${idx === safeIndex ? ' current' : ''}`;
+      row.draggable = true;
+      row.dataset.index = String(idx);
+
       row.innerHTML = `
         <div class="q-left">
-          <span class="q-num">${t.trackNum || idx + 1}</span>
-          <span class="q-title">${escapeHtml(t.title)}</span>
+          <span class="q-drag" title="Drag to reorder">⋮⋮</span>
+          <span class="q-num">${idx + 1}</span>
+          <div class="q-title-wrap">
+            <span class="q-title">${escapeHtml(t.title)}</span>
+            ${showArtistSub ? `<span class="q-sub">${escapeHtml(t.artist)}${t.albumTitle && t.albumTitle !== t.title ? ` — ${escapeHtml(t.albumTitle)}` : ''}</span>` : ''}
+          </div>
         </div>
-        <span class="q-dur">${formatTime(t.duration)}</span>
+        <div class="q-right">
+          <span class="q-dur">${formatTime(t.duration)}</span>
+          <button type="button" class="q-act" data-action="up" title="Move up" ${idx === 0 ? 'disabled' : ''}>▲</button>
+          <button type="button" class="q-act" data-action="down" title="Move down" ${idx === state.tracks.length - 1 ? 'disabled' : ''}>▼</button>
+          <button type="button" class="q-act del" data-action="remove" title="Remove from queue">✕</button>
+        </div>
       `;
-      row.addEventListener('click', () => {
+
+      row.addEventListener('click', (e) => {
+        const actionBtn = e.target instanceof Element ? e.target.closest('button[data-action]') : null;
+        if (actionBtn) {
+          e.stopPropagation();
+          const act = actionBtn.dataset.action;
+          if (act === 'up') moveQueueTrack(idx, idx - 1);
+          else if (act === 'down') moveQueueTrack(idx, idx + 1);
+          else if (act === 'remove') removeQueueTrack(idx);
+          return;
+        }
         loadTrack(idx, true, 0);
       });
+
+      row.addEventListener('dragstart', (e) => {
+        draggedTrackIndex = idx;
+        row.classList.add('dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', String(idx));
+        }
+      });
+
+      row.addEventListener('dragend', () => {
+        draggedTrackIndex = null;
+        row.classList.remove('dragging');
+        els.drawerList.querySelectorAll('.drag-over').forEach((el) => el.classList.remove('drag-over'));
+      });
+
+      row.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        if (draggedTrackIndex !== null && draggedTrackIndex !== idx) {
+          row.classList.add('drag-over');
+        }
+      });
+
+      row.addEventListener('dragleave', () => {
+        row.classList.remove('drag-over');
+      });
+
+      row.addEventListener('drop', (e) => {
+        e.preventDefault();
+        row.classList.remove('drag-over');
+        if (draggedTrackIndex !== null && draggedTrackIndex !== idx) {
+          moveQueueTrack(draggedTrackIndex, idx);
+        }
+      });
+
       els.drawerList.appendChild(row);
     });
 
@@ -1592,7 +2252,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 10. Single-Stream Audio Engine, Lookahead Prebuffer & Token Refresh
+  // 12. Single-Stream Audio Engine, Lookahead Prebuffer & Token Refresh
   // ---------------------------------------------------------------------------
   function togglePlayPause() {
     if (!state) return;
@@ -1608,6 +2268,31 @@
     }
   }
 
+  function stopPlayback() {
+    if (!state) return;
+    pendingAutoplayResume = false;
+    state.isPlaying = false;
+    state.currentTime = 0;
+    if (audio) {
+      audio.pause();
+      audio.currentTime = 0;
+    }
+    saveState(true);
+    syncUI();
+  }
+
+  function seekBySeconds(delta) {
+    if (!audio || !audio.src) return;
+    const dur = Number.isFinite(audio.duration) ? audio.duration : (state?.tracks?.[state.currentIndex]?.duration || 0);
+    const nextTime = Math.max(0, Math.min(dur || Infinity, (audio.currentTime || 0) + delta));
+    audio.currentTime = nextTime;
+    if (ui) {
+      ui.seek.value = String(nextTime);
+      ui.curTime.textContent = formatTime(nextTime);
+    }
+    saveState(true);
+  }
+
   function playPreviousTrack() {
     if (!state) return;
     if (audio && audio.currentTime > 4) {
@@ -1616,6 +2301,8 @@
     }
     if (state.currentIndex > 0) {
       loadTrack(state.currentIndex - 1, true, 0);
+    } else if (state.repeatMode === 'all' && state.tracks.length > 0) {
+      loadTrack(state.tracks.length - 1, true, 0);
     }
   }
 
@@ -1623,6 +2310,8 @@
     if (!state) return;
     if (state.currentIndex < state.tracks.length - 1) {
       loadTrack(state.currentIndex + 1, true, 0);
+    } else if (state.repeatMode === 'all' && state.tracks.length > 0) {
+      loadTrack(0, true, 0);
     }
   }
 
@@ -1639,6 +2328,7 @@
     audio.preload = 'auto';
     audio.volume = prefs.volume ?? 0.85;
     audio.muted = Boolean(prefs.muted);
+    audio.playbackRate = prefs.playbackRate || 1.0;
 
     audio.addEventListener('play', () => {
       pendingAutoplayResume = false;
@@ -1671,8 +2361,12 @@
 
     audio.addEventListener('ended', () => {
       if (!state) return;
-      if (state.currentIndex < state.tracks.length - 1) {
+      if (state.repeatMode === 'one') {
+        loadTrack(state.currentIndex, true, 0);
+      } else if (state.currentIndex < state.tracks.length - 1) {
         loadTrack(state.currentIndex + 1, true, 0);
+      } else if (state.repeatMode === 'all' && state.tracks.length > 0) {
+        loadTrack(0, true, 0);
       } else {
         state.isPlaying = false;
         state.currentTime = 0;
@@ -1689,8 +2383,14 @@
   }
 
   function prebufferNextTrack() {
-    if (!state || state.currentIndex >= state.tracks.length - 1) return;
-    const nextTrack = state.tracks[state.currentIndex + 1];
+    if (!state || state.tracks.length === 0) return;
+    let nextIdx = state.currentIndex + 1;
+    if (nextIdx >= state.tracks.length) {
+      if (state.repeatMode === 'all') nextIdx = 0;
+      else return;
+    }
+
+    const nextTrack = state.tracks[nextIdx];
     if (!nextTrack?.streamUrl || nextTrack.streamUrl === prebufferedUrl) return;
 
     prebufferedUrl = nextTrack.streamUrl;
@@ -1719,6 +2419,7 @@
     if (player.src !== track.streamUrl) {
       player.src = track.streamUrl;
     }
+    player.playbackRate = prefs.playbackRate || 1.0;
     player.currentTime = startTime;
     syncUI();
     saveState(true);
@@ -1765,9 +2466,11 @@
           const doc = new DOMParser().parseFromString(res.responseText, 'text/html');
           const freshRelease = extractPageReleaseData(doc, targetUrl);
           if (freshRelease && freshRelease.tracks.length > 0) {
-            const byId = new Map(freshRelease.tracks.map((t) => [t.id, t.streamUrl]));
+            const byTrackNum = new Map(freshRelease.tracks.map((t) => [t.trackNum, t.streamUrl]));
             state.tracks.forEach((t) => {
-              if (byId.has(t.id)) t.streamUrl = byId.get(t.id);
+              if (t.releaseUrl === targetUrl && byTrackNum.has(t.trackNum)) {
+                t.streamUrl = byTrackNum.get(t.trackNum);
+              }
             });
             loadTrack(state.currentIndex, wasPlaying, resumeAt);
           }
@@ -1798,13 +2501,20 @@
     } else if (key === 'm') {
       e.preventDefault();
       toggleMute();
+    } else if (key === 's') {
+      e.preventDefault();
+      toggleShuffle();
+    } else if (key === 'r') {
+      e.preventDefault();
+      cycleRepeatMode();
     }
   });
 
   // ---------------------------------------------------------------------------
-  // 11. Same-Origin SPA Navigation + Theme Sync
+  // 13. Same-Origin SPA Navigation + Theme Sync
   // ---------------------------------------------------------------------------
   function shouldInterceptLink(anchor, event) {
+    if (IS_DETACHED_POPUP || (pipWindow && !pipWindow.closed)) return false;
     if (!anchor || !state || !audio || audio.paused) return false;
     if (event.defaultPrevented || event.button !== 0) return false;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
@@ -1885,7 +2595,7 @@
         } else {
           document.body.className = doc.body.className;
           document.body.innerHTML = doc.body.innerHTML;
-          document.body.style.paddingBottom = prefs.collapsed ? '' : '82px';
+          document.body.style.paddingBottom = prefs.collapsed ? '' : '84px';
         }
       });
 
@@ -1894,7 +2604,7 @@
       }
 
       requestAnimationFrame(() => {
-        injectArtistHeaderDiscogButton();
+        injectPageActionButtons();
         applyPageTheme(true);
         syncUI();
       });
@@ -1929,7 +2639,7 @@
   });
 
   // ---------------------------------------------------------------------------
-  // 12. Restore & Live-Sync Active Song Across All Subdomains and Open Tabs
+  // 14. Restore & Live-Sync Active Song Across Subdomains, Tabs & Popups
   // ---------------------------------------------------------------------------
   function restoreCrossSubdomainSession() {
     const saved = GM_getValue(STORAGE_KEY, null);
@@ -1940,6 +2650,7 @@
     }
 
     const anotherTabActivelyPlaying =
+      !IS_DETACHED_POPUP &&
       saved.ownerTabId !== TAB_ID &&
       saved.isPlaying &&
       !saved.handingOff &&
@@ -1969,17 +2680,23 @@
       return;
     }
 
-    // If another tab took over playback, stop local audio so only 1 stream runs,
-    // while keeping this tab's UI updated with the currently playing song.
     if (newVal.ownerTabId !== TAB_ID && newVal.isPlaying && audio && !audio.paused) {
       audio.pause();
+    }
+
+    // If a detached popup closed and handed playback back to this tab, resume here
+    if (!IS_DETACHED_POPUP && newVal.handingOff && newVal.isPlaying && newVal.ownerTabId !== TAB_ID) {
+      state = { ...newVal, ownerTabId: TAB_ID, handingOff: false };
+      loadTrack(state.currentIndex || 0, true, state.currentTime || 0);
+      return;
     }
 
     state = newVal;
     syncUI();
   });
 
-  injectArtistHeaderDiscogButton();
+  initDetachedPopupShell();
+  injectPageActionButtons();
   startThemeObserver();
   restoreCrossSubdomainSession();
 })();
