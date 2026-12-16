@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Bandcamp Persistent Hybrid Player
 // @namespace    https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player
-// @version      1.4.0
-// @description  Single-stream persistent Bandcamp player with shuffle, repeat, queue editing/rearrangement, saved mixes, detachable mini-window, discography queuing, and adaptive page colors.
+// @version      1.5.0
+// @description  Single-stream persistent Bandcamp player with shuffle, repeat, queue editing/rearrangement, saved mixes, detachable mini-window, discography queuing, adaptive page colors, and silent update checks.
 // @updateURL    https://raw.githubusercontent.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/main/BCH_Player.js
 // @downloadURL  https://raw.githubusercontent.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/main/BCH_Player.js
 // @match        *://*.bandcamp.com/*
@@ -23,12 +23,63 @@
 (() => {
   'use strict';
 
-  const STORAGE_KEY = 'bc_persistent_player_state_v4';
-  const PREFS_KEY = 'bc_persistent_player_prefs_v4';
-  const MIXES_KEY = 'bc_persistent_saved_mixes_v1';
+  const SCRIPT_VERSION = '1.5.0';
+  const RAW_SCRIPT_URL = 'https://raw.githubusercontent.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/main/BCH_Player.js';
+
+  // Permanent storage keys so updates preserve active queues, prefs, and mixes
+  const STORAGE_KEY = 'bc_persistent_player_state';
+  const PREFS_KEY = 'bc_persistent_player_prefs';
+  const MIXES_KEY = 'bc_persistent_saved_mixes';
+  const UPDATE_META_KEY = 'bc_persistent_update_meta';
+
   const TAB_ID = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const STALE_STATE_MS = 4 * 60 * 60 * 1000; // 4 hours
+  const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
   const IS_DETACHED_POPUP = new URLSearchParams(location.search).get('bc_detached_player') === '1';
+
+  // ---------------------------------------------------------------------------
+  // 0. One-Time Legacy Storage Migration
+  // ---------------------------------------------------------------------------
+  function migrateLegacyStorage() {
+    if (GM_getValue(STORAGE_KEY, null) === null) {
+      for (const oldKey of [
+        'bc_persistent_player_state_v4',
+        'bc_persistent_player_state_v3',
+        'bc_persistent_player_state_v2',
+        'bc_persistent_player_state_v1'
+      ]) {
+        const legacyState = GM_getValue(oldKey, null);
+        if (legacyState && Array.isArray(legacyState.tracks) && legacyState.tracks.length > 0) {
+          GM_setValue(STORAGE_KEY, legacyState);
+          break;
+        }
+      }
+    }
+
+    if (GM_getValue(PREFS_KEY, null) === null) {
+      for (const oldPrefKey of [
+        'bc_persistent_player_prefs_v4',
+        'bc_persistent_player_prefs_v3',
+        'bc_persistent_player_prefs_v2',
+        'bc_persistent_player_prefs_v1'
+      ]) {
+        const legacyPrefs = GM_getValue(oldPrefKey, null);
+        if (legacyPrefs && typeof legacyPrefs === 'object') {
+          GM_setValue(PREFS_KEY, legacyPrefs);
+          break;
+        }
+      }
+    }
+
+    if (GM_getValue(MIXES_KEY, null) === null) {
+      const legacyMixes = GM_getValue('bc_persistent_saved_mixes_v1', null);
+      if (legacyMixes && typeof legacyMixes === 'object') {
+        GM_setValue(MIXES_KEY, legacyMixes);
+      }
+    }
+  }
+
+  migrateLegacyStorage();
 
   let lastUserGestureAt = 0;
   let lastClickedElement = null;
@@ -37,6 +88,10 @@
   let prefs = Object.assign(
     { volume: 0.85, muted: false, collapsed: false, playbackRate: 1.0 },
     GM_getValue(PREFS_KEY, {})
+  );
+  let updateMeta = Object.assign(
+    { lastCheckedAt: 0, latestVersion: SCRIPT_VERSION, dismissedVersion: '' },
+    GM_getValue(UPDATE_META_KEY, {})
   );
   let ui = null;
   let pipWindow = null;
@@ -90,7 +145,86 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 2. Kill Bandcamp's Native Stream at Prototype Level (Single-Stream Lock)
+  // 2. Non-Intrusive Background Update Check (Zero-Stutter)
+  // ---------------------------------------------------------------------------
+  function isNewerVersion(remoteVer, localVer) {
+    if (!remoteVer || !localVer) return false;
+    const rParts = String(remoteVer).trim().replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+    const lParts = String(localVer).trim().replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+    const len = Math.max(rParts.length, lParts.length);
+    for (let i = 0; i < len; i++) {
+      const r = rParts[i] || 0;
+      const l = lParts[i] || 0;
+      if (r > l) return true;
+      if (r < l) return false;
+    }
+    return false;
+  }
+
+  function getAvailableUpdateVersion() {
+    const latest = updateMeta?.latestVersion || '';
+    if (!isNewerVersion(latest, SCRIPT_VERSION)) return null;
+    if (updateMeta?.dismissedVersion === latest) return null;
+    return latest;
+  }
+
+  function checkForScriptUpdate(force = false) {
+    const now = Date.now();
+    const storedMeta = GM_getValue(UPDATE_META_KEY, null);
+    if (storedMeta && typeof storedMeta === 'object') {
+      updateMeta = Object.assign(updateMeta, storedMeta);
+    }
+
+    if (!force && now - (updateMeta.lastCheckedAt || 0) < UPDATE_CHECK_INTERVAL_MS) {
+      if (ui) syncUI();
+      return;
+    }
+
+    // Defer if a track is within 15 seconds of ending so prebuffering/transitions stay untouched
+    if (!force && audio && !audio.paused && Number.isFinite(audio.duration) && audio.duration > 0) {
+      if (audio.duration - audio.currentTime < 15) {
+        setTimeout(() => checkForScriptUpdate(false), 20000);
+        return;
+      }
+    }
+
+    updateMeta.lastCheckedAt = now;
+    GM_setValue(UPDATE_META_KEY, updateMeta);
+
+    GM_xmlhttpRequest({
+      method: 'GET',
+      url: RAW_SCRIPT_URL,
+      headers: {
+        'Cache-Control': 'no-cache'
+      },
+      onload: (res) => {
+        if (res.status < 200 || res.status >= 300 || !res.responseText) return;
+        const match = res.responseText.match(/^\s*\/\/\s*@version\s+([^\s]+)/m);
+        if (!match || !match[1]) return;
+
+        const remoteVersion = match[1].trim();
+        updateMeta = Object.assign({}, GM_getValue(UPDATE_META_KEY, updateMeta), {
+          lastCheckedAt: Date.now(),
+          latestVersion: remoteVersion
+        });
+        GM_setValue(UPDATE_META_KEY, updateMeta);
+        if (ui) syncUI();
+      }
+    });
+  }
+
+  function scheduleUpdateCheck() {
+    setTimeout(() => {
+      if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(() => checkForScriptUpdate(false), { timeout: 5000 });
+      } else {
+        checkForScriptUpdate(false);
+      }
+    }, 8000);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3. Kill Bandcamp's Native Stream at Prototype Level (Single-Stream Lock)
   // ---------------------------------------------------------------------------
   function neutralizeNativeAudio(el) {
     if (!el || el === audio || el === prebufferAudio) return;
@@ -188,7 +322,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 3. Page Color Scheme Extraction, RGBA Tinting & Contrast Math
+  // 4. Page Color Scheme Extraction, RGBA Tinting & Contrast Math
   // ---------------------------------------------------------------------------
   function parseCssColor(raw) {
     if (!raw || typeof raw !== 'string') return null;
@@ -370,7 +504,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 4. Observer Isolation
+  // 5. Observer Isolation
   // ---------------------------------------------------------------------------
   function withObserverPaused(fn) {
     if (themeObserver) themeObserver.disconnect();
@@ -418,7 +552,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 5. Release, Contextual Feed/Discover & Discography Extraction
+  // 6. Release, Contextual Feed/Discover & Discography Extraction
   // ---------------------------------------------------------------------------
   function extractPageReleaseData(doc = document, sourceUrl = location.href) {
     try {
@@ -951,14 +1085,13 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 6. Queue Editing, Shuffle, Repeat & Saved Mixes
+  // 7. Queue Editing, Shuffle, Repeat & Saved Mixes
   // ---------------------------------------------------------------------------
   function toggleShuffle() {
     if (!state || state.tracks.length < 2) return;
     const activeTrack = state.tracks[state.currentIndex];
 
     if (!state.isShuffled) {
-      // Anchor active track at index 0 so playback never interrupts; Fisher-Yates shuffle the rest
       const others = state.tracks.filter((_, idx) => idx !== state.currentIndex);
       for (let i = others.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
@@ -968,7 +1101,6 @@
       state.currentIndex = 0;
       state.isShuffled = true;
     } else {
-      // Restore original album/discography order while keeping active track playing
       state.tracks.sort((a, b) => (a.originalIndex ?? 0) - (b.originalIndex ?? 0));
       const restoredIdx = state.tracks.indexOf(activeTrack);
       state.currentIndex = restoredIdx !== -1 ? restoredIdx : 0;
@@ -1090,7 +1222,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 7. Browser MediaSession & Tab Title Sync
+  // 8. Browser MediaSession & Tab Title Sync
   // ---------------------------------------------------------------------------
   function syncBrowserMediaSession(track, isPlaying) {
     if (!track) return;
@@ -1128,7 +1260,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 8. Lightweight Play-Count Beacon (No Second Audio Stream)
+  // 9. Lightweight Play-Count Beacon (No Second Audio Stream)
   // ---------------------------------------------------------------------------
   function sendBandcampPlayStatIfNeeded(track, currentTimeSec) {
     if (!track || currentTimeSec < 12) return;
@@ -1160,8 +1292,24 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 9. State Persistence Across Subdomains & Tabs
+  // 10. State Persistence Across Subdomains & Tabs
   // ---------------------------------------------------------------------------
+  function normalizeState(raw) {
+    if (!raw || !Array.isArray(raw.tracks) || raw.tracks.length === 0) return null;
+    return {
+      tracks: stampOriginalIndices(raw.tracks, 0),
+      currentIndex: Math.min(Math.max(0, Number(raw.currentIndex) || 0), raw.tracks.length - 1),
+      currentTime: Math.max(0, Number(raw.currentTime) || 0),
+      isPlaying: Boolean(raw.isPlaying),
+      isDiscography: Boolean(raw.isDiscography),
+      isShuffled: Boolean(raw.isShuffled),
+      repeatMode: raw.repeatMode || 'off',
+      updatedAt: Number(raw.updatedAt) || Date.now(),
+      ownerTabId: raw.ownerTabId || TAB_ID,
+      handingOff: Boolean(raw.handingOff)
+    };
+  }
+
   function saveState(force = false, handingOff = false) {
     if (!state || !state.tracks?.length) return;
     const now = Date.now();
@@ -1214,25 +1362,22 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 10. Detach Mode (Document Picture-in-Picture + Popup Fallback)
+  // 11. Detach Mode (Document Picture-in-Picture + Popup Fallback)
   // ---------------------------------------------------------------------------
   async function toggleDetachPlayer() {
     if (!state || !ui?.host) return;
 
-    // If already in Document PiP, dock back into the main page
     if (pipWindow && !pipWindow.closed) {
       pipWindow.close();
       return;
     }
 
-    // If currently in a detached popup window, close it and hand back to opener/tabs
     if (IS_DETACHED_POPUP) {
       saveState(true, true);
       window.close();
       return;
     }
 
-    // Path A: Chromium Document Picture-in-Picture (True Floating Always-On-Top Window)
     if ('documentPictureInPicture' in window && typeof window.documentPictureInPicture?.requestWindow === 'function') {
       try {
         const win = await window.documentPictureInPicture.requestWindow({
@@ -1273,7 +1418,6 @@
       }
     }
 
-    // Path B: Fallback Popup Window (Firefox & browsers without Document PiP)
     saveState(true, true);
     if (audio && !audio.paused) {
       audio.pause();
@@ -1295,7 +1439,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 11. Shadow DOM Player UI (Full Controls + Queue Editor + Saved Mixes)
+  // 12. Shadow DOM Player UI (Full Controls + Queue Editor + Update Pill)
   // ---------------------------------------------------------------------------
   function formatTime(sec) {
     if (!Number.isFinite(sec) || sec < 0) return '0:00';
@@ -1380,13 +1524,13 @@
           box-shadow: 0 8px 26px rgba(0, 0, 0, 0.38);
         }
         .bar {
-          max-width: 1440px;
+          max-width: 1460px;
           width: 100%;
           margin: 0 auto;
           min-height: 78px;
           padding: 6px 18px;
           display: grid;
-          grid-template-columns: minmax(220px, 1.25fr) auto minmax(190px, 1.2fr) auto;
+          grid-template-columns: minmax(220px, 1.25fr) auto minmax(180px, 1.15fr) auto;
           align-items: center;
           gap: 14px;
         }
@@ -1408,8 +1552,9 @@
         .shell.collapsed #skip-back-btn,
         .shell.collapsed #skip-fwd-btn,
         .shell.collapsed #speed-btn,
-        .shell.collapsed #detach-btn {
-          display: none;
+        .shell.collapsed #detach-btn,
+        .shell.collapsed #update-btn {
+          display: none !important;
         }
         .shell.collapsed .art {
           width: 42px;
@@ -1599,7 +1744,7 @@
           gap: 6px;
         }
         .vol {
-          width: 80px;
+          width: 78px;
         }
         .discog-btn {
           font-size: 12px;
@@ -1607,6 +1752,23 @@
           padding: 0 10px;
           border-color: var(--bc-border);
           white-space: nowrap;
+        }
+        .update-pill {
+          display: none;
+          height: 28px;
+          min-width: auto;
+          padding: 0 9px;
+          border-radius: 14px;
+          font-size: 11.5px;
+          font-weight: 700;
+          background: var(--bc-accent-tint);
+          border: 1px solid var(--bc-accent-border);
+          color: var(--bc-accent);
+          white-space: nowrap;
+        }
+        .update-pill:hover {
+          background: var(--bc-accent);
+          color: var(--bc-accent-fg);
         }
         .close-btn {
           color: var(--bc-muted);
@@ -1667,7 +1829,7 @@
           cursor: text;
         }
         .drawer-inner {
-          max-width: 1440px;
+          max-width: 1460px;
           margin: 0 auto;
           padding: 8px 18px 14px;
         }
@@ -1844,6 +2006,7 @@
             <input class="vol" id="vol" type="range" min="0" max="1" step="0.02" value="0.85" />
             <button id="speed-btn" class="mini-label" title="Playback Speed">1.0x</button>
             <button class="discog-btn" id="discog-btn" title="Load and play artist's entire discography">💿 Discog</button>
+            <button class="update-pill" id="update-btn" title="Update available — click to install in a new tab without interrupting playback (Shift+Click to dismiss)"></button>
             <button class="queue-btn" id="queue-btn" title="Toggle editable track queue">☰</button>
             <button id="detach-btn" title="Detach into floating mini-window">⧉</button>
             <button id="collapse-btn" title="Collapse / Expand player bar">▼</button>
@@ -1901,6 +2064,7 @@
       vol: shadow.getElementById('vol'),
       speedBtn: shadow.getElementById('speed-btn'),
       discogBtn: shadow.getElementById('discog-btn'),
+      updateBtn: shadow.getElementById('update-btn'),
       queueBtn: shadow.getElementById('queue-btn'),
       detachBtn: shadow.getElementById('detach-btn'),
       collapseBtn: shadow.getElementById('collapse-btn'),
@@ -1917,6 +2081,18 @@
     els.nextBtn.addEventListener('click', playNextTrack);
     els.repeatBtn.addEventListener('click', cycleRepeatMode);
     els.detachBtn.addEventListener('click', toggleDetachPlayer);
+
+    els.updateBtn.addEventListener('click', (e) => {
+      const avail = getAvailableUpdateVersion();
+      if (!avail) return;
+      if (e.shiftKey) {
+        updateMeta.dismissedVersion = avail;
+        GM_setValue(UPDATE_META_KEY, updateMeta);
+        syncUI();
+        return;
+      }
+      window.open(RAW_SCRIPT_URL, '_blank', 'noopener');
+    });
 
     els.scrollCurBtn.addEventListener('click', () => {
       const curRow = els.drawerList.querySelector('.q-row.current');
@@ -2067,6 +2243,16 @@
     els.drawer.classList.toggle('open', drawerShouldOpen);
     els.queueBtn.classList.toggle('active', drawerShouldOpen);
 
+    // Update badge pill
+    const availUpdate = getAvailableUpdateVersion();
+    if (availUpdate) {
+      els.updateBtn.style.display = 'inline-flex';
+      els.updateBtn.textContent = `⬆ v${availUpdate}`;
+      els.updateBtn.title = `Update available (v${SCRIPT_VERSION} → v${availUpdate}). Click to install in a new tab without interrupting playback (Shift+Click to dismiss).`;
+    } else {
+      els.updateBtn.style.display = 'none';
+    }
+
     // Shuffle & Repeat button states
     const isShuffled = Boolean(state.isShuffled);
     els.shuffleBtn.classList.toggle('active', isShuffled);
@@ -2134,7 +2320,6 @@
     els.muteBtn.textContent = (prefs.muted || prefs.volume === 0) ? '🔇' : '🔊';
     els.vol.value = String(prefs.muted ? 0 : (prefs.volume ?? 0.85));
 
-    // Drawer stats & Saved Mixes selector
     const remainingSec = state.tracks
       .slice(safeIndex)
       .reduce((acc, t, offset) => acc + Math.max(0, (t.duration || 0) - (offset === 0 ? cur : 0)), 0);
@@ -2153,7 +2338,6 @@
       els.savedMixesSelect.appendChild(opt);
     });
 
-    // Render editable, drag-sortable queue rows
     els.drawerList.innerHTML = '';
     let lastAlbumHeader = '';
     const distinctAlbums = new Set(state.tracks.map((t) => t.albumTitle));
@@ -2255,7 +2439,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 12. Single-Stream Audio Engine, Lookahead Prebuffer & Token Refresh
+  // 13. Single-Stream Audio Engine, Lookahead Prebuffer & Token Refresh
   // ---------------------------------------------------------------------------
   function togglePlayPause() {
     if (!state) return;
@@ -2514,7 +2698,7 @@
   });
 
   // ---------------------------------------------------------------------------
-  // 13. Same-Origin SPA Navigation + Theme Sync
+  // 14. Same-Origin SPA Navigation + Theme Sync
   // ---------------------------------------------------------------------------
   function shouldInterceptLink(anchor, event) {
     if (IS_DETACHED_POPUP || (pipWindow && !pipWindow.closed)) return false;
@@ -2642,11 +2826,11 @@
   });
 
   // ---------------------------------------------------------------------------
-  // 14. Restore & Live-Sync Active Song Across Subdomains, Tabs & Popups
+  // 15. Restore & Live-Sync Active Song + Update Badge Across Subdomains & Tabs
   // ---------------------------------------------------------------------------
   function restoreCrossSubdomainSession() {
-    const saved = GM_getValue(STORAGE_KEY, null);
-    if (!saved || !saved.tracks?.length) return;
+    const saved = normalizeState(GM_getValue(STORAGE_KEY, null));
+    if (!saved) return;
     if (Date.now() - (saved.updatedAt || 0) > STALE_STATE_MS) {
       GM_deleteValue(STORAGE_KEY);
       return;
@@ -2666,16 +2850,13 @@
     };
 
     const shouldPlay = Boolean(saved.isPlaying) && !anotherTabActivelyPlaying;
-    loadTrack(
-      Math.min(state.currentIndex || 0, state.tracks.length - 1),
-      shouldPlay,
-      state.currentTime || 0
-    );
+    loadTrack(state.currentIndex, shouldPlay, state.currentTime);
   }
 
   GM_addValueChangeListener(STORAGE_KEY, (_key, _oldVal, newVal, remote) => {
     if (!remote) return;
-    if (!newVal || !newVal.tracks?.length) {
+    const normalized = normalizeState(newVal);
+    if (!normalized) {
       state = null;
       if (audio) audio.pause();
       document.title = basePageTitle;
@@ -2683,23 +2864,29 @@
       return;
     }
 
-    if (newVal.ownerTabId !== TAB_ID && newVal.isPlaying && audio && !audio.paused) {
+    if (normalized.ownerTabId !== TAB_ID && normalized.isPlaying && audio && !audio.paused) {
       audio.pause();
     }
 
-    // If a detached popup closed and handed playback back to this tab, resume here
-    if (!IS_DETACHED_POPUP && newVal.handingOff && newVal.isPlaying && newVal.ownerTabId !== TAB_ID) {
-      state = { ...newVal, ownerTabId: TAB_ID, handingOff: false };
-      loadTrack(state.currentIndex || 0, true, state.currentTime || 0);
+    if (!IS_DETACHED_POPUP && normalized.handingOff && normalized.isPlaying && normalized.ownerTabId !== TAB_ID) {
+      state = { ...normalized, ownerTabId: TAB_ID, handingOff: false };
+      loadTrack(state.currentIndex, true, state.currentTime);
       return;
     }
 
-    state = newVal;
+    state = normalized;
     syncUI();
+  });
+
+  GM_addValueChangeListener(UPDATE_META_KEY, (_key, _oldVal, newVal, remote) => {
+    if (!remote || !newVal || typeof newVal !== 'object') return;
+    updateMeta = Object.assign(updateMeta, newVal);
+    if (ui) syncUI();
   });
 
   initDetachedPopupShell();
   injectPageActionButtons();
   startThemeObserver();
   restoreCrossSubdomainSession();
+  scheduleUpdateCheck();
 })();
