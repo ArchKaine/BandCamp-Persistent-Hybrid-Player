@@ -2,7 +2,7 @@
 
 **Bandcamp Persistent Hybrid Player** is a userscript that adds a persistent, page-themed player bar to Bandcamp. It keeps one music stream running while you browse Bandcamp, shows the current track on the page and in your browser or operating system, supports whole-discography and cross-artist queue building, lets you shuffle, edit, and save playlists, and can detach into a floating mini-window.
 
-**Current script version:** 1.4.0
+**Current script version:** 1.5.0
 
 ## Install
 
@@ -15,7 +15,7 @@
 3. Confirm the installation in your userscript manager.
 4. Open any `bandcamp.com` or artist subdomain page and play a Bandcamp track.
 
-The script runs on `*.bandcamp.com` and `bandcamp.com`, and moves or synchronizes the player across Bandcamp artist subdomains that share a compatible userscript manager storage area.
+The script includes `@updateURL` and `@downloadURL` metadata pointing to `main/BCH_Player.js`, allowing compatible userscript managers to check for and install future releases automatically. It runs on `*.bandcamp.com` and `bandcamp.com`, moving or synchronizing the player across Bandcamp artist subdomains that share a compatible userscript manager storage area.
 
 ## Features
 
@@ -47,12 +47,19 @@ The bottom player includes:
 - **Mute/unmute** (`🔊` / `🔇`) and **Volume slider**
 - **Playback speed toggle** (`1.0x`, `1.25x`, `1.5x`, `0.75x`)
 - **Discography control** (`💿 Discog`)
+- **Update badge** (`⬆ vX.Y.Z`, shown when a newer release is available on GitHub)
 - **Track queue** (`☰`)
 - **Detach control** (`⧉`)
 - **Collapse control** (`▼` / `▲`)
 - **Close control** (`✕`)
 
 The player bar is isolated in a Shadow DOM so Bandcamp's CSS does not normally affect or overwrite it, and keystrokes inside player controls are shielded from Bandcamp's global page hotkeys.
+
+### Automatic updates and update badge
+
+- **Zero-stutter background updates:** When your userscript manager installs an update via `@updateURL` / `@downloadURL`, it writes the new version to extension storage in the background without reloading already-open tabs. Any music currently playing continues uninterrupted, and the updated script activates on your next page load or cross-subdomain navigation.
+- **In-player update badge (`⬆ vX.Y.Z`):** The script checks the `@version` header of `BCH_Player.js` on GitHub at most once every 6 hours (shared across tabs via `GM_setValue`). Checks are delayed after page load and deferred if a track is within 15 seconds of ending so audio buffering is unaffected.
+- **One-click install or dismiss:** When a newer version is found, a subtle `⬆ vX.Y.Z` pill appears in the player bar. Clicking it opens the raw script URL in a new tab so your userscript manager prompts to update without interrupting playback in your active tab; `Shift+Click` dismisses the badge for that version.
 
 ### Queue, randomization, and playlist editing
 
@@ -141,7 +148,7 @@ Available controls depend on the browser and operating system.
 
 ### Cross-tab and cross-subdomain session
 
-The userscript stores player state, preferences, and saved mixes using the userscript manager's `GM_*` storage functions.
+The userscript stores player state, preferences, saved mixes, and update check timestamps under permanent, unversioned `GM_*` storage keys (`bc_persistent_player_state`, `bc_persistent_player_prefs`, `bc_persistent_saved_mixes`, and `bc_persistent_update_meta`), automatically migrating any data from legacy versioned keys (`_v1`–`_v4`) so script updates preserve your session seamlessly.
 
 State includes:
 
@@ -159,7 +166,7 @@ The script synchronizes state across open Bandcamp tabs, artist subdomains, and 
 Session behavior:
 
 - State is ignored after 4 hours of inactivity.
-- Volume, mute state, playback speed, collapsed state, and saved mixes are stored separately as preferences.
+- Volume, mute state, playback speed, collapsed state, saved mixes, and update check metadata are stored separately from active playback state.
 - Page-hide events hand state to the next tab, detached popup, or restored session.
 - A closed/cleared player removes the stored playback state.
 - Browser and userscript-manager storage limitations can prevent synchronization in private or isolated browser contexts.
@@ -181,6 +188,7 @@ Session behavior:
 | Speed (`1.0x`) | Cycles `1.0x`, `1.25x`, `1.5x`, and `0.75x` playback rates |
 | Discog (`💿`) | Loads or cancels the artist discography queue |
 | `+ Queue` | Appends the current album or track page to the active queue |
+| Update badge (`⬆ vX.Y.Z`) | Opens the raw script URL in a new tab to install an update without interrupting playback (`Shift+Click` to dismiss) |
 | Queue (`☰`) | Opens or closes the editable track queue and saved-mixes drawer |
 | Detach (`⧉`) | Pops the player out into a floating mini-window or docks it back |
 | Collapse (`▼` / `▲`) | Converts the full bar into a compact corner pill |
@@ -214,14 +222,15 @@ Shortcuts require a focused page element that is not a text input, textarea, sel
 
 ## Privacy and network activity
 
-The script does not send player state to a third-party service. It uses Bandcamp/Bandcamp CDN endpoints to:
+The script does not send player state or analytics to any third-party service. It connects only to Bandcamp (`bandcamp.com`, `*.bandcamp.com`, `*.bcbits.com`) and GitHub raw content (`raw.githubusercontent.com`) to:
 
-- Load the page and release HTML
+- Load Bandcamp page and release HTML
 - Play signed `mp3-128` stream URLs
 - Re-fetch release pages for expired stream-token recovery
 - Send Bandcamp's track play-stat request
+- Check the `@version` header in `BCH_Player.js` on GitHub (at most once every 6 hours) for available script updates
 
-Saved state, preferences, and custom mixes are stored locally through your userscript manager. The script does not save a separate user account or playback history.
+Saved state, preferences, update check timestamps, and custom mixes are stored locally through your userscript manager. The script does not save a separate user account or playback history.
 
 ## Troubleshooting
 
@@ -229,7 +238,7 @@ Saved state, preferences, and custom mixes are stored locally through your users
 
 - Confirm the userscript is enabled for `bandcamp.com`.
 - Refresh Bandcamp after installing or updating the script.
-- Check that the userscript manager allowed all declared script grants.
+- Check that the userscript manager allowed all declared script grants and `@connect` hosts.
 
 **Playback does not start automatically**
 
