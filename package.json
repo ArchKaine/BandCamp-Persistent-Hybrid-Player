@@ -1,0 +1,16 @@
+{
+  "name": "bandcamp-hybrid-desktop",
+  "version": "2.1.0",
+  "desktopName": "io.github.archkaine.BandcampPlayer.desktop",
+  "description": "Electron desktop wrapper for Bandcamp Persistent Hybrid Player (v1.6.1) with tray controls, Wayland global shortcuts, sleep blocking, notifications, remembered window sizes, context menu, and in-app self-updates",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "start:x11": "electron . --ozone-platform=x11",
+    "check": "node --check main.js && node --check preload.js && node --check gm-shim.js && node --check BCH_Player.js",
+    "install-launcher": "bash ./install-launcher.sh"
+  },
+  "devDependencies": {
+    "electron": "latest"
+  }
+}

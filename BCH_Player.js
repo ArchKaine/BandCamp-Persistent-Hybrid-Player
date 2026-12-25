@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bandcamp Persistent Hybrid Player
 // @namespace    https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player
-// @version      1.6.0
+// @version      1.6.1
 // @description  Single-stream persistent Bandcamp player with shuffle, repeat, queue editing/rearrangement, saved mixes, 16:9 detachable mini-window, discography queuing, adaptive page colors, and silent update checks.
 // @updateURL    https://raw.githubusercontent.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/main/BCH_Player.js
 // @downloadURL  https://raw.githubusercontent.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/main/BCH_Player.js
@@ -23,7 +23,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = '1.6.0';
+  const SCRIPT_VERSION = '1.6.1';
   const RAW_SCRIPT_URL = 'https://raw.githubusercontent.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/main/BCH_Player.js';
 
   // Permanent storage keys so updates preserve active queues, prefs, and mixes
@@ -104,6 +104,7 @@
   let discogAbortController = null;
   let lastPersistSaveAt = 0;
   let pendingAutoplayResume = false;
+  let isHandingOff = false;
   let lastThemeSig = '';
   let themeObserver = null;
   let themeApplyTimer = null;
@@ -1260,8 +1261,18 @@
             : []
         });
         navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
-        navigator.mediaSession.setActionHandler('play', togglePlayPause);
-        navigator.mediaSession.setActionHandler('pause', togglePlayPause);
+        navigator.mediaSession.setActionHandler('play', () => {
+          if (!state) return;
+          if (!audio || !audio.src) {
+            loadTrack(state.currentIndex || 0, true, state.currentTime || 0);
+          } else if (audio.paused) {
+            pendingAutoplayResume = false;
+            nativePlay.call(audio).catch(() => {});
+          }
+        });
+        navigator.mediaSession.setActionHandler('pause', () => {
+          if (audio && !audio.paused) audio.pause();
+        });
         navigator.mediaSession.setActionHandler('previoustrack', playPreviousTrack);
         navigator.mediaSession.setActionHandler('nexttrack', playNextTrack);
         navigator.mediaSession.setActionHandler('seekbackward', () => seekBySeconds(-10));
@@ -1459,6 +1470,7 @@
     state.theme = activeTheme;
     saveState(true, true);
     if (audio && !audio.paused) {
+      isHandingOff = true;
       audio.pause();
     }
     const popupUrl = `${location.origin}/?bc_detached_player=1`;
@@ -2341,6 +2353,28 @@
         syncUI();
         return;
       }
+      if (window.__bcDesktopBridge?.installUpdate) {
+        if (els.updateBtn.disabled) return;
+        els.updateBtn.disabled = true;
+        els.updateBtn.textContent = '⏳ Updating...';
+        Promise.resolve(window.__bcDesktopBridge.installUpdate(RAW_SCRIPT_URL))
+          .then((res) => {
+            if (res?.ok) {
+              saveState(true, true);
+              location.reload();
+            } else {
+              els.updateBtn.disabled = false;
+              els.updateBtn.textContent = `⬆ v${avail}`;
+              window.open(RAW_SCRIPT_URL, '_blank', 'noopener');
+            }
+          })
+          .catch(() => {
+            els.updateBtn.disabled = false;
+            els.updateBtn.textContent = `⬆ v${avail}`;
+            window.open(RAW_SCRIPT_URL, '_blank', 'noopener');
+          });
+        return;
+      }
       window.open(RAW_SCRIPT_URL, '_blank', 'noopener');
     });
 
@@ -2470,6 +2504,7 @@
     if (document.body && !IS_DETACHED_POPUP) {
       document.body.style.paddingBottom = '';
     }
+    reportDesktopState();
   }
 
   function syncUI() {
@@ -2504,7 +2539,9 @@
     if (availUpdate) {
       els.updateBtn.style.display = 'inline-flex';
       els.updateBtn.textContent = `⬆ v${availUpdate}`;
-      els.updateBtn.title = `Update available (v${SCRIPT_VERSION} → v${availUpdate}). Click to install in a new tab without interrupting playback (Shift+Click to dismiss).`;
+      els.updateBtn.title = window.__bcDesktopBridge?.installUpdate
+        ? `Update available (v${SCRIPT_VERSION} → v${availUpdate}). Click to install and reload (Shift+Click to dismiss).`
+        : `Update available (v${SCRIPT_VERSION} → v${availUpdate}). Click to install in a new tab without interrupting playback (Shift+Click to dismiss).`;
     } else {
       els.updateBtn.style.display = 'none';
     }
@@ -2684,6 +2721,7 @@
 
     syncBrowserMediaSession(track, isPlayingLocal);
     syncPageTracklistHighlight();
+    reportDesktopState();
   }
 
   function escapeHtml(str) {
@@ -2774,6 +2812,7 @@
     audio.playbackRate = prefs.playbackRate || 1.0;
 
     audio.addEventListener('play', () => {
+      isHandingOff = false;
       pendingAutoplayResume = false;
       syncUI();
       saveState(true);
@@ -2781,6 +2820,10 @@
 
     audio.addEventListener('pause', () => {
       syncUI();
+      if (isHandingOff) {
+        isHandingOff = false;
+        return;
+      }
       saveState(true);
     });
 
@@ -3123,6 +3166,7 @@
     }
 
     if (normalized.ownerTabId !== TAB_ID && normalized.isPlaying && audio && !audio.paused) {
+      isHandingOff = true;
       audio.pause();
     }
 
@@ -3141,6 +3185,32 @@
     updateMeta = Object.assign(updateMeta, newVal);
     if (ui) syncUI();
   });
+
+  function reportDesktopState() {
+    if (!window.__bcDesktopBridge?.reportState) return;
+    const track = state?.tracks?.[state.currentIndex];
+    const isPlayingLocal = Boolean(audio && !audio.paused && !audio.ended);
+    window.__bcDesktopBridge.reportState({
+      hasTrack: Boolean(track),
+      isPlaying: isPlayingLocal,
+      isOwner: Boolean(state && state.ownerTabId === TAB_ID),
+      muted: Boolean(prefs.muted || prefs.volume === 0),
+      title: track?.title || '',
+      artist: track?.artist || ''
+    });
+  }
+
+  if (window.__bcDesktopBridge?.onCommand) {
+    window.__bcDesktopBridge.onCommand((cmd) => {
+      if (!state) return;
+      if (cmd === 'play-pause') togglePlayPause();
+      else if (cmd === 'prev') playPreviousTrack();
+      else if (cmd === 'next') playNextTrack();
+      else if (cmd === 'mute') toggleMute();
+      else if (cmd === 'stop') stopPlayback();
+      else if (cmd === 'toggle-detach') toggleDetachPlayer();
+    });
+  }
 
   initDetachedPopupShell();
   injectPageActionButtons();
