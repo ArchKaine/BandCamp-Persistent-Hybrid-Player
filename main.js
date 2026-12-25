@@ -1824,7 +1824,23 @@ function toggleProjectM() {
   const activeKey = target.kind === 'flatpak' ? `flatpak:${target.appId}` : target.bin;
 
   try {
-    const child = spawn(spawnCmd, spawnArgs, { stdio: 'ignore' });
+    const spawnEnv = { ...process.env };
+    if (!spawnEnv.PULSE_SOURCE) {
+      try {
+        const { execFileSync } = require('node:child_process');
+        const defaultSink = execFileSync('pactl', ['get-default-sink'], {
+          encoding: 'utf8',
+          timeout: 1500
+        }).trim();
+        if (defaultSink) {
+          spawnEnv.SDL_AUDIODRIVER = 'pulseaudio';
+          spawnEnv.PULSE_SOURCE = `${defaultSink}.monitor`;
+        }
+      } catch {
+        // pactl unavailable; fall back to default audio routing
+      }
+    }
+    const child = spawn(spawnCmd, spawnArgs, { stdio: 'ignore', env: spawnEnv });
     projectmProc = child;
     projectmBinaryInUse = activeKey;
 

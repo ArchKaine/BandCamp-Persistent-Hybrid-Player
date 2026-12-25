@@ -1266,12 +1266,20 @@ class LibraryManager {
     ipcMain.handle('lib:remove-watch-folder', (_e, dirPath) => this.removeWatchDir(dirPath));
     ipcMain.handle('lib:rescan', () => this.scanAll());
     ipcMain.handle('lib:record-play', (_e, track) => this.recordPlay(track));
-    ipcMain.handle('lib:resolve-tracks', (_e, filePaths) => {
+    ipcMain.handle('lib:resolve-tracks', async (_e, filePaths) => {
       if (!Array.isArray(filePaths) || !filePaths.length) return [];
-      const tracks = this.buildLocalTracksFromPaths(filePaths);
-      const byPath = new Map((this.data?.tracks || this.tracks || []).map((t) => [t.path, t]));
+      const tracks = await this.buildLocalTracksFromPaths(filePaths);
+      if (!Array.isArray(tracks)) return [];
+      const store = this.index?.tracks || this.data?.tracks || this.tracks;
+      const lookup = (p) => {
+        if (!p || !store) return null;
+        if (store instanceof Map) return store.get(p) || null;
+        if (Array.isArray(store)) return store.find((t) => t && t.path === p) || null;
+        if (typeof store === 'object') return store[p] || null;
+        return null;
+      };
       for (const tr of tracks) {
-        const hit = byPath.get(tr.localPath || tr.filePath || tr.path);
+        const hit = lookup(tr.localPath || tr.filePath || tr.path);
         if (hit && hit.genre && !tr.genre) tr.genre = hit.genre;
       }
       return tracks;
