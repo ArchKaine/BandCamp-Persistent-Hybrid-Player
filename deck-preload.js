@@ -72,6 +72,39 @@ contextBridge.exposeInMainWorld('deckBridge', {
   // Optional Butterchurn check (only active if user installs butterchurn + butterchurn-presets)
   checkButterchurn: () => ipcRenderer.invoke('deck:check-butterchurn'),
 
+  // Media Library Manager
+  library: {
+    getSnapshot: () => ipcRenderer.invoke('lib:get-snapshot'),
+    setWindowLayout: (opts) => ipcRenderer.invoke('lib:set-window-layout', opts),
+    loadM3uPlaylist: (m3uPath) => ipcRenderer.invoke('lib:load-m3u-playlist', m3uPath),
+    saveSmartPlaylist: (rule) => ipcRenderer.invoke('lib:save-smart-playlist', rule),
+    deleteSmartPlaylist: (id) => ipcRenderer.invoke('lib:delete-smart-playlist', id),
+    writeTagsBatch: (payload) => ipcRenderer.invoke('lib:write-tags-batch', payload),
+    addWatchFolder: () => ipcRenderer.invoke('lib:add-watch-folder'),
+    addWatchPath: (dirPath) => ipcRenderer.invoke('lib:add-watch-path', dirPath),
+    removeWatchFolder: (dirPath) => ipcRenderer.invoke('lib:remove-watch-folder', dirPath),
+    rescan: () => ipcRenderer.invoke('lib:rescan'),
+    recordPlay: (track) => ipcRenderer.invoke('lib:record-play', track),
+    resolveTracks: (filePaths) => ipcRenderer.invoke('lib:resolve-tracks', filePaths),
+    pruneMissing: () => ipcRenderer.invoke('lib:prune-missing'),
+    findDuplicates: () => ipcRenderer.invoke('lib:find-duplicates'),
+    revealInFolder: (filePath) => ipcRenderer.invoke('lib:reveal-in-folder', filePath),
+    trashFile: (filePath) => ipcRenderer.invoke('lib:trash-file', filePath),
+    readTags: (filePath) => ipcRenderer.invoke('lib:read-tags', filePath),
+    writeTags: (payload) => ipcRenderer.invoke('lib:write-tags', payload),
+    pickCoverImage: () => ipcRenderer.invoke('lib:pick-cover-image'),
+    onUpdated: (cb) => {
+      const handler = (_e, snap) => cb(snap);
+      ipcRenderer.on('lib:updated', handler);
+      return () => ipcRenderer.removeListener('lib:updated', handler);
+    },
+    onProgress: (cb) => {
+      const handler = (_e, p) => cb(p);
+      ipcRenderer.on('lib:progress', handler);
+      return () => ipcRenderer.removeListener('lib:progress', handler);
+    }
+  },
+
   // Updates
   installUpdate: (url) => ipcRenderer.invoke('bc:install-update', url),
   checkUpdates: () => ipcRenderer.send('deck:check-updates')

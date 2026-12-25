@@ -1046,6 +1046,32 @@
     }
   }
 
+  window.__deckLibHooks = {
+    appendTracks: (tracks, autoplay = false) => appendTracks(tracks, autoplay),
+    playNow: (tracks) => {
+      const before = (typeof state !== 'undefined' && state && Array.isArray(state.tracks)) ? state.tracks.length : -1;
+      appendTracks(tracks, true);
+      if (before >= 0 && state.tracks.length > before) {
+        loadTrack(before, true, 0);
+      }
+    },
+    playNext: (tracks) => {
+      if (!Array.isArray(tracks) || !tracks.length) return;
+      if (!state || !Array.isArray(state.tracks) || !state.tracks.length) {
+        appendTracks(tracks, true);
+        return;
+      }
+      const insertAt = Math.min(state.tracks.length, Math.max(0, (state.currentIndex || 0) + 1));
+      const stamped = typeof stampOriginalIndices === 'function'
+        ? stampOriginalIndices(tracks, state.tracks.length)
+        : tracks;
+      state.tracks.splice(insertAt, 0, ...stamped);
+      if (typeof renderQueue === 'function') renderQueue();
+      if (typeof persistState === 'function') persistState();
+      else if (typeof saveState === 'function') saveState();
+    }
+  };
+
   function appendTracks(newTracks, autoplayIfEmpty = true) {
     if (!Array.isArray(newTracks) || !newTracks.length) return;
     if (!state || !state.tracks?.length) {
@@ -1171,6 +1197,7 @@
       if (!pingedTrackIds.has(key)) {
         pingedTrackIds.add(key);
         bridge.pingPlayStat(track);
+        if (bridge.library) bridge.library.recordPlay(track);
       }
     }
     if (dur > 0 && (audio.currentTime / dur >= 0.55 || dur - audio.currentTime <= 30)) {

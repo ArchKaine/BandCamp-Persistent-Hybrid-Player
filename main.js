@@ -2599,6 +2599,16 @@ function registerIpc() {
     return settings;
   });
 
+  const { LibraryManager } = require('./library-manager');
+  const libraryManager = new LibraryManager({
+    configDir: path.join(app.getPath('home'), '.config', 'bandcamp-hybrid-desktop'),
+    buildLocalTracksFromPaths,
+    getDialogParent,
+    getDeckWindow: () => deckWindow,
+    isShaded: () => Boolean(windowState && windowState.deck && windowState.deck.shaded)
+  });
+  libraryManager.registerIpc();
+
   ipcMain.handle('deck:pick-audio-files', async () => {
     const res = await dialog.showOpenDialog(getDialogParent(), {
       title: 'Add Local Audio Files',

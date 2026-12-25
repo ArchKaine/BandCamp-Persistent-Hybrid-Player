@@ -7,6 +7,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Studio Deck — Bandcamp</title>
   <link rel="stylesheet" href="deck.css" />
+  <link rel="stylesheet" href="library-ui.css">
 </head>
 <body>
   <div class="app" id="app">
@@ -161,6 +162,7 @@
 
           <button class="toggle-btn" id="eq-toggle-btn" title="Toggle 10-band Equalizer (E)">EQ</button>
           <button class="toggle-btn active" id="queue-toggle-btn" title="Toggle Playlist Drawer (L)">QUEUE</button>
+          <button class="toggle-btn" id="library-toggle-btn" title="Toggle Media Library (Ctrl+L)">LIBRARY</button>
           <button class="toggle-btn pm-btn" id="pm-toggle-btn" title="Launch / Close projectM visualizer (Ctrl+Alt+V)">
             <span class="pm-dot" id="pm-dot"></span>
             <span>projectM</span>
@@ -219,6 +221,7 @@
           </div>
         </div>
       </section>
+          <section class="library-panel" id="library-panel" hidden></section>
     </main>
 
     <!-- Anchored Popovers -->
@@ -350,5 +353,6 @@
   </div>
 
   <script src="deck.js"></script>
+  <script src="library-ui.js"></script>
 </body>
 </html>
