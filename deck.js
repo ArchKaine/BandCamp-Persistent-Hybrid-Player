@@ -25,14 +25,70 @@
   ];
 
   const BUILTIN_EQ_PRESETS = {
-    Flat: { preamp: 0, bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
-    'Warm Bass': { preamp: -1.5, bands: [4.5, 3.5, 1.5, 0, -0.5, 0, 1, 1.5, 1, 0.5] },
-    'Metal / Sludge': { preamp: -2, bands: [4, 2.5, 0, -2, -1.5, 1.5, 3, 2.5, 1.5, 1] },
-    'Vocal Clarity': { preamp: -1, bands: [-2, -1, 0, 1.5, 3.5, 3, 1.5, 0.5, 0, -0.5] },
-    Electronic: { preamp: -2, bands: [4.5, 3.5, 1, -1, -1.5, 0.5, 2, 3.5, 3, 2.5] },
-    'Late Night': { preamp: -1, bands: [3, 2, 0.5, 0, -1, -1, -2, -2.5, -3, -3.5] },
-    'Treble Air': { preamp: -1.5, bands: [0, 0, 0, 0, 0.5, 1, 2, 3, 3.5, 4] }
+    Flat:                    { preamp: 0,    bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+    // Genre & Winamp Classics
+    Rock:                    { preamp: -2,   bands: [4.5, 3, -1.5, -2.5, -1, 1.5, 3.5, 4.5, 4.5, 4] },
+    'Classic Rock':          { preamp: -1.5, bands: [3.5, 2.5, 1, 0, -0.5, 1, 2.5, 3, 2.5, 2] },
+    'Metal / Sludge':        { preamp: -2,   bands: [4, 2.5, 0, -2, -1.5, 1.5, 3, 2.5, 1.5, 1] },
+    'Death / Black Metal':   { preamp: -2.5, bands: [3.5, 2, 1.5, -1, 0.5, 2.5, 3.5, 2, 1, 0.5] },
+    'Punk / Hardcore':       { preamp: -2,   bands: [3, 2.5, 1.5, 0.5, 1, 2.5, 3.5, 2.5, 1.5, 1] },
+    Pop:                     { preamp: -1.5, bands: [-1, 2, 3.5, 3.5, 2, -0.5, -1, -1, 1, 1.5] },
+    Classical:               { preamp: -1,   bands: [0, 0, 0, 0, 0, 0, -1.5, -2, -2, -3] },
+    Jazz:                    { preamp: -1.5, bands: [2.5, 2, 1, 1.5, -1, -1, 0, 1.5, 2.5, 3] },
+    Blues:                   { preamp: -1.5, bands: [2, 2.5, 1.5, 0, -1, 0.5, 2, 2.5, 2, 1.5] },
+    'Acoustic / Folk':       { preamp: -1,   bands: [2, 1.5, 0.5, 0.5, 1.5, 2, 2.5, 3, 2.5, 1.5] },
+    'Reggae / Dub':          { preamp: -2.5, bands: [5, 4, 1.5, -1.5, 0, 2, 3, 2, 1, 0] },
+    'Hip-Hop / Rap':         { preamp: -2.5, bands: [5, 4, 1.5, 0, -1.5, -1, 1.5, 2.5, 3, 2] },
+    Electronic:              { preamp: -2,   bands: [4.5, 3.5, 1, -1, -1.5, 0.5, 2, 3.5, 3, 2.5] },
+    'Techno / Club':         { preamp: -2.5, bands: [5, 4, 1.5, -1.5, -2, 0, 2.5, 4, 4, 3.5] },
+    'Ambient / Drone':       { preamp: -1,   bands: [2.5, 2, 1, 0, -0.5, 0, 1, 2, 2.5, 2] },
+    'Synthwave':             { preamp: -2,   bands: [4, 3, 0.5, -1, 0, 1.5, 3, 3.5, 3, 2] },
+    'Post-Rock / Shoegaze':  { preamp: -1.5, bands: [2.5, 2, 1, 0.5, 0, 1, 2, 2.5, 2.5, 2] },
+    'Industrial / Noise':    { preamp: -2,   bands: [4, 3, 1, -1, 1, 2.5, 3.5, 2.5, 1.5, 1] },
+    'Lo-Fi / Chill':         { preamp: -1,   bands: [3, 2.5, 1.5, 0.5, -0.5, -1.5, -2.5, -3.5, -4, -4.5] },
+    'Funk / Soul':           { preamp: -2,   bands: [3.5, 3, 1, -1, 0.5, 2, 3, 2.5, 2, 1.5] },
+    'R&B':                   { preamp: -2,   bands: [4.5, 3.5, 1.5, -0.5, -1, 0.5, 2, 2.5, 2, 1.5] },
+    // Audiophile, Hardware & Utility Curves
+    'Warm Bass':             { preamp: -1.5, bands: [4.5, 3.5, 1.5, 0, -0.5, 0, 1, 1.5, 1, 0.5] },
+    'Full Bass':             { preamp: -3,   bands: [6, 5.5, 4, 2, 0.5, -1, -2, -2.5, -2.5, -2.5] },
+    'Full Treble':           { preamp: -2.5, bands: [-3, -3, -2, -1, 1, 3, 5, 6, 6, 6] },
+    'Full Bass & Treble':    { preamp: -2.5, bands: [4.5, 3.5, 0, -3, -2, 0.5, 3.5, 5, 5.5, 5.5] },
+    'V-Shape (Smiley)':      { preamp: -2,   bands: [4, 2.5, 0.5, -1.5, -2, -1, 1, 2.5, 3.5, 4] },
+    'Vocal Clarity':         { preamp: -1,   bands: [-2, -1, 0, 1.5, 3.5, 3, 1.5, 0.5, 0, -0.5] },
+    'Podcast / Speech':      { preamp: -1,   bands: [-4, -2.5, 0, 2, 3.5, 3.5, 2, 0, -1.5, -2.5] },
+    'Late Night':            { preamp: -1,   bands: [3, 2, 0.5, 0, -1, -1, -2, -2.5, -3, -3.5] },
+    'Treble Air':            { preamp: -1.5, bands: [0, 0, 0, 0, 0.5, 1, 2, 3, 3.5, 4] },
+    'Headphones (Harman)':   { preamp: -1.5, bands: [3, 2, 0.5, -0.5, 0, 1.5, 2, 1, 0.5, 0] },
+    'Small Speakers':        { preamp: -1.5, bands: [-2, 1.5, 3, 2.5, 1.5, 1, 1.5, 2, 1.5, 1] },
+    'Laptop Speakers':       { preamp: -2,   bands: [-4, -1, 2.5, 3, 2, 1.5, 2, 2.5, 1.5, 0] },
+    'Loudness Contour':      { preamp: -2,   bands: [4, 2.5, 1, 0, -0.5, -0.5, 0.5, 2, 3, 3.5] },
+    'Live / Hall':           { preamp: -1.5, bands: [-1.5, 0, 1.5, 2.5, 2.5, 2.5, 1.5, 1, 1, 0.5] }
   };
+
+  const AUTO_EQ_GENRE_RULES = [
+    { re: /death|black\s*metal|grind|thrash|brutal/i, preset: 'Death / Black Metal' },
+    { re: /metal|sludge|doom|stoner|djent|prog\s*metal/i, preset: 'Metal / Sludge' },
+    { re: /punk|hardcore|crust|emo|ska/i, preset: 'Punk / Hardcore' },
+    { re: /post-?rock|shoegaze|dream\s*pop/i, preset: 'Post-Rock / Shoegaze' },
+    { re: /classic\s*rock|70s|80s\s*rock|southern\s*rock/i, preset: 'Classic Rock' },
+    { re: /rock|grunge|alt|indie|garage|psychedelic/i, preset: 'Rock' },
+    { re: /industrial|noise|ebm|power\s*electronics/i, preset: 'Industrial / Noise' },
+    { re: /synthwave|retrowave|vaporwave|outrun|darksynth/i, preset: 'Synthwave' },
+    { re: /techno|house|trance|club|rave|dnb|drum\s*&?\s*bass|jungle|hardstyle/i, preset: 'Techno / Club' },
+    { re: /ambient|drone|new\s*age|soundscape|minimal|dark\s*ambient/i, preset: 'Ambient / Drone' },
+    { re: /lo-?fi|chillhop|chillout|downtempo|trip-?hop/i, preset: 'Lo-Fi / Chill' },
+    { re: /electronic|edm|electro|idm|breakbeat|dubstep|synth/i, preset: 'Electronic' },
+    { re: /reggae|dub|dancehall/i, preset: 'Reggae / Dub' },
+    { re: /hip-?hop|rap|trap|boom\s*bap/i, preset: 'Hip-Hop / Rap' },
+    { re: /r&b|rnb|neo-?soul/i, preset: 'R&B' },
+    { re: /funk|soul|motown|disco/i, preset: 'Funk / Soul' },
+    { re: /jazz|bebop|fusion|swing|bossa/i, preset: 'Jazz' },
+    { re: /blues/i, preset: 'Blues' },
+    { re: /classical|orchestra|symphon|chamber|opera|baroque|piano|cello|violin/i, preset: 'Classical' },
+    { re: /acoustic|folk|country|bluegrass|singer-?songwriter|americana/i, preset: 'Acoustic / Folk' },
+    { re: /podcast|spoken|audiobook|comedy|talk|interview/i, preset: 'Podcast / Speech' },
+    { re: /pop|k-?pop|j-?pop|electropop/i, preset: 'Pop' }
+  ];
 
   const VIZ_MODES = ['spectrum', 'mirror', 'scope', 'off'];
   const SPEEDS = [0.75, 1.0, 1.25, 1.5];
@@ -44,19 +100,39 @@
   let eqState = {
     enabled: true,
     limiter: true,
+    autoEq: false,
     preset: 'Flat',
     preamp: 0,
     bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    customPresets: {}
+    customPresets: {},
+    albumPins: {}
   };
   let deckPrefs = {
     shaded: false,
     alwaysOnTop: false,
     eqOpen: false,
+    gapless: true,
+    crossfadeSec: 0,
     queueOpen: true,
     vizMode: 'spectrum',
     peakHold: true,
-    adaptiveAccent: true
+    adaptiveAccent: true,
+    themeMode: 'sync-browser',
+    themePreset: 'studio-matte',
+    themeLocked: false,
+    exclusiveAudioSync: true,
+    libraryOpen: false,
+    libraryHeight: 320,
+    libraryView: 'all',
+    libraryArtist: '__ALL__',
+    libraryAlbum: '__ALL__',
+    librarySearch: '',
+    rememberLibrarySelection: true,
+    audioSinkId: '',
+    replayGainMode: 'off',
+    replayGainPreamp: 0,
+    replayGainUntaggedPreamp: 0,
+    replayGainPreventClip: true
   };
   let desktopSettings = {
     openDeckOnStart: true,
@@ -97,6 +173,7 @@
 
   let audioCtx = null;
   let sourceNode = null;
+  let rgGain = null;
   let preampGain = null;
   let eqFilters = [];
   let limiterNode = null;
@@ -199,10 +276,34 @@
 
   let liveBrowserTheme = null;
 
+  const THEME_PRESET_ACCENTS = {
+    'studio-matte':   { r: 29,  g: 160, b: 195 },
+    'bento-dark':     { r: 74,  g: 163, b: 255 },
+    'bento-silver':   { r: 30,  g: 112, b: 214 },
+    'winamp-classic': { r: 0,   g: 230, b: 118 },
+    'winamp-modern':  { r: 64,  g: 196, b: 255 },
+    'winamp-mmd3':    { r: 255, g: 122, b: 24  },
+    'amber-studio':   { r: 245, g: 158, b: 11  },
+    'matrix':         { r: 34,  g: 197, b: 94  },
+    'solarized-dark': { r: 38,  g: 139, b: 210 },
+    'mono-graphite':    { r: 212, g: 212, b: 216 },
+    'obsidian-crimson': { r: 220, g: 38,  b: 38  },
+    'gruvbox-dark':     { r: 254, g: 128, b: 25  },
+    'espresso-gold':    { r: 212, g: 163, b: 89  },
+    'forest-moss':      { r: 74,  g: 222, b: 128 },
+    'velvet-plum':      { r: 192, g: 132, b: 252 },
+    'rose-pine':        { r: 235, g: 188, b: 186 }
+  };
+
   function applyAccentColor() {
-    const mode = deckPrefs.themeMode || (deckPrefs.adaptiveAccent === false ? 'static' : 'sync-browser');
+    const preset = deckPrefs.themePreset || 'studio-matte';
+    const locked = Boolean(deckPrefs.themeLocked);
+    document.documentElement.dataset.theme = preset;
+
+    const rawMode = deckPrefs.themeMode || (deckPrefs.adaptiveAccent === false ? 'static' : 'sync-browser');
+    const mode = locked ? 'static' : rawMode;
     const sourceTheme = liveBrowserTheme || state?.theme || null;
-    let color = { r: 29, g: 160, b: 195 };
+    let color = THEME_PRESET_ACCENTS[preset] || { r: 29, g: 160, b: 195 };
     if (mode !== 'static' && sourceTheme?.accent) {
       const parsed = parseRgb(sourceTheme.accent);
       if (parsed) {
@@ -245,6 +346,12 @@
         root.setProperty('--bc-sync-border', `rgba(${rgbStr}, 0.24)`);
       }
     }
+    const gBadge = $('eq-genre-badge');
+    if (gBadge) {
+      const curTrack = state?.tracks?.[state.currentIndex];
+      const gTxt = (curTrack?.genre || '').trim();
+      gBadge.textContent = gTxt ? `Genre: ${gTxt}` : 'Genre: none';
+    }
     drawEqCurve();
   }
 
@@ -274,6 +381,7 @@
     audioCtx = new Ctx();
     sourceNode = audioCtx.createMediaElementSource(audio);
 
+    rgGain = audioCtx.createGain();
     preampGain = audioCtx.createGain();
     eqFilters = EQ_BANDS.map((band) => {
       const f = audioCtx.createBiquadFilter();
@@ -306,7 +414,8 @@
     masterGain = audioCtx.createGain();
 
     // Wire chain (pre-masterGain analyzer keeps spectrum & VU lively at low listening volume)
-    sourceNode.connect(preampGain);
+    sourceNode.connect(rgGain);
+    rgGain.connect(preampGain);
     let last = preampGain;
     for (const f of eqFilters) {
       last.connect(f);
@@ -324,8 +433,69 @@
     audio.volume = 1.0;
     audio.muted = false;
     applyVolumeNodes();
+    applyReplayGainNode();
     applyEqNodes();
+    applyAudioSink(deckPrefs.audioSinkId);
   }
+
+  async function applyAudioSink(sinkId) {
+    const target = typeof sinkId === 'string' ? sinkId : '';
+    try {
+      if (audioCtx && typeof audioCtx.setSinkId === 'function') {
+        await audioCtx.setSinkId(target);
+      }
+    } catch {
+      try { if (audioCtx && typeof audioCtx.setSinkId === 'function') await audioCtx.setSinkId(''); } catch {}
+    }
+    try {
+      if (audio && typeof audio.setSinkId === 'function') {
+        await audio.setSinkId(target);
+      }
+    } catch {
+      try { if (audio && typeof audio.setSinkId === 'function') await audio.setSinkId(''); } catch {}
+    }
+  }
+
+  function applyReplayGainNode() {
+    if (!audioCtx || !rgGain) return;
+    const mode = deckPrefs.replayGainMode || 'off';
+    const track = state?.tracks?.[state.currentIndex];
+    let lin = 1.0;
+
+    if (mode !== 'off' && track) {
+      let gainDb = null;
+      let peak = null;
+      if (mode === 'album') {
+        gainDb = typeof track.rgAlbumGain === 'number' ? track.rgAlbumGain : (typeof track.rgTrackGain === 'number' ? track.rgTrackGain : null);
+        peak = typeof track.rgAlbumPeak === 'number' ? track.rgAlbumPeak : (typeof track.rgTrackPeak === 'number' ? track.rgTrackPeak : null);
+      } else {
+        gainDb = typeof track.rgTrackGain === 'number' ? track.rgTrackGain : (typeof track.rgAlbumGain === 'number' ? track.rgAlbumGain : null);
+        peak = typeof track.rgTrackPeak === 'number' ? track.rgTrackPeak : (typeof track.rgAlbumPeak === 'number' ? track.rgAlbumPeak : null);
+      }
+      if (gainDb !== null) {
+        const preampDb = Number(deckPrefs.replayGainPreamp || 0);
+        lin = Math.pow(10, (gainDb + preampDb) / 20);
+        if (deckPrefs.replayGainPreventClip !== false && peak && peak > 0 && lin * peak > 1.0) {
+          lin = 1.0 / peak;
+        }
+        lin = Math.max(0.05, Math.min(4.0, lin));
+      } else {
+        const untaggedDb = Number(deckPrefs.replayGainUntaggedPreamp || 0);
+        lin = Math.pow(10, untaggedDb / 20);
+        lin = Math.max(0.05, Math.min(4.0, lin));
+      }
+    }
+    rgGain.gain.setTargetAtTime(lin, audioCtx.currentTime, 0.015);
+  }
+
+  window.__applyDeckAudioPrefs = (patch) => {
+    if (!patch || typeof patch !== 'object') return;
+    Object.assign(deckPrefs, patch);
+    if ('audioSinkId' in patch) applyAudioSink(deckPrefs.audioSinkId);
+    if ('replayGainMode' in patch || 'replayGainPreamp' in patch || 'replayGainUntaggedPreamp' in patch || 'replayGainPreventClip' in patch) {
+      applyReplayGainNode();
+    }
+  };
 
   function applyVolumeNodes() {
     const vol = prefs.muted ? 0 : Math.max(0, Math.min(1, Number(prefs.volume ?? 0.85)));
@@ -337,18 +507,124 @@
     }
   }
 
-  function applyEqNodes() {
+  function getAlbumPinKey(track) {
+    if (!track) return '';
+    const artist = String(track.artist || '').trim().toLowerCase();
+    const album = String(track.albumTitle || track.album || '').trim().toLowerCase();
+    if (!album && !artist) return '';
+    return `${artist}::${album || String(track.title || '').trim().toLowerCase()}`;
+  }
+
+  function pickAutoEqPreset(genreText, customMap = {}) {
+    const raw = String(genreText || '').trim();
+    if (!raw) return 'Flat';
+    const lower = raw.toLowerCase();
+
+    // 1. User-defined plain-text/substring overrides (safe, no raw regex footguns)
+    if (customMap && typeof customMap === 'object') {
+      for (const [needle, presetName] of Object.entries(customMap)) {
+        const key = String(needle || '').trim().toLowerCase();
+        if (!key) continue;
+        if (lower.includes(key) && (BUILTIN_EQ_PRESETS[presetName] || eqState.customPresets?.[presetName])) {
+          return presetName;
+        }
+      }
+    }
+
+    // 3. Token-aware scoring across comma / slash / pipe / semicolon genre lists
+    const tokens = lower.split(/[,/|;]+/).map((t) => t.trim()).filter(Boolean);
+    const scores = new Map();
+    for (const tok of tokens) {
+      const rule = AUTO_EQ_GENRE_RULES.find((r) => r.re.test(tok));
+      if (rule) scores.set(rule.preset, (scores.get(rule.preset) || 0) + 2);
+    }
+    if (scores.size) {
+      return [...scores.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    }
+
+    const fallbackRule = AUTO_EQ_GENRE_RULES.find((r) => r.re.test(lower));
+    return fallbackRule ? fallbackRule.preset : 'Flat';
+  }
+
+  const libGenreByPath = new Map();
+  const libGenreByKey = new Map();
+
+  function ingestLibraryGenres(snap) {
+    if (!snap || !Array.isArray(snap.tracks)) return;
+    libGenreByPath.clear();
+    libGenreByKey.clear();
+    for (const t of snap.tracks) {
+      const g = String(t.genre || '').trim();
+      if (!g) continue;
+      if (t.path) libGenreByPath.set(t.path, g);
+      const k = `${String(t.artist || '').trim().toLowerCase()}::${String(t.title || '').trim().toLowerCase()}`;
+      if (k !== '::') libGenreByKey.set(k, g);
+    }
+    if (typeof renderQueue === 'function') renderQueue();
+    if (state?.tracks?.[state.currentIndex]) {
+      applyAutoEqForTrack(state.tracks[state.currentIndex]);
+    }
+  }
+
+  function resolveTrackGenre(track) {
+    if (!track) return '';
+    const direct = String(track.genre || (Array.isArray(track.genres) ? track.genres.join(', ') : '') || '').trim();
+    if (direct) return direct;
+    const p = track.localPath || track.filePath || track.path;
+    if (p && libGenreByPath.has(p)) return libGenreByPath.get(p);
+    const k = `${String(track.artist || '').trim().toLowerCase()}::${String(track.title || '').trim().toLowerCase()}`;
+    if (k !== '::' && libGenreByKey.has(k)) return libGenreByKey.get(k);
+    return '';
+  }
+
+  if (bridge?.library?.getSnapshot) {
+    Promise.resolve(bridge.library.getSnapshot()).then(ingestLibraryGenres).catch(() => {});
+  }
+  if (bridge?.library?.onUpdated) {
+    bridge.library.onUpdated(ingestLibraryGenres);
+  }
+
+  function applyAutoEqForTrack(track) {
+    if (!eqState.autoEq || !track) return;
+    const pins = eqState.albumPins || {};
+    const key = getAlbumPinKey(track);
+    if (key && pins[key]) {
+      const pin = pins[key];
+      eqState.preset = pin.preset || 'Custom';
+      eqState.preamp = Number(pin.preamp || 0);
+      eqState.bands = Array.isArray(pin.bands) && pin.bands.length === 10 ? [...pin.bands] : [0,0,0,0,0,0,0,0,0,0];
+      applyEqNodes(true);
+      syncEqUI();
+      return;
+    }
+
+    const genreText = resolveTrackGenre(track);
+    if (genreText && !track.genre) track.genre = genreText;
+    const matchedPreset = pickAutoEqPreset(genreText, eqState.customGenreMap);
+    const target = eqState.customPresets?.[matchedPreset] || BUILTIN_EQ_PRESETS[matchedPreset] || BUILTIN_EQ_PRESETS.Flat;
+    const sameBands = Array.isArray(eqState.bands) && eqState.bands.length === 10
+      && target.bands.every((v, i) => Number(eqState.bands[i]) === Number(v));
+    if (eqState.preset === matchedPreset && eqState.preamp === target.preamp && sameBands) return;
+    eqState.preset = matchedPreset;
+    eqState.preamp = Number(target.preamp || 0);
+    eqState.bands = [...target.bands];
+    applyEqNodes(true);
+    syncEqUI();
+  }
+
+  function applyEqNodes(smooth = false) {
     if (!audioCtx || !preampGain || !eqFilters.length || !limiterNode) return;
     const now = audioCtx.currentTime;
+    const tau = smooth ? 0.08 : 0.015;
     const enabled = Boolean(eqState.enabled);
 
     const preDb = enabled ? Number(eqState.preamp || 0) : 0;
     const linPre = Math.pow(10, preDb / 20);
-    preampGain.gain.setTargetAtTime(linPre, now, 0.015);
+    preampGain.gain.setTargetAtTime(linPre, now, tau);
 
     eqFilters.forEach((f, idx) => {
       const db = enabled ? Number(eqState.bands[idx] || 0) : 0;
-      f.gain.setTargetAtTime(db, now, 0.015);
+      f.gain.setTargetAtTime(db, now, tau);
     });
 
     if (eqState.limiter) {
@@ -365,6 +641,57 @@
   }
 
   function buildEqSliders() {
+    const autoBtn = $('eq-auto-btn');
+    if (autoBtn && !autoBtn.dataset.wired) {
+      autoBtn.dataset.wired = '1';
+      autoBtn.addEventListener('click', () => {
+        eqState.autoEq = !eqState.autoEq;
+        saveEqState();
+        if (eqState.autoEq && state?.tracks?.[state.currentIndex]) {
+          applyAutoEqForTrack(state.tracks[state.currentIndex]);
+        }
+        syncEqUI();
+      });
+    }
+    const pinBtn = $('eq-pin-album-btn');
+    if (pinBtn && !pinBtn.dataset.wired) {
+      pinBtn.dataset.wired = '1';
+      pinBtn.addEventListener('click', () => {
+        const cur = state?.tracks?.[state.currentIndex];
+        const key = getAlbumPinKey(cur);
+        if (!key) return;
+        eqState.albumPins = eqState.albumPins || {};
+        if (eqState.albumPins[key]) {
+          delete eqState.albumPins[key];
+          if (eqState.autoEq) applyAutoEqForTrack(cur);
+        } else {
+          eqState.albumPins[key] = {
+            preset: eqState.preset,
+            preamp: eqState.preamp,
+            bands: [...eqState.bands]
+          };
+          eqState.autoEq = true;
+        }
+        saveEqState();
+        syncEqUI();
+      });
+    }
+
+    const xfRange = $('eq-xfade-range');
+    const xfVal = $('eq-xfade-val');
+    if (xfRange && !xfRange.dataset.wired) {
+      xfRange.dataset.wired = '1';
+      const initXf = Number(deckPrefs.crossfadeSec || 0);
+      xfRange.value = String(initXf);
+      if (xfVal) xfVal.textContent = `${initXf}s`;
+      xfRange.addEventListener('input', () => {
+        const sec = Math.max(0, Math.min(10, Number(xfRange.value) || 0));
+        deckPrefs.crossfadeSec = sec;
+        deckPrefs.gapless = sec === 0;
+        if (xfVal) xfVal.textContent = `${sec}s`;
+        bridge.setStore('deckPrefs', deckPrefs);
+      });
+    }
     const container = $('eq-sliders');
     container.innerHTML = '';
 
@@ -475,6 +802,16 @@
     }
 
     $('eq-del-preset-btn').hidden = !Boolean(eqState.customPresets?.[eqState.preset]);
+    const autoBtn = $('eq-auto-btn');
+    if (autoBtn) autoBtn.classList.toggle('active', Boolean(eqState.autoEq));
+    const pinBtn = $('eq-pin-album-btn');
+    if (pinBtn) {
+      const cur = state?.tracks?.[state.currentIndex];
+      const key = getAlbumPinKey(cur);
+      const isPinned = Boolean(key && eqState.albumPins?.[key]);
+      pinBtn.classList.toggle('active', isPinned);
+      pinBtn.textContent = isPinned ? 'Pinned ★' : 'Pin Album';
+    }
     drawEqCurve();
   }
 
@@ -827,17 +1164,46 @@
     if (isAudioPlaying()) emitPlaybackMirror();
   }, 1000);
 
+  const mediaSessionArtCache = new Map();
+  let lastMediaSessionKey = '';
+
+  function resolveMediaSessionArt(artUrl, track, isPlaying) {
+    if (!artUrl) return '';
+    if (/^(https?|data|blob):/i.test(artUrl)) return artUrl;
+    if (mediaSessionArtCache.has(artUrl)) return mediaSessionArtCache.get(artUrl);
+    mediaSessionArtCache.set(artUrl, '');
+    fetch(artUrl)
+      .then((r) => (r.ok ? r.blob() : null))
+      .then((blob) => {
+        if (!blob) return;
+        const blobUrl = URL.createObjectURL(blob);
+        mediaSessionArtCache.set(artUrl, blobUrl);
+        const cur = state?.tracks?.[state.currentIndex];
+        if (cur && cur.artUrl === artUrl) {
+          lastMediaSessionKey = '';
+          syncMediaSession(cur, isPlaying);
+        }
+      })
+      .catch(() => {});
+    return '';
+  }
+
   function syncMediaSession(track, isPlaying) {
     if (!('mediaSession' in navigator) || !track) return;
     try {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: track.title || 'Track',
-        artist: track.artist || 'Artist',
-        album: track.albumTitle || '',
-        artwork: track.artUrl
-          ? [{ src: track.artUrl, sizes: '700x700', type: 'image/jpeg' }]
-          : []
-      });
+      const safeArt = resolveMediaSessionArt(track.artUrl, track, isPlaying);
+      const msKey = `${track.title || ''}|${track.artist || ''}|${track.albumTitle || ''}|${safeArt}`;
+      if (msKey !== lastMediaSessionKey) {
+        lastMediaSessionKey = msKey;
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: track.title || 'Track',
+          artist: track.artist || 'Artist',
+          album: track.albumTitle || '',
+          artwork: safeArt
+            ? [{ src: safeArt, sizes: '700x700', type: 'image/jpeg' }]
+            : []
+        });
+      }
       navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
       navigator.mediaSession.setActionHandler('play', () => {
         if (!state) return;
@@ -873,6 +1239,13 @@
   }
 
   function loadTrack(index, autoplay = true, startTime = 0, isRetry = false) {
+    setTimeout(() => {
+      applyReplayGainNode();
+      if (state?.tracks?.[index]) {
+        applyAutoEqForTrack(state.tracks[index]);
+        syncEqUI();
+      }
+    }, 0);
     if (!state || !state.tracks?.[index]) return;
     state.currentIndex = index;
     state.currentTime = Math.max(0, startTime || 0);
@@ -891,7 +1264,9 @@
 
     if (currentLoadedUrl !== targetUrl || isRetry) {
       currentLoadedUrl = targetUrl;
+      delete audio.dataset.xfDone;
       audio.src = targetUrl;
+      if (masterGain && audioCtx) applyVolumeNodes();
       if (isRetry) audio.load();
     }
     audio.playbackRate = prefs.playbackRate || 1.0;
@@ -1278,6 +1653,25 @@
     if (dur > 0 && (audio.currentTime / dur >= 0.55 || dur - audio.currentTime <= 30)) {
       prebufferNext();
     }
+    const xfSec = Number(deckPrefs.crossfadeSec || 0);
+    if (xfSec > 0 && dur > xfSec + 1.5 && deckOwnsPlayback && state?.isPlaying) {
+      const rem = dur - audio.currentTime;
+      if (rem <= xfSec && !audio.dataset.xfDone) {
+        audio.dataset.xfDone = '1';
+        if (masterGain && audioCtx) {
+          const now = audioCtx.currentTime;
+          masterGain.gain.cancelScheduledValues(now);
+          masterGain.gain.setValueAtTime(Math.max(0.0001, masterGain.gain.value), now);
+          masterGain.gain.linearRampToValueAtTime(0.0001, now + Math.max(0.1, rem));
+        }
+        setTimeout(() => {
+          if (!state || !state.isPlaying) return;
+          if (state.repeatMode === 'one') loadTrack(state.currentIndex, true, 0);
+          else if (state.currentIndex < state.tracks.length - 1) loadTrack(state.currentIndex + 1, true, 0);
+          else if (state.repeatMode === 'all') loadTrack(0, true, 0);
+        }, Math.max(50, Math.round(rem * 1000)));
+      }
+    }
     if (deckOwnsPlayback) saveState(false, false);
   });
 
@@ -1471,8 +1865,9 @@
     const frag = document.createDocumentFragment();
 
     state.tracks.forEach((t, idx) => {
+      const genreText = resolveTrackGenre(t);
       if (q) {
-        const hay = `${t.title || ''} ${t.artist || ''} ${t.albumTitle || ''} ${t.format || ''}`.toLowerCase();
+        const hay = `${t.title || ''} ${t.artist || ''} ${t.albumTitle || ''} ${genreText} ${t.format || ''}`.toLowerCase();
         if (!hay.includes(q)) return;
       }
 
@@ -1482,6 +1877,12 @@
       row.dataset.index = String(idx);
 
       const badgeText = t.isLocal ? (t.format || 'LOC') : 'BC';
+      const eqPreset = typeof pickAutoEqPreset === 'function'
+        ? pickAutoEqPreset(genreText, eqState?.customGenreMap)
+        : 'Flat';
+      const genreTitle = genreText
+        ? `${genreText}\nAuto-EQ: ${eqPreset}`
+        : `No genre tag\nAuto-EQ: ${eqPreset}`;
       row.innerHTML = `
         <span class="q-drag" title="Drag to reorder">⋮⋮</span>
         <span class="q-idx mono">${idx + 1}</span>
@@ -1489,6 +1890,7 @@
           <span class="q-title">${escapeHtml(t.title || 'Untitled')}</span>
           <span class="q-sub">${escapeHtml(t.artist || 'Artist')}${t.albumTitle && t.albumTitle !== t.title ? ` — ${escapeHtml(t.albumTitle)}` : ''}</span>
         </div>
+        <span class="q-genre${genreText ? '' : ' empty'}" title="${escapeHtml(genreTitle)}">${escapeHtml(genreText || '—')}</span>
         <span class="q-fmt mono${t.isLocal ? ' local' : ''}">${escapeHtml(badgeText)}</span>
         <span class="q-dur mono">${t.duration > 0 ? formatTime(t.duration) : '—'}</span>
         <div class="q-acts">
@@ -1549,6 +1951,11 @@
     $('eq-toggle-btn').classList.toggle('active', Boolean(deckPrefs.eqOpen));
     $('queue-panel').hidden = !deckPrefs.queueOpen;
     $('queue-toggle-btn').classList.toggle('active', Boolean(deckPrefs.queueOpen));
+    const mainBody = $('main-body');
+    if (mainBody) mainBody.classList.toggle('queue-closed', !deckPrefs.queueOpen);
+    if (window.__deckPrefsHydrated && typeof window.__syncLibraryFromPrefs === 'function') {
+      window.__syncLibraryFromPrefs(deckPrefs);
+    }
     $('tb-pin-btn').classList.toggle('active', Boolean(deckPrefs.alwaysOnTop));
     $('shade-pin').classList.toggle('active', Boolean(deckPrefs.alwaysOnTop));
 
@@ -2393,6 +2800,9 @@
     mySenderId = initData.senderId;
     if (initData.settings) desktopSettings = Object.assign(desktopSettings, initData.settings);
     if (initData.deckPrefs) deckPrefs = Object.assign(deckPrefs, initData.deckPrefs);
+    window.__deckPrefsHydrated = deckPrefs;
+    if (deckPrefs.audioSinkId) applyAudioSink(deckPrefs.audioSinkId);
+    if (typeof window.__syncLibraryFromPrefs === 'function') window.__syncLibraryFromPrefs(deckPrefs);
     if (initData.projectm) projectmStatus = initData.projectm;
 
     const st = initData.store || {};

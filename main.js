@@ -50,6 +50,9 @@ const AUDIO_EXTENSIONS = new Set([
 ]);
 
 const MIME_MAP = {
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.avif': 'image/avif',
   '.mp3': 'audio/mpeg',
   '.flac': 'audio/flac',
   '.ogg': 'audio/ogg',
@@ -106,7 +109,21 @@ const DEFAULT_WINDOW_STATE = {
     peakHold: true,
     adaptiveAccent: true,
     themeMode: 'sync-browser',
-    exclusiveAudioSync: true
+    themePreset: 'studio-matte',
+    themeLocked: false,
+    exclusiveAudioSync: true,
+    libraryOpen: false,
+    libraryHeight: 320,
+    libraryView: 'all',
+    libraryArtist: '__ALL__',
+    libraryAlbum: '__ALL__',
+    librarySearch: '',
+    rememberLibrarySelection: true,
+    audioSinkId: '',
+    replayGainMode: 'off',
+    replayGainPreamp: 0,
+    replayGainUntaggedPreamp: 0,
+    replayGainPreventClip: true
   }
 };
 
@@ -344,7 +361,27 @@ function loadWindowState() {
       if (typeof parsed.deck.peakHold === 'boolean') base.deck.peakHold = parsed.deck.peakHold;
       if (typeof parsed.deck.adaptiveAccent === 'boolean') base.deck.adaptiveAccent = parsed.deck.adaptiveAccent;
       if (['sync-browser', 'accent-only', 'static'].includes(parsed.deck.themeMode)) base.deck.themeMode = parsed.deck.themeMode;
+      if (typeof parsed.deck.themePreset === 'string' && parsed.deck.themePreset.trim()) base.deck.themePreset = parsed.deck.themePreset.trim();
+      if (typeof parsed.deck.themeLocked === 'boolean') base.deck.themeLocked = parsed.deck.themeLocked;
       if (typeof parsed.deck.exclusiveAudioSync === 'boolean') base.deck.exclusiveAudioSync = parsed.deck.exclusiveAudioSync;
+      if (typeof parsed.deck.libraryOpen === 'boolean') base.deck.libraryOpen = parsed.deck.libraryOpen;
+      if (typeof parsed.deck.libraryHeight === 'number' && parsed.deck.libraryHeight >= 160 && parsed.deck.libraryHeight <= 1200) {
+        base.deck.libraryHeight = Math.round(parsed.deck.libraryHeight);
+      }
+      if (typeof parsed.deck.libraryView === 'string') base.deck.libraryView = parsed.deck.libraryView;
+      if (typeof parsed.deck.libraryArtist === 'string') base.deck.libraryArtist = parsed.deck.libraryArtist;
+      if (typeof parsed.deck.libraryAlbum === 'string') base.deck.libraryAlbum = parsed.deck.libraryAlbum;
+      if (typeof parsed.deck.librarySearch === 'string') base.deck.librarySearch = parsed.deck.librarySearch;
+      if (typeof parsed.deck.rememberLibrarySelection === 'boolean') base.deck.rememberLibrarySelection = parsed.deck.rememberLibrarySelection;
+      if (typeof parsed.deck.audioSinkId === 'string') base.deck.audioSinkId = parsed.deck.audioSinkId;
+      if (['off', 'track', 'album'].includes(parsed.deck.replayGainMode)) base.deck.replayGainMode = parsed.deck.replayGainMode;
+      if (typeof parsed.deck.replayGainPreamp === 'number' && parsed.deck.replayGainPreamp >= -12 && parsed.deck.replayGainPreamp <= 12) {
+        base.deck.replayGainPreamp = parsed.deck.replayGainPreamp;
+      }
+      if (typeof parsed.deck.replayGainUntaggedPreamp === 'number' && parsed.deck.replayGainUntaggedPreamp >= -12 && parsed.deck.replayGainUntaggedPreamp <= 12) {
+        base.deck.replayGainUntaggedPreamp = parsed.deck.replayGainUntaggedPreamp;
+      }
+      if (typeof parsed.deck.replayGainPreventClip === 'boolean') base.deck.replayGainPreventClip = parsed.deck.replayGainPreventClip;
     }
   }
   windowState = base;
@@ -672,20 +709,111 @@ function getOrCreateLocalTrackId(absPath) {
   return id;
 }
 
-function getOrCreateArtUrlForDir(dirPath) {
-  for (const candidate of COVER_FILENAMES) {
-    const full = path.join(dirPath, candidate);
-    if (fs.existsSync(full)) {
-      const resolved = path.resolve(full);
-      let id = artPathToId.get(resolved);
-      if (!id) {
-        id = crypto.createHash('sha1').update(resolved).digest('hex').slice(0, 16);
-        localArtMap.set(id, resolved);
-        artPathToId.set(resolved, id);
-      }
-      return `bc-local://art/${id}`;
+const ART_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif']);
+const ART_SUBDIR_NAMES = new Set(['artwork', 'art', 'covers', 'cover', 'scans', 'images', 'img', 'booklet']);
+const ART_EXACT_NAMES = new Set([
+  'cover', 'folder', 'front', 'album', 'albumart', 'albumartsmall',
+  'artwork', 'thumb', 'jacket', 'cover_front', 'front_cover'
+]);
+const dirArtCache = new Map();
+
+function scoreArtCandidate(fileName, sizeBytes) {
+  const base = path.basename(fileName, path.extname(fileName)).toLowerCase().trim();
+  const clean = base.replace(/[\s._-]+/g, '');
+  let score = 400; // non-standard image in folder (e.g. "Artist - Album.jpg")
+
+  if (ART_EXACT_NAMES.has(base) || ART_EXACT_NAMES.has(clean)) {
+    score = 1000;
+  } else if (/(^|[\s._-])(front|cover|folder|albumart|artwork|jacket)([\s._-]|$)/.test(base)) {
+    score = 750;
+  } else if (/front|cover|folder|album/.test(base)) {
+    score = 600;
+  }
+
+  if (/(back|tray|inlay|spine|obi|matrix|booklet|insert|inner|lyric|disc|disk|\bcd\s*\d*\b)/.test(base)) {
+    score -= 350;
+  }
+
+  // Prefer higher-res images on ties, ignore tiny corrupt/icon files
+  if (sizeBytes < 1024) score -= 500;
+  else score += Math.min(80, Math.floor(Math.log10(sizeBytes) * 12));
+
+  return score;
+}
+
+function findBestImageInDir(dirPath) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  let best = null;
+  for (const ent of entries) {
+    if (!ent.isFile()) continue;
+    const ext = path.extname(ent.name).toLowerCase();
+    if (!ART_IMAGE_EXTS.has(ext)) continue;
+    const full = path.join(dirPath, ent.name);
+    let size = 0;
+    try { size = fs.statSync(full).size; } catch { continue; }
+    const score = scoreArtCandidate(ent.name, size);
+    if (!best || score > best.score || (score === best.score && size > best.size)) {
+      best = { full, score, size };
     }
   }
+  return best;
+}
+
+function registerArtFile(filePath) {
+  const resolved = path.resolve(filePath);
+  let id = artPathToId.get(resolved);
+  if (!id) {
+    id = crypto.createHash('sha1').update(resolved).digest('hex').slice(0, 16);
+    localArtMap.set(id, resolved);
+    artPathToId.set(resolved, id);
+  }
+  return `bc-local://art/${id}`;
+}
+
+function getOrCreateArtUrlForDir(dirPath) {
+  if (!dirPath) return '';
+  const resolvedDir = path.resolve(dirPath);
+  const cached = dirArtCache.get(resolvedDir);
+  if (cached && (!cached.filePath || fs.existsSync(cached.filePath))) {
+    return cached.url;
+  }
+
+  // 1. Check track's own folder (standard + non-standard names, case-insensitive)
+  let best = findBestImageInDir(resolvedDir);
+
+  // 2. Fallback: common artwork subfolders (Artwork/, Art/, Covers/, Scans/, etc.)
+  if (!best) {
+    try {
+      const entries = fs.readdirSync(resolvedDir, { withFileTypes: true });
+      for (const ent of entries) {
+        if (!ent.isDirectory()) continue;
+        if (!ART_SUBDIR_NAMES.has(ent.name.toLowerCase())) continue;
+        const subBest = findBestImageInDir(path.join(resolvedDir, ent.name));
+        if (subBest && (!best || subBest.score > best.score)) best = subBest;
+      }
+    } catch {}
+  }
+
+  // 3. Fallback: parent folder for multi-disc layouts (CD1, Disc 1, Disk 2, etc.)
+  if (!best) {
+    const leaf = path.basename(resolvedDir).toLowerCase();
+    if (/^(cd|disc|disk|part|side)[\s._-]*\d+/.test(leaf)) {
+      best = findBestImageInDir(path.dirname(resolvedDir));
+    }
+  }
+
+  if (best) {
+    const url = registerArtFile(best.full);
+    dirArtCache.set(resolvedDir, { url, filePath: best.full });
+    return url;
+  }
+
+  dirArtCache.set(resolvedDir, { url: '', filePath: '' });
   return '';
 }
 
@@ -730,7 +858,15 @@ function decodeId3Text(buf, encoding) {
 
 function saveEmbeddedArtBuffer(absAudioPath, mime, imgBuf) {
   if (!imgBuf || !imgBuf.length || imgBuf.length > 12 * 1024 * 1024) return '';
-  const ext = /png/i.test(mime) ? '.png' : (/webp/i.test(mime) ? '.webp' : '.jpg');
+  let ext = '.jpg';
+  if (imgBuf.length >= 4 && imgBuf[0] === 0x89 && imgBuf[1] === 0x50 && imgBuf[2] === 0x4E && imgBuf[3] === 0x47) ext = '.png';
+  else if (imgBuf.length >= 12 && imgBuf.toString('ascii', 0, 4) === 'RIFF' && imgBuf.toString('ascii', 8, 12) === 'WEBP') ext = '.webp';
+  else if (imgBuf.length >= 4 && imgBuf.toString('ascii', 0, 4) === 'GIF8') ext = '.gif';
+  else if (imgBuf.length >= 2 && imgBuf[0] === 0x42 && imgBuf[1] === 0x4D) ext = '.bmp';
+  else if (/png/i.test(mime || '')) ext = '.png';
+  else if (/webp/i.test(mime || '')) ext = '.webp';
+  else if (/gif/i.test(mime || '')) ext = '.gif';
+  else if (/bmp/i.test(mime || '')) ext = '.bmp';
   const hash = crypto.createHash('sha1').update(absAudioPath).update(':cover').digest('hex').slice(0, 16);
   const artDir = path.join(USER_DATA_DIR, 'cover-cache');
   const outPath = path.join(artDir, `${hash}${ext}`);
@@ -748,8 +884,31 @@ function saveEmbeddedArtBuffer(absAudioPath, mime, imgBuf) {
   }
 }
 
+const ID3V1_GENRES = [
+  'Blues','Classic Rock','Country','Dance','Disco','Funk','Grunge','Hip-Hop','Jazz','Metal',
+  'New Age','Oldies','Other','Pop','R&B','Rap','Reggae','Rock','Techno','Industrial',
+  'Alternative','Ska','Death Metal','Pranks','Soundtrack','Euro-Techno','Ambient','Trip-Hop',
+  'Vocal','Jazz+Funk','Fusion','Trance','Classical','Instrumental','Acid','House','Game',
+  'Sound Clip','Gospel','Noise','AlternRock','Bass','Soul','Punk','Space','Meditative',
+  'Instrumental Pop','Instrumental Rock','Ethnic','Gothic','Darkwave','Techno-Industrial',
+  'Electronic','Pop-Folk','Eurodance','Dream','Southern Rock','Comedy','Cult','Gangsta',
+  'Top 40','Christian Rap','Pop/Funk','Jungle','Native American','Cabaret','New Wave',
+  'Psychadelic','Rave','Showtunes','Trailer','Lo-Fi','Tribal','Acid Punk','Acid Jazz',
+  'Polka','Retro','Musical','Rock & Roll','Hard Rock'
+];
+function normalizeGenreTag(raw) {
+  const txt = String(raw || '').trim();
+  if (!txt) return '';
+  const m = txt.match(/^\(?(\d{1,3})\)?$/);
+  if (m) {
+    const idx = Number(m[1]);
+    if (ID3V1_GENRES[idx]) return ID3V1_GENRES[idx];
+  }
+  return txt.replace(/^\(\d+\)\s*/, '').trim();
+}
+
 function parseId3v2Tags(absPath) {
-  const result = { title: '', artist: '', album: '', trackNum: 0, duration: 0, artUrl: '' };
+  const result = { title: '', artist: '', album: '', genre: '', trackNum: 0, duration: 0, artUrl: '' };
   let fd = null;
   try {
     fd = fs.openSync(absPath, 'r');
@@ -810,6 +969,8 @@ function parseId3v2Tags(absPath) {
         result.artist = decodeId3Text(payload.slice(1), payload[0]);
       } else if (frameId === 'TALB' || frameId === 'TAL') {
         result.album = decodeId3Text(payload.slice(1), payload[0]);
+      } else if (frameId === 'TCON' && !result.genre) {
+        result.genre = normalizeGenreTag(decodeId3Text(frameData.slice(1), frameData[0]));
       } else if (frameId === 'TRCK' || frameId === 'TRK') {
         const rawTrk = decodeId3Text(payload.slice(1), payload[0]);
         const n = parseInt(rawTrk.split('/')[0], 10);
@@ -875,7 +1036,7 @@ function parseFlacPictureBlock(buf, absPath) {
   if (off + 4 > buf.length) return '';
   const dataLen = buf.readUInt32BE(off); off += 4;
   if (off + dataLen > buf.length) return '';
-  if (picType !== 3 && picType !== 0) return '';
+  // Accept any valid picture type (Front Cover, Other, Illustration, etc.)
   return saveEmbeddedArtBuffer(absPath, mime, buf.slice(off, off + dataLen));
 }
 
@@ -901,6 +1062,7 @@ function parseVorbisComments(buf, result, absPath) {
     if (key === 'TITLE' && !result.title) result.title = val;
     else if ((key === 'ARTIST' || key === 'ALBUMARTIST') && !result.artist) result.artist = val;
     else if (key === 'ALBUM' && !result.album) result.album = val;
+    else if (key === 'GENRE' && !result.genre) result.genre = normalizeGenreTag(val);
     else if ((key === 'TRACKNUMBER' || key === 'TRACK') && !result.trackNum) {
       const n = parseInt(val.split('/')[0], 10);
       if (Number.isFinite(n) && n > 0) result.trackNum = n;
@@ -1001,7 +1163,7 @@ function readEmbeddedAudioMetadata(absPath) {
   if (ext === '.flac') return parseFlacTags(absPath);
   if (ext === '.ogg' || ext === '.oga') return parseOggVorbisTags(absPath);
   if (ext === '.mp3' || ext === '.wav' || ext === '.aiff') return parseId3v2Tags(absPath);
-  return { title: '', artist: '', album: '', trackNum: 0, duration: 0, artUrl: '' };
+  return { title: '', artist: '', album: '', genre: '', trackNum: 0, duration: 0, artUrl: '' };
 }
 
 function parseLocalFilenameMetadata(absPath, overrideTitle, overrideDuration) {
@@ -1046,6 +1208,7 @@ function parseLocalFilenameMetadata(absPath, overrideTitle, overrideDuration) {
       ? overrideDuration
       : (tags.duration || 0),
     format,
+    genre: tags.genre || '',
     artUrl: tags.artUrl || siblingArt
   };
 }
@@ -2248,6 +2411,17 @@ function updateTrayMenu() {
     },
     { type: 'separator' },
     {
+      label: 'Restart',
+      click: () => {
+        isQuitting = true;
+        const opts = process.env.APPIMAGE
+          ? { execPath: process.env.APPIMAGE, args: process.argv.slice(1) }
+          : undefined;
+        app.relaunch(opts);
+        app.quit();
+      }
+    },
+    {
       label: 'Quit',
       click: () => {
         isQuitting = true;
@@ -2633,7 +2807,27 @@ function registerIpc() {
     if (typeof patch.peakHold === 'boolean') windowState.deck.peakHold = patch.peakHold;
     if (typeof patch.adaptiveAccent === 'boolean') windowState.deck.adaptiveAccent = patch.adaptiveAccent;
     if (['sync-browser', 'accent-only', 'static'].includes(patch.themeMode)) windowState.deck.themeMode = patch.themeMode;
+    if (typeof patch.themePreset === 'string' && patch.themePreset.trim()) windowState.deck.themePreset = patch.themePreset.trim();
+    if (typeof patch.themeLocked === 'boolean') windowState.deck.themeLocked = patch.themeLocked;
     if (typeof patch.exclusiveAudioSync === 'boolean') windowState.deck.exclusiveAudioSync = patch.exclusiveAudioSync;
+    if (typeof patch.libraryOpen === 'boolean') windowState.deck.libraryOpen = patch.libraryOpen;
+    if (typeof patch.libraryHeight === 'number' && patch.libraryHeight >= 160 && patch.libraryHeight <= 1200) {
+      windowState.deck.libraryHeight = Math.round(patch.libraryHeight);
+    }
+    if (typeof patch.libraryView === 'string') windowState.deck.libraryView = patch.libraryView;
+    if (typeof patch.libraryArtist === 'string') windowState.deck.libraryArtist = patch.libraryArtist;
+    if (typeof patch.libraryAlbum === 'string') windowState.deck.libraryAlbum = patch.libraryAlbum;
+    if (typeof patch.librarySearch === 'string') windowState.deck.librarySearch = patch.librarySearch;
+    if (typeof patch.rememberLibrarySelection === 'boolean') windowState.deck.rememberLibrarySelection = patch.rememberLibrarySelection;
+    if (typeof patch.audioSinkId === 'string') windowState.deck.audioSinkId = patch.audioSinkId;
+    if (['off', 'track', 'album'].includes(patch.replayGainMode)) windowState.deck.replayGainMode = patch.replayGainMode;
+    if (typeof patch.replayGainPreamp === 'number' && patch.replayGainPreamp >= -12 && patch.replayGainPreamp <= 12) {
+      windowState.deck.replayGainPreamp = patch.replayGainPreamp;
+    }
+    if (typeof patch.replayGainUntaggedPreamp === 'number' && patch.replayGainUntaggedPreamp >= -12 && patch.replayGainUntaggedPreamp <= 12) {
+      windowState.deck.replayGainUntaggedPreamp = patch.replayGainUntaggedPreamp;
+    }
+    if (typeof patch.replayGainPreventClip === 'boolean') windowState.deck.replayGainPreventClip = patch.replayGainPreventClip;
     scheduleWindowStateSave();
   });
 
@@ -2664,7 +2858,7 @@ function registerIpc() {
 
   const { LibraryManager } = require('./library-manager');
   const libraryManager = new LibraryManager({
-    configDir: path.join(app.getPath('home'), '.config', 'bandcamp-hybrid-desktop'),
+    configDir: app.getPath('userData'),
     buildLocalTracksFromPaths,
     getDialogParent,
     getDeckWindow: () => deckWindow,
@@ -2675,7 +2869,7 @@ function registerIpc() {
   ipcMain.handle('deck:pick-audio-files', async () => {
     const res = await dialog.showOpenDialog(getDialogParent(), {
       title: 'Add Local Audio Files',
-      defaultPath: path.join(app.getPath('home'), 'Music'),
+      defaultPath: (() => { try { return app.getPath('music'); } catch { return path.join(app.getPath('home'), 'Music'); } })(),
       properties: ['openFile', 'multiSelections'],
       filters: [
         { name: 'Audio Files', extensions: ['mp3', 'flac', 'ogg', 'oga', 'opus', 'wav', 'm4a', 'aac', 'webm'] },
@@ -2689,7 +2883,7 @@ function registerIpc() {
   ipcMain.handle('deck:pick-audio-folder', async () => {
     const res = await dialog.showOpenDialog(getDialogParent(), {
       title: 'Add Music Folder',
-      defaultPath: path.join(app.getPath('home'), 'Music'),
+      defaultPath: (() => { try { return app.getPath('music'); } catch { return path.join(app.getPath('home'), 'Music'); } })(),
       properties: ['openDirectory', 'multiSelections']
     });
     if (res.canceled || !res.filePaths.length) return [];
@@ -2721,7 +2915,7 @@ function registerIpc() {
   ipcMain.handle('deck:import-m3u', async () => {
     const res = await dialog.showOpenDialog(getDialogParent(), {
       title: 'Import M3U / M3U8 Playlist',
-      defaultPath: path.join(app.getPath('home'), 'Music'),
+      defaultPath: (() => { try { return app.getPath('music'); } catch { return path.join(app.getPath('home'), 'Music'); } })(),
       properties: ['openFile'],
       filters: [{ name: 'Playlists', extensions: ['m3u', 'm3u8'] }]
     });

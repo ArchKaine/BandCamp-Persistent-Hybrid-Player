@@ -178,12 +178,16 @@
           <div class="eq-left">
             <button class="mini-pill active" id="eq-enabled-btn">EQ ON</button>
             <button class="mini-pill active" id="eq-limiter-btn" title="Soft peak limiter prevents clipping on boosted bands">LIMITER</button>
+            <button class="mini-pill" id="eq-auto-btn" title="Auto-switch EQ preset by track genre or pinned album">AUTO EQ</button>
+            <span class="eq-genre-badge" id="eq-genre-badge" title="Detected track genre tag">Genre: —</span>
             <select class="compact-select" id="eq-preset-select" title="Load EQ preset"></select>
           </div>
           <div class="eq-right">
+            <button class="mini-pill" id="eq-pin-album-btn" title="Pin current EQ curve to this album (overrides genre Auto-EQ)">Pin Album</button>
             <button class="mini-pill" id="eq-save-preset-btn">Save Preset</button>
             <button class="mini-pill" id="eq-del-preset-btn" title="Delete custom preset" hidden>Delete</button>
             <button class="mini-pill" id="eq-flat-btn">Flat</button>
+            <label class="mini-pill" title="Crossfade duration between tracks (0 = gapless/cut)">XF <input id="eq-xfade-range" type="range" min="0" max="10" step="0.5" value="0" style="width:54px;vertical-align:middle;" /><span id="eq-xfade-val">0s</span></label>
           </div>
         </div>
         <div class="eq-body">

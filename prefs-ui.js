@@ -111,6 +111,13 @@
           </div>
         </div>
         <div class="prefs-section">
+          <div class="prefs-section-title">Session Behavior</div>
+          <label class="prefs-check">
+            <input type="checkbox" id="p-remember-lib-sel" ${dPrefs.rememberLibrarySelection !== false ? 'checked' : ''} />
+            <span>Remember selected view, artist, album, and search across sessions</span>
+          </label>
+        </div>
+        <div class="prefs-section">
           <div class="prefs-section-title">Library Index</div>
           <div class="prefs-hint">
             <b>${(libSnap.tracks || []).length}</b> indexed tracks ·
@@ -120,6 +127,11 @@
         </div>
       `;
 
+      pane.querySelector('#p-remember-lib-sel').addEventListener('change', (e) => {
+        const val = Boolean(e.target.checked);
+        if (hooks.updatePrefs) hooks.updatePrefs({ rememberLibrarySelection: val });
+        setStatus(val ? 'Library selection will be restored on launch.' : 'Library will open on All Tracks on launch.');
+      });
       pane.querySelector('#p-add-folder').addEventListener('click', async () => {
         if (!bridge.library) return;
         setStatus('Scanning added folder...');
@@ -153,23 +165,65 @@
 
     if (activeTab === 'theme') {
       const mode = dPrefs.themeMode || (dPrefs.adaptiveAccent === false ? 'static' : 'sync-browser');
+      const preset = dPrefs.themePreset || 'studio-matte';
+      const locked = Boolean(dPrefs.themeLocked);
       pane.innerHTML = `
+        <div class="prefs-section">
+          <div class="prefs-section-title">Skin &amp; Color Scheme</div>
+          <div class="prefs-row">
+            <span>Deck Theme / Skin</span>
+            <select class="prefs-select" id="p-theme-preset">
+              <option value="studio-matte" ${preset === 'studio-matte' ? 'selected' : ''}>Studio Matte (Default)</option>
+              <option value="bento-dark" ${preset === 'bento-dark' ? 'selected' : ''}>Winamp Bento (Dark)</option>
+              <option value="bento-silver" ${preset === 'bento-silver' ? 'selected' : ''}>Winamp Bento (Silver)</option>
+              <option value="winamp-classic" ${preset === 'winamp-classic' ? 'selected' : ''}>Winamp Classic 2.x</option>
+              <option value="winamp-modern" ${preset === 'winamp-modern' ? 'selected' : ''}>Winamp Modern (Cobalt)</option>
+              <option value="winamp-mmd3" ${preset === 'winamp-mmd3' ? 'selected' : ''}>Winamp MMD3 (Graphite &amp; Orange)</option>
+              <option value="amber-studio" ${preset === 'amber-studio' ? 'selected' : ''}>Amber Studio</option>
+              <option value="matrix" ${preset === 'matrix' ? 'selected' : ''}>Matrix (Phosphor Green)</option>
+              <option value="solarized-dark" ${preset === 'solarized-dark' ? 'selected' : ''}>Solarized Dark</option>
+              <option value="mono-graphite" ${preset === 'mono-graphite' ? 'selected' : ''}>Mono Graphite (Neutral Charcoal)</option>
+              <option value="obsidian-crimson" ${preset === 'obsidian-crimson' ? 'selected' : ''}>Obsidian &amp; Crimson</option>
+              <option value="gruvbox-dark" ${preset === 'gruvbox-dark' ? 'selected' : ''}>Gruvbox Dark (Warm Retro)</option>
+              <option value="espresso-gold" ${preset === 'espresso-gold' ? 'selected' : ''}>Espresso &amp; Brass</option>
+              <option value="forest-moss" ${preset === 'forest-moss' ? 'selected' : ''}>Forest Moss</option>
+              <option value="velvet-plum" ${preset === 'velvet-plum' ? 'selected' : ''}>Velvet Plum</option>
+              <option value="rose-pine" ${preset === 'rose-pine' ? 'selected' : ''}>Rosé Pine</option>
+            </select>
+          </div>
+          <div class="prefs-row">
+            <label><input type="checkbox" id="p-theme-locked" ${locked ? 'checked' : ''} /> Lock to selected theme (ignore Bandcamp page colors)</label>
+          </div>
+        </div>
         <div class="prefs-section">
           <div class="prefs-section-title">Bandcamp Browser ↔ Studio Deck Theme Sync</div>
           <div class="prefs-row">
             <span>Theme Source</span>
-            <select class="prefs-select" id="p-theme-mode">
+            <select class="prefs-select" id="p-theme-mode" ${locked ? 'disabled' : ''}>
               <option value="sync-browser" ${mode === 'sync-browser' ? 'selected' : ''}>Sync with Bandcamp Browser (Live Palette)</option>
-              <option value="accent-only" ${mode === 'accent-only' ? 'selected' : ''}>Adaptive Accent Only (Dark Studio Chrome)</option>
-              <option value="static" ${mode === 'static' ? 'selected' : ''}>Static Studio Dark</option>
+              <option value="accent-only" ${mode === 'accent-only' ? 'selected' : ''}>Adaptive Accent Only (Keep Selected Skin Chrome)</option>
+              <option value="static" ${mode === 'static' ? 'selected' : ''}>Static (Use Selected Skin Accent)</option>
             </select>
           </div>
           <div class="prefs-hint">
-            <b>Sync with Bandcamp Browser</b> updates the Studio Deck's accent and surface tinting live whenever you navigate to a new artist or release page in the Electron Bandcamp browser—even before starting playback.
+            Enable <b>Lock to selected theme</b> to keep your chosen Winamp skin or color scheme fixed at all times. Uncheck it to let Bandcamp release pages tint the accent or surface live.
           </div>
         </div>
       `;
-      pane.querySelector('#p-theme-mode').addEventListener('change', (e) => {
+
+      const modeSel = pane.querySelector('#p-theme-mode');
+      pane.querySelector('#p-theme-preset').addEventListener('change', (e) => {
+        const nextPreset = e.target.value;
+        if (hooks.updatePrefs) hooks.updatePrefs({ themePreset: nextPreset });
+        setStatus(`Theme preset set to ${nextPreset}.`);
+      });
+      pane.querySelector('#p-theme-locked').addEventListener('change', (e) => {
+        const nextLocked = e.target.checked;
+        if (modeSel) modeSel.disabled = nextLocked;
+        if (hooks.updatePrefs) hooks.updatePrefs({ themeLocked: nextLocked });
+        setStatus(nextLocked ? 'Theme locked.' : 'Theme unlocked (Bandcamp sync enabled).');
+      });
+      modeSel.addEventListener('change', (e) => {
         const next = e.target.value;
         if (hooks.updatePrefs) {
           hooks.updatePrefs({
@@ -184,6 +238,11 @@
 
     if (activeTab === 'audio') {
       const exclusive = dPrefs.exclusiveAudioSync !== false;
+      const rgMode = dPrefs.replayGainMode || 'off';
+      const rgPreamp = Number(dPrefs.replayGainPreamp || 0);
+      const rgUntaggedPreamp = Number(dPrefs.replayGainUntaggedPreamp || 0);
+      const rgClip = dPrefs.replayGainPreventClip !== false;
+
       pane.innerHTML = `
         <div class="prefs-section">
           <div class="prefs-section-title">Browser ↔ Studio Deck Audio Handoff</div>
@@ -195,12 +254,160 @@
             Prevents overlapping audio when switching between Bandcamp browser streams and local Media Library playback in the Studio Deck.
           </div>
         </div>
+        <div class="prefs-section">
+          <div class="prefs-section-title">Audio Output Device</div>
+          <div class="prefs-row">
+            <span>Output Device</span>
+            <select class="prefs-select" id="p-audio-sink" style="flex:1;max-width:280px;">
+              <option value="">System Default</option>
+            </select>
+            <button class="lib-btn" id="p-refresh-sinks">Refresh</button>
+          </div>
+        </div>
+        <div class="prefs-section">
+          <div class="prefs-section-title">ReplayGain (Local Tracks)</div>
+          <div class="prefs-row">
+            <span>Mode</span>
+            <select class="prefs-select" id="p-rg-mode">
+              <option value="off" ${rgMode === 'off' ? 'selected' : ''}>Off</option>
+              <option value="track" ${rgMode === 'track' ? 'selected' : ''}>Track Gain</option>
+              <option value="album" ${rgMode === 'album' ? 'selected' : ''}>Album Gain</option>
+            </select>
+          </div>
+          <div class="prefs-row">
+            <span>Preamp (Tagged)</span>
+            <input type="range" id="p-rg-preamp" min="-12" max="12" step="0.5" value="${rgPreamp}" style="flex:1;max-width:200px;" />
+            <span id="p-rg-preamp-val" style="min-width:52px;text-align:right;">${rgPreamp >= 0 ? '+' : ''}${rgPreamp.toFixed(1)} dB</span>
+          </div>
+          <div class="prefs-row">
+            <span>Preamp (Untagged)</span>
+            <input type="range" id="p-rg-untagged-preamp" min="-12" max="12" step="0.5" value="${rgUntaggedPreamp}" style="flex:1;max-width:200px;" />
+            <span id="p-rg-untagged-preamp-val" style="min-width:52px;text-align:right;">${rgUntaggedPreamp >= 0 ? '+' : ''}${rgUntaggedPreamp.toFixed(1)} dB</span>
+          </div>
+          <label class="prefs-check">
+            <input type="checkbox" id="p-rg-clip" ${rgClip ? 'checked' : ''} />
+            <span>Prevent clipping using ReplayGain peak tags</span>
+          </label>
+          <div class="prefs-row" style="margin-top:8px;gap:6px;flex-wrap:wrap;">
+            <button class="lib-btn" id="p-rg-scan-missing">Analyze Missing</button>
+            <button class="lib-btn" id="p-rg-scan-all">Recalculate All</button>
+            <button class="lib-btn" id="p-rg-cancel" disabled>Cancel</button>
+          </div>
+          <div class="prefs-hint" id="p-rg-progress">
+            Calculates EBU R128 Track &amp; Album gain/peak via ffmpeg and writes standard ReplayGain tags to your local files.
+          </div>
+        </div>
       `;
+
       pane.querySelector('#p-exclusive-sync').addEventListener('change', (e) => {
         const val = Boolean(e.target.checked);
         if (hooks.updatePrefs) hooks.updatePrefs({ exclusiveAudioSync: val });
         setStatus(val ? 'Exclusive audio handoff enabled.' : 'Exclusive audio handoff disabled.');
       });
+
+      async function populateSinks() {
+        const sel = pane.querySelector('#p-audio-sink');
+        if (!sel || !navigator.mediaDevices?.enumerateDevices) return;
+        const current = dPrefs.audioSinkId || '';
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const outputs = devices.filter((d) => d.kind === 'audiooutput');
+          sel.innerHTML = '<option value="">System Default</option>' + outputs
+            .filter((d) => d.deviceId && d.deviceId !== 'default')
+            .map((d, i) => `<option value="${d.deviceId.replace(/"/g, '&quot;')}" ${d.deviceId === current ? 'selected' : ''}>${(d.label || `Output Device ${i + 1}`).replace(/</g, '&lt;')}</option>`)
+            .join('');
+          sel.value = current;
+        } catch {}
+      }
+      populateSinks();
+
+      pane.querySelector('#p-refresh-sinks').addEventListener('click', populateSinks);
+      pane.querySelector('#p-audio-sink').addEventListener('change', (e) => {
+        const val = e.target.value || '';
+        if (hooks.updatePrefs) hooks.updatePrefs({ audioSinkId: val });
+        if (window.__applyDeckAudioPrefs) window.__applyDeckAudioPrefs({ audioSinkId: val });
+        setStatus(val ? 'Audio output device updated.' : 'Using system default audio output.');
+      });
+
+      pane.querySelector('#p-rg-mode').addEventListener('change', (e) => {
+        const val = e.target.value;
+        if (hooks.updatePrefs) hooks.updatePrefs({ replayGainMode: val });
+        if (window.__applyDeckAudioPrefs) window.__applyDeckAudioPrefs({ replayGainMode: val });
+        setStatus(`ReplayGain set to ${val}.`);
+      });
+
+      pane.querySelector('#p-rg-preamp').addEventListener('input', (e) => {
+        const val = Number(e.target.value) || 0;
+        const lbl = pane.querySelector('#p-rg-preamp-val');
+        if (lbl) lbl.textContent = `${val >= 0 ? '+' : ''}${val.toFixed(1)} dB`;
+        if (hooks.updatePrefs) hooks.updatePrefs({ replayGainPreamp: val });
+        if (window.__applyDeckAudioPrefs) window.__applyDeckAudioPrefs({ replayGainPreamp: val });
+      });
+
+      pane.querySelector('#p-rg-untagged-preamp').addEventListener('input', (e) => {
+        const val = Number(e.target.value) || 0;
+        const lbl = pane.querySelector('#p-rg-untagged-preamp-val');
+        if (lbl) lbl.textContent = `${val >= 0 ? '+' : ''}${val.toFixed(1)} dB`;
+        if (hooks.updatePrefs) hooks.updatePrefs({ replayGainUntaggedPreamp: val });
+        if (window.__applyDeckAudioPrefs) window.__applyDeckAudioPrefs({ replayGainUntaggedPreamp: val });
+      });
+
+      pane.querySelector('#p-rg-clip').addEventListener('change', (e) => {
+        const val = Boolean(e.target.checked);
+        if (hooks.updatePrefs) hooks.updatePrefs({ replayGainPreventClip: val });
+        if (window.__applyDeckAudioPrefs) window.__applyDeckAudioPrefs({ replayGainPreventClip: val });
+        setStatus(val ? 'ReplayGain clipping guard enabled.' : 'ReplayGain clipping guard disabled.');
+      });
+
+      const rgMissingBtn = pane.querySelector('#p-rg-scan-missing');
+      const rgAllBtn = pane.querySelector('#p-rg-scan-all');
+      const rgCancelBtn = pane.querySelector('#p-rg-cancel');
+      const rgProgEl = pane.querySelector('#p-rg-progress');
+
+      const startRg = async (force) => {
+        if (!bridge.library?.calculateReplayGain) return;
+        rgMissingBtn.disabled = true;
+        rgAllBtn.disabled = true;
+        rgCancelBtn.disabled = false;
+        rgProgEl.textContent = 'Starting ReplayGain analysis...';
+        const res = await bridge.library.calculateReplayGain({ force });
+        if (res && !res.ok && res.error) {
+          rgProgEl.textContent = res.error;
+          rgMissingBtn.disabled = false;
+          rgAllBtn.disabled = false;
+          rgCancelBtn.disabled = true;
+        }
+      };
+
+      rgMissingBtn.addEventListener('click', () => startRg(false));
+      rgAllBtn.addEventListener('click', () => startRg(true));
+      rgCancelBtn.addEventListener('click', () => {
+        if (bridge.library?.cancelReplayGain) bridge.library.cancelReplayGain();
+        rgProgEl.textContent = 'Cancelling...';
+      });
+
+      if (window.__unsubRgPrefs) { try { window.__unsubRgPrefs(); } catch {} }
+      if (bridge.library?.onReplayGainProgress) {
+        window.__unsubRgPrefs = bridge.library.onReplayGainProgress((p) => {
+          const el = document.getElementById('p-rg-progress');
+          if (!el) return;
+          const b1 = document.getElementById('p-rg-scan-missing');
+          const b2 = document.getElementById('p-rg-scan-all');
+          const bc = document.getElementById('p-rg-cancel');
+          if (p.running) {
+            if (b1) b1.disabled = true;
+            if (b2) b2.disabled = true;
+            if (bc) bc.disabled = false;
+            el.textContent = `Analyzing ${p.done}/${p.total}${p.file ? ' — ' + p.file : ''}...`;
+          } else {
+            if (b1) b1.disabled = false;
+            if (b2) b2.disabled = false;
+            if (bc) bc.disabled = true;
+            el.textContent = p.message || `Done: ${p.updated || 0} track(s) tagged.`;
+            setStatus(el.textContent);
+          }
+        });
+      }
       return;
     }
 
@@ -232,7 +439,7 @@
             <button class="lib-btn" id="p-pm-rescan">Rescan</button>
             <button class="lib-btn" id="p-pm-bin">Pick Binary</button>
             <button class="lib-btn" id="p-pm-presets">Preset Folder</button>
-            <button class="lib-btn" id="p-qpw">Open qpwgraph</button>
+            ${bridge.platform === 'linux' ? '<button class="lib-btn" id="p-qpw">Open qpwgraph</button>' : ''}
           </div>
         </div>
       `;
@@ -256,7 +463,7 @@
         renderPane();
       });
       pane.querySelector('#p-pm-presets').addEventListener('click', () => bridge.openPresetFolder());
-      pane.querySelector('#p-qpw').addEventListener('click', () => bridge.openQpwgraph());
+      const qpwBtn = pane.querySelector('#p-qpw'); if (qpwBtn) qpwBtn.addEventListener('click', () => bridge.openQpwgraph());
       return;
     }
 
@@ -321,7 +528,7 @@
   if (tbBtn) tbBtn.addEventListener('click', () => openPreferences());
 
   window.addEventListener('keydown', (e) => {
-    if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
       e.preventDefault();
       if (backdrop && !backdrop.hidden) backdrop.hidden = true;
       else openPreferences();

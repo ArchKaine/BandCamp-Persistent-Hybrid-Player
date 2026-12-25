@@ -91,7 +91,16 @@
         </div>
         <div class="lib-pane">
           <div class="lib-pane-head"><span id="lib-tracks-head">Tracks</span><span class="dim">Right-click for options · Ctrl/Shift-click to multi-select</span></div>
-          <div class="lib-list" id="lib-tracks"></div>
+          <div class="lib-track-row lib-track-head" id="lib-track-head">
+            <span class="lib-sort-col" data-sort="title">Title</span>
+            <span class="lib-sort-col" data-sort="artist">Artist</span>
+            <span class="lib-sort-col" data-sort="genre">Genre</span>
+            <span class="lib-sort-col" data-sort="duration">Time</span>
+            <span class="lib-sort-col" data-sort="codec">Fmt</span>
+            <span class="lib-sort-col" data-sort="plays">Plays</span>
+            <span></span>
+          </div>
+          <div class="lib-list" id="lib-tracks" tabindex="0"></div>
         </div>
       </div>
       <div class="lib-footer">
@@ -110,13 +119,17 @@
       e.preventDefault();
       const startY = e.clientY;
       const startH = panel.getBoundingClientRect().height;
+      let lastH = Math.round(startH);
       const onMove = (ev) => {
-        const nextH = Math.max(220, Math.min(window.innerHeight * 0.78, startH + (startY - ev.clientY)));
-        panel.style.height = `${Math.round(nextH)}px`;
+        const nextH = Math.max(160, Math.min(window.innerHeight * 0.72, startH + (startY - ev.clientY)));
+        lastH = Math.round(nextH);
+        panel.style.setProperty('--lib-height', `${lastH}px`);
+        panel.style.height = `${lastH}px`;
       };
       const onUp = () => {
         window.removeEventListener('mousemove', onMove);
         window.removeEventListener('mouseup', onUp);
+        if (bridge.saveDeckPrefs) bridge.saveDeckPrefs({ libraryHeight: lastH });
       };
       window.addEventListener('mousemove', onMove);
       window.addEventListener('mouseup', onUp);
@@ -124,6 +137,7 @@
 
     panel.querySelector('#lib-search').addEventListener('input', (e) => {
       searchQuery = e.target.value.trim().toLowerCase();
+      if (bridge.saveDeckPrefs) bridge.saveDeckPrefs({ librarySearch: searchQuery });
       render();
     });
 
@@ -216,6 +230,7 @@
           return;
         }
         smartView = btn.dataset.view;
+        if (bridge.saveDeckPrefs) bridge.saveDeckPrefs({ libraryView: smartView });
         selectedPaths.clear();
         if (smartView === 'duplicates') {
           statusText = 'Checking duplicates...';
@@ -309,11 +324,38 @@
     return list;
   }
 
+  let sortKey = localStorage.getItem('bc_lib_sort_key') || 'default';
+  let sortDir = localStorage.getItem('bc_lib_sort_dir') || 'asc';
+
+  function updateSortHeaders() {
+    const head = panel.querySelector('#lib-track-head');
+    if (!head) return;
+    head.querySelectorAll('.lib-sort-col').forEach((el) => {
+      const k = el.dataset.sort;
+      const base = el.dataset.label || el.textContent.replace(/\s*[▲▼]$/, '');
+      el.dataset.label = base;
+      el.classList.toggle('active', sortKey === k);
+      el.textContent = sortKey === k ? `${base} ${sortDir === 'asc' ? '▲' : '▼'}` : base;
+    });
+  }
+
   function getFilteredTracks() {
     let list = getBaseTracks();
     if (selectedArtist !== '__ALL__') list = list.filter((t) => t.artist === selectedArtist);
     if (selectedAlbum !== '__ALL__') list = list.filter((t) => t.album === selectedAlbum);
-    if (smartView === 'all' || smartView.startsWith('sp:')) {
+
+    if (sortKey !== 'default') {
+      const dir = sortDir === 'desc' ? -1 : 1;
+      list = list.slice().sort((a, b) => {
+        let cmp = 0;
+        if (sortKey === 'title') cmp = (a.title || '').localeCompare(b.title || '');
+        else if (sortKey === 'artist') cmp = (a.artist || '').localeCompare(b.artist || '') || (a.album || '').localeCompare(b.album || '');
+        else if (sortKey === 'duration') cmp = (Number(a.duration) || 0) - (Number(b.duration) || 0);
+        else if (sortKey === 'codec') cmp = (a.codec || '').localeCompare(b.codec || '');
+        else if (sortKey === 'plays') cmp = (Number(a.playCount) || 0) - (Number(b.playCount) || 0);
+        return cmp * dir || (a.title || '').localeCompare(b.title || '');
+      });
+    } else if (smartView === 'all' || smartView.startsWith('sp:')) {
       list.sort((a, b) =>
         a.artist.localeCompare(b.artist) ||
         a.album.localeCompare(b.album) ||
@@ -360,7 +402,8 @@
         ? pls.map((pl) => `
             <div class="lib-track-row" data-m3u="${esc(pl.path)}">
               <span class="ell" title="${esc(pl.path)}">🎵 ${esc(pl.name)}</span>
-              <span class="ell dim">${esc(pl.path.split('/').slice(-2, -1)[0] || '')}</span>
+              <span class="ell dim">${esc(pl.path.split(/[/\\]/).slice(-2, -1)[0] || '')}</span>
+              <span class="dim">Playlist</span>
               <span class="dim">${pl.trackCount} trk</span>
               <span class="dim">M3U</span>
               <span></span>
@@ -406,7 +449,7 @@
                 <div class="lib-track-row" data-path="${esc(t.path)}">
                   <span class="ell" title="${esc(t.path)}">${esc(t.title)} — <span class="dim">${esc(t.path)}</span></span>
                   <span class="ell dim">${esc(t.artist)}</span>
-                  <span class="dim">${fmtTime(t.duration)}</span>
+<span class="dim">${fmtTime(t.duration)}</span>
                   <span class="dim">${esc(t.codec)}</span>
                   <span class="dim">${Math.round((t.size || 0) / 1048576 * 10) / 10}MB</span>
                   <span class="lib-row-actions">
@@ -442,6 +485,7 @@
       el.addEventListener('click', () => {
         selectedArtist = el.dataset.artist;
         selectedAlbum = '__ALL__';
+        if (bridge.saveDeckPrefs) bridge.saveDeckPrefs({ libraryArtist: selectedArtist, libraryAlbum: selectedAlbum });
         selectedPaths.clear();
         render();
       });
@@ -452,6 +496,7 @@
           const paths = base.filter((t) => t.artist === art).map((t) => t.path);
           showContextMenu(e.clientX, e.clientY, [
             { label: `▶ Play "${art}" (${paths.length})`, action: () => sendToDeck(paths, 'play') },
+            { label: `📊 Calculate ReplayGain (${paths.length})`, action: () => runReplayGain(paths, true) },
             { label: '⏭ Play Artist Next', action: () => sendToDeck(paths, 'next') },
             { label: '+ Add Artist to Queue', action: () => sendToDeck(paths, 'queue') },
             { sep: true },
@@ -476,6 +521,7 @@
     albumsEl.querySelectorAll('.lib-item').forEach((el) => {
       el.addEventListener('click', () => {
         selectedAlbum = el.dataset.album;
+        if (bridge.saveDeckPrefs) bridge.saveDeckPrefs({ libraryAlbum: selectedAlbum });
         selectedPaths.clear();
         render();
       });
@@ -486,6 +532,7 @@
           const paths = albumSource.filter((t) => t.album === alb).map((t) => t.path);
           showContextMenu(e.clientX, e.clientY, [
             { label: `▶ Play Album (${paths.length})`, action: () => sendToDeck(paths, 'play') },
+            { label: `📊 Calculate ReplayGain (${paths.length})`, action: () => runReplayGain(paths, true) },
             { label: '⏭ Play Album Next', action: () => sendToDeck(paths, 'next') },
             { label: '+ Add Album to Queue', action: () => sendToDeck(paths, 'queue') },
             { sep: true },
@@ -510,6 +557,7 @@
           <div class="lib-track-row ${selectedPaths.has(t.path) ? 'selected' : ''}" data-path="${esc(t.path)}" data-idx="${idx}">
             <span class="ell" title="${esc(t.title)} — ${esc(t.album)}">${esc(t.title)}</span>
             <span class="ell dim">${esc(t.artist)}</span>
+            <span class="ell dim" title="${esc(t.genre || '')}">${esc(t.genre || '—')}</span>
             <span class="dim">${fmtTime(t.duration)}</span>
             <span class="dim">${esc(t.codec)}</span>
             <span class="dim" title="Play count">▶${t.playCount || 0}</span>
@@ -523,6 +571,7 @@
         `).join('')
       : `<div style="padding:14px;color:#9ca3af;">${!snapshot.watchDirs.length ? 'No watched folders configured — open <b>⚙ Settings (Ctrl+P)</b> to add your music folder.' : 'No matching tracks.'}</div>`;
 
+    updateSortHeaders();
     wireTrackActions(tracksEl);
     countsEl.textContent = `Showing ${visibleTracksCache.length}${filtered.length > visibleTracksCache.length ? ` of ${filtered.length}` : ''} tracks (${snapshot.tracks.length} total)`;
     updateSelectionUi();
@@ -552,6 +601,7 @@
           lastClickedIndex = idx;
         }
         updateSelectionUi();
+        container.focus({ preventScroll: true });
       });
 
       row.addEventListener('dblclick', () => sendToDeck([p], 'play'));
@@ -573,6 +623,10 @@
           {
             label: multi ? `🏷 Batch Edit Tags & Art (${targets.length})` : '🏷 Edit Tags & Art...',
             action: () => multi ? openBatchTagEditor(targets, `${targets.length} selected tracks`) : openTagEditor(p)
+          },
+          {
+            label: multi ? `📊 Calculate ReplayGain (${targets.length})` : '📊 Calculate ReplayGain',
+            action: () => runReplayGain(targets, true)
           },
           {
             label: '💾 Export to M3U8',
@@ -629,8 +683,44 @@
   }
 
   async function openTagEditor(filePath) {
-    const res = await lib.readTags(filePath);
-    if (!res || !res.ok) return alert(`Could not read tags for:\n${filePath}`);
+    let res = null;
+    try {
+      res = await lib.readTags(filePath);
+    } catch (err) {
+      const detail = `path=${String(filePath)} (typeof=${typeof filePath})\n${err?.stack || err?.message || String(err)}`;
+      console.error('[TagEditor] readTags failed:', detail);
+      const errBackdrop = document.createElement('div');
+      errBackdrop.className = 'lib-modal-backdrop';
+      errBackdrop.innerHTML = `
+        <div class="lib-modal">
+          <div class="lib-modal-head">
+            <span>Tag Editor Error</span>
+            <button class="lib-btn" id="tm-err-close">✕</button>
+          </div>
+          <textarea id="tm-err-text" readonly style="width:100%;height:150px;background:#0b0d11;color:#edf0f5;border:1px solid rgba(255,255,255,0.16);border-radius:6px;padding:8px;font-family:monospace;font-size:11px;resize:vertical;"></textarea>
+          <div class="lib-modal-foot">
+            <button class="lib-btn" id="tm-err-copy">Copy Error</button>
+            <button class="lib-tab active" id="tm-err-ok">Close</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(errBackdrop);
+      const ta = errBackdrop.querySelector('#tm-err-text');
+      ta.value = detail;
+      const closeErr = () => errBackdrop.remove();
+      errBackdrop.querySelector('#tm-err-close').addEventListener('click', closeErr);
+      errBackdrop.querySelector('#tm-err-ok').addEventListener('click', closeErr);
+      errBackdrop.querySelector('#tm-err-copy').addEventListener('click', () => {
+        ta.select();
+        navigator.clipboard?.writeText(detail).catch(() => document.execCommand('copy'));
+      });
+      return;
+    }
+    if (!res || !res.ok) {
+      const detail = res?.error ? `\n\n${res.error}` : '';
+      return alert(`Could not read tags for:\n${filePath}${detail}`);
+    }
+    const tags = res.tags || {};
     let artAction = 'keep';
     let artPath = '';
 
@@ -652,12 +742,12 @@
             <button class="lib-btn danger" id="tm-clear-art">Remove Art</button>
           </div>
           <div class="lib-fields">
-            <div class="lib-field full"><label>Title</label><input id="tm-title" value="${esc(res.tags.title)}" /></div>
-            <div class="lib-field full"><label>Artist</label><input id="tm-artist" value="${esc(res.tags.artist)}" /></div>
-            <div class="lib-field full"><label>Album</label><input id="tm-album" value="${esc(res.tags.album)}" /></div>
-            <div class="lib-field"><label>Genre</label><input id="tm-genre" value="${esc(res.tags.genre)}" /></div>
-            <div class="lib-field"><label>Year</label><input id="tm-year" value="${esc(res.tags.year)}" /></div>
-            <div class="lib-field"><label>Track #</label><input id="tm-track" value="${esc(res.tags.trackNo)}" /></div>
+            <div class="lib-field full"><label>Title</label><input id="tm-title" value="${esc(tags.title || '')}" /></div>
+            <div class="lib-field full"><label>Artist</label><input id="tm-artist" value="${esc(tags.artist || '')}" /></div>
+            <div class="lib-field full"><label>Album</label><input id="tm-album" value="${esc(tags.album || '')}" /></div>
+            <div class="lib-field"><label>Genre</label><input id="tm-genre" value="${esc(tags.genre || '')}" /></div>
+            <div class="lib-field"><label>Year</label><input id="tm-year" value="${esc(tags.year || '')}" /></div>
+            <div class="lib-field"><label>Track #</label><input id="tm-track" value="${esc(tags.trackNo || '')}" /></div>
           </div>
         </div>
         <div class="lib-modal-foot">
@@ -668,7 +758,19 @@
     `;
     document.body.appendChild(backdrop);
 
-    const close = () => backdrop.remove();
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); close(); }
+      else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        backdrop.querySelector('#tm-save')?.click();
+      }
+    };
+    const close = () => {
+      document.removeEventListener('keydown', onKeyDown);
+      backdrop.remove();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
     backdrop.querySelector('#tm-close').addEventListener('click', close);
     backdrop.querySelector('#tm-cancel').addEventListener('click', close);
     backdrop.querySelector('#tm-pick-art').addEventListener('click', async () => {
@@ -676,7 +778,7 @@
       if (picked) {
         artAction = 'set';
         artPath = picked;
-        backdrop.querySelector('#tm-art-box').innerHTML = `<span style="padding:6px;text-align:center;">Selected:<br>${esc(picked.split('/').pop())}</span>`;
+        backdrop.querySelector('#tm-art-box').innerHTML = `<span style="padding:6px;text-align:center;">Selected:<br>${esc(picked.split(/[/\\]/).pop())}</span>`;
       }
     });
     backdrop.querySelector('#tm-clear-art').addEventListener('click', () => {
@@ -689,7 +791,7 @@
       btn.textContent = 'Saving...';
       btn.disabled = true;
       try {
-        await lib.writeTags({
+        const saveRes = await lib.writeTags({
           path: filePath,
           tags: {
             title: backdrop.querySelector('#tm-title').value,
@@ -702,6 +804,9 @@
           artAction,
           artPath
         });
+        if (saveRes && saveRes.errors && saveRes.errors.length) {
+          throw new Error(saveRes.errors.map((e) => e.error || String(e)).join('; '));
+        }
         snapshot = await lib.getSnapshot();
         render();
         close();
@@ -755,7 +860,19 @@
     `;
     document.body.appendChild(backdrop);
 
-    const close = () => backdrop.remove();
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); close(); }
+      else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        backdrop.querySelector('#bm-save')?.click();
+      }
+    };
+    const close = () => {
+      document.removeEventListener('keydown', onKeyDown);
+      backdrop.remove();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
     backdrop.querySelector('#bm-close').addEventListener('click', close);
     backdrop.querySelector('#bm-cancel').addEventListener('click', close);
     backdrop.querySelector('#bm-pick-art').addEventListener('click', async () => {
@@ -763,7 +880,7 @@
       if (picked) {
         artAction = 'set';
         artPath = picked;
-        backdrop.querySelector('#bm-art-box').innerHTML = `<span style="padding:6px;text-align:center;">Set to:<br>${esc(picked.split('/').pop())}</span>`;
+        backdrop.querySelector('#bm-art-box').innerHTML = `<span style="padding:6px;text-align:center;">Set to:<br>${esc(picked.split(/[/\\]/).pop())}</span>`;
       }
     });
     backdrop.querySelector('#bm-clear-art').addEventListener('click', () => {
@@ -800,13 +917,13 @@
     const show = panel.hidden;
     panel.hidden = !show;
     toggleBtn.classList.toggle('active', show);
-    if (lib.setWindowLayout) lib.setWindowLayout({ libraryOpen: show });
+    if (bridge.saveDeckPrefs) bridge.saveDeckPrefs({ libraryOpen: show });
     if (show) render();
   }
 
   toggleBtn.addEventListener('click', toggleLibrary);
   window.addEventListener('keydown', (e) => {
-    if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'l') {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'l') {
       e.preventDefault();
       toggleLibrary();
     }
@@ -821,9 +938,156 @@
     renderStatus();
   });
 
+  function runReplayGain(paths, force = true) {
+    if (!lib.calculateReplayGain || !paths || !paths.length) return;
+    statusText = `Starting ReplayGain for ${paths.length} track(s)...`;
+    renderStatus();
+    lib.calculateReplayGain({ paths, force });
+  }
+
+  if (lib.onReplayGainProgress) {
+    lib.onReplayGainProgress((p) => {
+      statusText = p.running
+        ? `ReplayGain ${p.done}/${p.total}${p.file ? ' — ' + p.file : ''}...`
+        : (p.message || '');
+      renderStatus();
+    });
+  }
+
+
+  let hydratedPrefs = null;
+  let snapshotLoaded = false;
+  let selectionRestored = false;
+
+  function applySelectionIfReady() {
+    if (!hydratedPrefs || !snapshotLoaded || selectionRestored) return;
+    selectionRestored = true;
+    if (hydratedPrefs.rememberLibrarySelection !== false) {
+      if (typeof hydratedPrefs.libraryView === 'string' && hydratedPrefs.libraryView) {
+        smartView = hydratedPrefs.libraryView;
+      }
+      if (typeof hydratedPrefs.libraryArtist === 'string' && hydratedPrefs.libraryArtist) {
+        selectedArtist = hydratedPrefs.libraryArtist;
+      }
+      if (typeof hydratedPrefs.libraryAlbum === 'string' && hydratedPrefs.libraryAlbum) {
+        selectedAlbum = hydratedPrefs.libraryAlbum;
+      }
+      if (typeof hydratedPrefs.librarySearch === 'string') {
+        searchQuery = hydratedPrefs.librarySearch;
+        const inp = panel.querySelector('#lib-search');
+        if (inp) inp.value = searchQuery;
+      }
+    }
+    render();
+    // Scroll restored artist/album selections into view
+    panel.querySelectorAll('#lib-artists .lib-item.active, #lib-albums .lib-item.active').forEach((el) => {
+      try { el.scrollIntoView({ block: 'nearest' }); } catch {}
+    });
+  }
+
+  function applyHydratedPrefs(p) {
+    if (!p || hydratedPrefs) return;
+    hydratedPrefs = p;
+    if (typeof p.libraryHeight === 'number' && p.libraryHeight >= 160) {
+      panel.style.setProperty('--lib-height', `${Math.round(p.libraryHeight)}px`);
+      panel.style.height = `${Math.round(p.libraryHeight)}px`;
+    }
+    const wantOpen = Boolean(p.libraryOpen);
+    panel.hidden = !wantOpen;
+    toggleBtn.classList.toggle('active', wantOpen);
+    applySelectionIfReady();
+  }
+  window.__syncLibraryFromPrefs = applyHydratedPrefs;
+
   buildShell();
+  (function initSortAndKeyNav() {
+    if (!document.getElementById('lib-sort-nav-css')) {
+      const st = document.createElement('style');
+      st.id = 'lib-sort-nav-css';
+      st.textContent = `
+        .lib-track-head { font-size: 11px; font-weight: 600; opacity: 0.85; border-bottom: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.22); user-select: none; }
+        .lib-sort-col { cursor: pointer; white-space: nowrap; }
+        .lib-sort-col:hover, .lib-sort-col.active { color: var(--accent, #6ee7b7); opacity: 1; }
+        #lib-tracks:focus { outline: 1px solid rgba(110,231,183,0.35); outline-offset: -1px; }
+      `;
+      document.head.appendChild(st);
+    }
+
+    const head = panel.querySelector('#lib-track-head');
+    if (head) {
+      head.addEventListener('click', (e) => {
+        const col = e.target.closest('.lib-sort-col');
+        if (!col) return;
+        const k = col.dataset.sort;
+        if (sortKey !== k) {
+          sortKey = k;
+          sortDir = (k === 'plays' || k === 'duration') ? 'desc' : 'asc';
+        } else if (sortDir === 'asc') {
+          sortDir = 'desc';
+        } else {
+          sortKey = 'default';
+          sortDir = 'asc';
+        }
+        localStorage.setItem('bc_lib_sort_key', sortKey);
+        localStorage.setItem('bc_lib_sort_dir', sortDir);
+        render();
+      });
+    }
+
+    const tracksList = panel.querySelector('#lib-tracks');
+    if (tracksList) {
+      tracksList.addEventListener('keydown', (e) => {
+        if (!visibleTracksCache.length) return;
+        const maxIdx = visibleTracksCache.length - 1;
+
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+          e.preventDefault();
+          selectedPaths.clear();
+          visibleTracksCache.forEach((t) => selectedPaths.add(t.path));
+          updateSelectionUi();
+          return;
+        }
+
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const targets = selectedPaths.size
+            ? visibleTracksCache.filter((t) => selectedPaths.has(t.path)).map((t) => t.path)
+            : [visibleTracksCache[Math.max(0, lastClickedIndex)]?.path].filter(Boolean);
+          if (targets.length) sendToDeck(targets, 'play');
+          return;
+        }
+
+        let nextIdx = null;
+        if (e.key === 'ArrowDown') nextIdx = lastClickedIndex < 0 ? 0 : Math.min(maxIdx, lastClickedIndex + 1);
+        else if (e.key === 'ArrowUp') nextIdx = lastClickedIndex < 0 ? 0 : Math.max(0, lastClickedIndex - 1);
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = maxIdx;
+        if (nextIdx === null) return;
+
+        e.preventDefault();
+        const targetTrack = visibleTracksCache[nextIdx];
+        if (!targetTrack) return;
+
+        if (e.shiftKey && lastClickedIndex >= 0) {
+          selectedPaths.add(targetTrack.path);
+        } else {
+          selectedPaths.clear();
+          selectedPaths.add(targetTrack.path);
+        }
+        lastClickedIndex = nextIdx;
+        updateSelectionUi();
+        const rowEl = tracksList.querySelector(`.lib-track-row[data-idx="${nextIdx}"]`);
+        if (rowEl) rowEl.scrollIntoView({ block: 'nearest' });
+      });
+    }
+  })();
+  if (window.__deckPrefsHydrated) {
+    applyHydratedPrefs(window.__deckPrefsHydrated);
+  }
   lib.getSnapshot().then((snap) => {
     snapshot = snap;
-    render();
+    snapshotLoaded = true;
+    if (hydratedPrefs) applySelectionIfReady();
+    else render();
   });
 })();

@@ -1257,7 +1257,7 @@
           title: track.title || 'Bandcamp Track',
           artist: track.artist || 'Bandcamp Artist',
           album: track.albumTitle || track.title || 'Bandcamp',
-          artwork: track.artUrl
+          artwork: track.artUrl && /^(https?|data|blob):/i.test(track.artUrl)
             ? [{ src: track.artUrl, sizes: '700x700', type: 'image/jpeg' }]
             : []
         });

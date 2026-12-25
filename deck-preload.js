@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('deckBridge', {
+  platform: process.platform,
   getInit: () => ipcRenderer.invoke('deck:get-init'),
   setStore: (key, value) => ipcRenderer.send('gm:set', { key, value }),
   setStoreSync: (key, value) => ipcRenderer.sendSync('gm:set-sync', { key, value }),
@@ -107,6 +108,13 @@ contextBridge.exposeInMainWorld('deckBridge', {
     readTags: (filePath) => ipcRenderer.invoke('lib:read-tags', filePath),
     writeTags: (payload) => ipcRenderer.invoke('lib:write-tags', payload),
     pickCoverImage: () => ipcRenderer.invoke('lib:pick-cover-image'),
+    calculateReplayGain: (opts) => ipcRenderer.invoke('lib:calc-replaygain', opts),
+    cancelReplayGain: () => ipcRenderer.invoke('lib:cancel-replaygain'),
+    onReplayGainProgress: (cb) => {
+      const handler = (_e, p) => cb(p);
+      ipcRenderer.on('lib:rg-progress', handler);
+      return () => ipcRenderer.removeListener('lib:rg-progress', handler);
+    },
     onUpdated: (cb) => {
       const handler = (_e, snap) => cb(snap);
       ipcRenderer.on('lib:updated', handler);
