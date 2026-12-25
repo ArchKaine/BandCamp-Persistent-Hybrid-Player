@@ -1,14 +1,15 @@
 {
   "name": "bandcamp-hybrid-desktop",
-  "version": "2.1.0",
+  "version": "3.2.1",
   "desktopName": "io.github.archkaine.BandcampPlayer.desktop",
-  "description": "Electron desktop wrapper for Bandcamp Persistent Hybrid Player (v1.6.1) with tray controls, Wayland global shortcuts, sleep blocking, notifications, remembered window sizes, context menu, and in-app self-updates",
+  "description": "Bandcamp Hybrid Studio Deck v3.2 \u2014 frameless Linux desktop music player with 10-band EQ, spectrum/oscilloscope, local FLAC/MP3 playback, M3U playlists, auto-detected & auto-installable projectM (4.x builder, Nobara RPM, Flatpak, Steam), and Bandcamp bridge",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "start:x11": "electron . --ozone-platform=x11",
-    "check": "node --check main.js && node --check preload.js && node --check gm-shim.js && node --check BCH_Player.js",
-    "install-launcher": "bash ./install-launcher.sh"
+    "check": "node --check main.js && node --check preload.js && node --check deck-preload.js && node --check gm-shim.js && node --check deck.js && node --check BCH_Player.js",
+    "install-launcher": "bash ./install-launcher.sh",
+    "install-projectm": "bash ./install-projectm.sh"
   },
   "devDependencies": {
     "electron": "latest"

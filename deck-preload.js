@@ -1,0 +1,77 @@
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+contextBridge.exposeInMainWorld('deckBridge', {
+  getInit: () => ipcRenderer.invoke('deck:get-init'),
+  setStore: (key, value) => ipcRenderer.send('gm:set', { key, value }),
+  setStoreSync: (key, value) => ipcRenderer.sendSync('gm:set-sync', { key, value }),
+  deleteStore: (key) => ipcRenderer.send('gm:delete', { key }),
+  onStoreChanged: (cb) => {
+    const handler = (_event, payload) => cb(payload);
+    ipcRenderer.on('gm:changed', handler);
+    return () => ipcRenderer.removeListener('gm:changed', handler);
+  },
+
+  reportState: (info) => ipcRenderer.send('bc:desktop-state', info),
+  onCommand: (cb) => {
+    const handler = (_event, cmd) => cb(cmd);
+    ipcRenderer.on('bc:command', handler);
+    return () => ipcRenderer.removeListener('bc:command', handler);
+  },
+
+  // Window chrome controls
+  minimizeWindow: () => ipcRenderer.send('deck:minimize'),
+  hideWindow: () => ipcRenderer.send('deck:hide'),
+  togglePin: () => ipcRenderer.invoke('deck:toggle-pin'),
+  setShadeMode: (shaded) => ipcRenderer.invoke('deck:set-shade', shaded),
+  showBrowser: (url) => ipcRenderer.send('deck:show-browser', url),
+  dockToBrowser: (payload) => ipcRenderer.send('deck:dock-to-browser', payload),
+  openExternal: (url) => ipcRenderer.send('deck:open-external', url),
+
+  // Preferences & UI layout persistence
+  saveDeckPrefs: (patch) => ipcRenderer.send('deck:save-prefs', patch),
+  getSettings: () => ipcRenderer.invoke('deck:get-settings'),
+  updateSettings: (patch) => ipcRenderer.invoke('deck:update-settings', patch),
+  onSettingsChanged: (cb) => {
+    const handler = (_event, next) => cb(next);
+    ipcRenderer.on('deck:settings-changed', handler);
+    return () => ipcRenderer.removeListener('deck:settings-changed', handler);
+  },
+
+  // Local audio & M3U playlist helpers
+  pickAudioFiles: () => ipcRenderer.invoke('deck:pick-audio-files'),
+  registerDroppedPaths: (paths) => ipcRenderer.invoke('deck:register-paths', paths),
+  getPathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file) || '';
+    } catch {
+      return '';
+    }
+  },
+  importM3u: () => ipcRenderer.invoke('deck:import-m3u'),
+  exportM3u: (tracks, defaultName) => ipcRenderer.invoke('deck:export-m3u', { tracks, defaultName }),
+
+  // Bandcamp helpers (play-count beacon + expired token refresh)
+  pingPlayStat: (track) => ipcRenderer.send('deck:ping-play-stat', track),
+  refreshStreamUrl: (releaseUrl) => ipcRenderer.invoke('deck:refresh-stream-url', releaseUrl),
+
+  // projectM & PipeWire helpers
+  getProjectMStatus: () => ipcRenderer.invoke('deck:projectm-status'),
+  toggleProjectM: () => ipcRenderer.invoke('deck:projectm-toggle'),
+  pickProjectMBinary: () => ipcRenderer.invoke('deck:projectm-pick-bin'),
+  installProjectM: (mode) => ipcRenderer.invoke('deck:projectm-install', mode),
+  rescanProjectM: () => ipcRenderer.invoke('deck:projectm-rescan'),
+  openPresetFolder: () => ipcRenderer.invoke('deck:projectm-open-presets'),
+  openQpwgraph: () => ipcRenderer.invoke('deck:open-qpwgraph'),
+  onProjectMStatus: (cb) => {
+    const handler = (_event, status) => cb(status);
+    ipcRenderer.on('deck:projectm-changed', handler);
+    return () => ipcRenderer.removeListener('deck:projectm-changed', handler);
+  },
+
+  // Optional Butterchurn check (only active if user installs butterchurn + butterchurn-presets)
+  checkButterchurn: () => ipcRenderer.invoke('deck:check-butterchurn'),
+
+  // Updates
+  installUpdate: (url) => ipcRenderer.invoke('bc:install-update', url),
+  checkUpdates: () => ipcRenderer.send('deck:check-updates')
+});

@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self' bc-local: https://*.bcbits.com https://bcbits.com https://*.bandcamp.com https://bandcamp.com data: blob:; style-src 'self' 'unsafe-inline'; img-src 'self' bc-local: https: data: blob:; media-src 'self' bc-local: https: http: blob: data:; script-src 'self';" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Studio Deck — Bandcamp</title>
+  <link rel="stylesheet" href="deck.css" />
+</head>
+<body>
+  <div class="app" id="app">
+    <!-- Custom Frameless Titlebar -->
+    <header class="titlebar" id="titlebar">
+      <div class="tb-left">
+        <svg class="brand-mark" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+          <polygon points="3,18 9,6 21,6 15,18" fill="currentColor" opacity="0.92" />
+          <polygon points="10.2,9.2 10.2,14.8 14.8,12" fill="#0f1115" />
+        </svg>
+        <span class="brand-title">STUDIO DECK</span>
+        <span class="badge source-badge" id="source-badge">IDLE</span>
+        <span class="badge fmt-badge" id="fmt-badge" hidden></span>
+      </div>
+      <div class="tb-right no-drag">
+        <button class="tb-btn" id="tb-viz-btn" title="Visualizer &amp; projectM settings (Alt+V)">
+          <span class="pm-dot" id="tb-pm-dot"></span>
+          <span class="tb-btn-text">projectM</span>
+        </button>
+        <button class="tb-btn" id="tb-browser-btn" title="Show Bandcamp browser (Ctrl+Alt+B)">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+        </button>
+        <button class="tb-btn" id="tb-pin-btn" title="Always on top">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+        </button>
+        <button class="tb-btn" id="tb-shade-btn" title="Toggle compact Windowshade mode (double-click title bar)">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6" width="16" height="4" rx="1"/><path d="M4 16h16"/></svg>
+        </button>
+        <button class="tb-btn" id="tb-min-btn" title="Minimize">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg>
+        </button>
+        <button class="tb-btn tb-close" id="tb-close-btn" title="Hide Studio Deck to tray (keeps audio playing)">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Compact Windowshade Strip (visible only in shade mode) -->
+    <section class="shade-bar" id="shade-bar">
+      <img class="shade-art" id="shade-art" alt="" hidden />
+      <div class="shade-art shade-art-fallback" id="shade-art-fallback">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+      </div>
+      <div class="shade-controls no-drag">
+        <button class="icon-btn sm" id="shade-prev" title="Previous">⏮</button>
+        <button class="icon-btn play-sm" id="shade-play" title="Play / Pause">▶</button>
+        <button class="icon-btn sm" id="shade-stop" title="Stop">⏹</button>
+        <button class="icon-btn sm" id="shade-next" title="Next">⏭</button>
+      </div>
+      <div class="shade-meta">
+        <div class="shade-title-row">
+          <span class="shade-title" id="shade-title">Ready — drop files or play from Bandcamp</span>
+          <span class="shade-time mono" id="shade-time">0:00 / 0:00</span>
+        </div>
+        <input type="range" class="slim-seek shade-seek no-drag" id="shade-seek" min="0" max="1" step="0.25" value="0" />
+      </div>
+      <canvas class="shade-meter" id="shade-meter" width="60" height="22"></canvas>
+      <div class="shade-right no-drag">
+        <button class="icon-btn sm" id="shade-mute" title="Mute / Unmute">🔊</button>
+        <input type="range" class="vol-slider shade-vol" id="shade-vol" min="0" max="1" step="0.02" value="0.85" />
+        <button class="icon-btn sm" id="shade-pm" title="Launch / Close projectM"><span class="pm-dot" id="shade-pm-dot"></span>M</button>
+        <button class="tb-btn" id="shade-expand" title="Expand Studio Deck">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16"/></svg>
+        </button>
+        <button class="tb-btn" id="shade-pin" title="Always on top">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+        </button>
+        <button class="tb-btn tb-close" id="shade-close" title="Hide Studio Deck to tray">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+    </section>
+
+    <!-- Main Expanded Workspace -->
+    <main class="main-body" id="main-body">
+      <!-- Now Playing + Analyzer Strip -->
+      <section class="hero">
+        <div class="art-wrap" id="art-wrap" title="Click to open release page in Bandcamp browser">
+          <img id="hero-art" class="hero-art" alt="" hidden />
+          <div class="hero-art-empty" id="hero-art-empty">
+            <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M12 3a9 9 0 0 1 9 9"/></svg>
+          </div>
+        </div>
+
+        <div class="hero-info">
+          <div class="hero-top">
+            <div class="hero-titles">
+              <div class="hero-title" id="hero-title">Studio Deck Ready</div>
+              <div class="hero-sub" id="hero-sub">Play any release from Bandcamp, or drop audio files &amp; M3U playlists here</div>
+            </div>
+            <div class="hero-clock mono">
+              <span id="cur-time">0:00</span>
+              <span class="clock-sep">/</span>
+              <span id="dur-time" class="clock-total">0:00</span>
+            </div>
+          </div>
+
+          <div class="seek-row">
+            <div class="seek-wrap">
+              <div class="seek-fill" id="seek-fill"></div>
+              <input type="range" class="seek-input" id="seek" min="0" max="1" step="0.25" value="0" aria-label="Seek position" />
+              <div class="seek-tooltip mono" id="seek-tooltip" hidden>0:00</div>
+            </div>
+          </div>
+
+          <div class="hero-meta-row">
+            <span class="status-line mono" id="status-line">STOPPED</span>
+            <span class="queue-pos mono" id="queue-pos"></span>
+          </div>
+        </div>
+
+        <div class="viz-box" id="viz-box" title="Click to cycle visualizer mode (V) · Right-click for projectM options">
+          <canvas id="viz-canvas" class="viz-canvas" width="376" height="132"></canvas>
+          <span class="viz-label mono" id="viz-label">SPECTRUM</span>
+          <canvas id="vu-canvas" class="vu-canvas" width="376" height="22"></canvas>
+        </div>
+      </section>
+
+      <!-- Transport & Utility Strip -->
+      <section class="transport">
+        <div class="tx-left">
+          <button class="icon-btn" id="shuffle-btn" title="Shuffle / Restore Order (S)">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
+          </button>
+          <button class="icon-btn" id="prev-btn" title="Previous track ([)">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><rect x="4" y="5" width="3" height="14" rx="1"/><polygon points="20,5 9,12 20,19"/></svg>
+          </button>
+          <button class="pill-btn mono" id="skip-back-btn" title="Rewind 10s">-10s</button>
+          <button class="play-btn" id="play-btn" title="Play / Pause (Space)">▶</button>
+          <button class="icon-btn" id="stop-btn" title="Stop">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
+          </button>
+          <button class="pill-btn mono" id="skip-fwd-btn" title="Forward 10s">+10s</button>
+          <button class="icon-btn" id="next-btn" title="Next track (])">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><rect x="17" y="5" width="3" height="14" rx="1"/><polygon points="4,5 15,12 4,19"/></svg>
+          </button>
+          <button class="icon-btn" id="repeat-btn" title="Repeat: Off / All / One (R)">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>
+            <span class="rep-one" id="rep-one" hidden>1</span>
+          </button>
+        </div>
+
+        <div class="tx-right">
+          <button class="pill-btn mono" id="speed-btn" title="Playback speed">1.0x</button>
+          <button class="icon-btn" id="mute-btn" title="Mute / Unmute (M)">
+            <svg id="vol-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+          </button>
+          <input type="range" class="vol-slider" id="vol" min="0" max="1" step="0.01" value="0.85" aria-label="Volume" />
+          <span class="vol-pct mono" id="vol-pct">85%</span>
+
+          <span class="divider"></span>
+
+          <button class="toggle-btn" id="eq-toggle-btn" title="Toggle 10-band Equalizer (E)">EQ</button>
+          <button class="toggle-btn active" id="queue-toggle-btn" title="Toggle Playlist Drawer (L)">QUEUE</button>
+          <button class="toggle-btn pm-btn" id="pm-toggle-btn" title="Launch / Close projectM visualizer (Ctrl+Alt+V)">
+            <span class="pm-dot" id="pm-dot"></span>
+            <span>projectM</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Collapsible 10-Band Equalizer Panel -->
+      <section class="eq-panel" id="eq-panel" hidden>
+        <div class="eq-toolbar">
+          <div class="eq-left">
+            <button class="mini-pill active" id="eq-enabled-btn">EQ ON</button>
+            <button class="mini-pill active" id="eq-limiter-btn" title="Soft peak limiter prevents clipping on boosted bands">LIMITER</button>
+            <select class="compact-select" id="eq-preset-select" title="Load EQ preset"></select>
+          </div>
+          <div class="eq-right">
+            <button class="mini-pill" id="eq-save-preset-btn">Save Preset</button>
+            <button class="mini-pill" id="eq-del-preset-btn" title="Delete custom preset" hidden>Delete</button>
+            <button class="mini-pill" id="eq-flat-btn">Flat</button>
+          </div>
+        </div>
+        <div class="eq-body">
+          <canvas id="eq-curve" class="eq-curve"></canvas>
+          <div class="eq-sliders" id="eq-sliders"></div>
+        </div>
+      </section>
+
+      <!-- Collapsible Queue / Playlist Panel -->
+      <section class="queue-panel" id="queue-panel">
+        <div class="queue-toolbar">
+          <div class="q-search-wrap">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+            <input type="text" id="q-filter" class="q-filter" placeholder="Filter queue… (press J to jump)" />
+          </div>
+          <span class="q-stats mono" id="q-stats">0 tracks</span>
+          <div class="q-tools">
+            <button class="mini-btn" id="jump-btn" title="Jump to track (J)">Jump</button>
+            <button class="mini-btn" id="add-files-btn" title="Add local audio files (MP3, FLAC, OGG, WAV, M4A, Opus)">+ Files</button>
+            <button class="mini-btn" id="m3u-menu-btn" title="Import or export M3U / M3U8 playlists">M3U ▾</button>
+            <button class="mini-btn" id="mixes-menu-btn" title="Saved mixes (shared with Bandcamp userscript)">Mixes ▾</button>
+            <button class="mini-btn" id="clear-menu-btn" title="Clear tracks">Clear ▾</button>
+          </div>
+        </div>
+
+        <div class="queue-list" id="queue-list"></div>
+
+        <div class="queue-empty" id="queue-empty">
+          <div class="empty-title">No tracks queued</div>
+          <div class="empty-sub">Play an album on Bandcamp, drop local audio or <code>.m3u8</code> files onto this window, or load a saved mix.</div>
+          <div class="empty-actions">
+            <button class="primary-btn" id="empty-browse-btn">Browse Bandcamp</button>
+            <button class="secondary-btn" id="empty-files-btn">Add Local Files</button>
+            <button class="secondary-btn" id="empty-pm-btn">Launch projectM</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Anchored Popovers -->
+    <div class="popover" id="viz-popover" hidden>
+      <div class="pop-header">
+        <span>Visualizer &amp; projectM</span>
+        <span class="pop-badge" id="pm-status-badge">Ready</span>
+      </div>
+      <div class="pop-section">
+        <div class="pop-kv">
+          <span class="kv-k">Detected</span>
+          <span class="kv-v mono" id="pm-bin-label">Scanning…</span>
+        </div>
+        <div class="pop-kv">
+          <span class="kv-k">Presets</span>
+          <span class="kv-v mono" id="pm-preset-label">—</span>
+        </div>
+        <div class="pop-btn-row">
+          <button class="primary-btn sm" id="pop-pm-toggle">Launch projectM</button>
+          <button class="secondary-btn sm" id="pop-pm-pick">Select Binary…</button>
+        </div>
+        <div class="pop-btn-row">
+          <button class="secondary-btn sm" id="pop-pm-presets">Open Presets</button>
+          <button class="secondary-btn sm" id="pop-qpwgraph" title="Open qpwgraph to route Bandcamp audio strictly into projectM">PipeWire Graph</button>
+        </div>
+        <div class="pop-label" style="margin-top:2px;">Auto-Install (Nobara)</div>
+        <div class="pop-btn-row-3">
+          <button class="secondary-btn sm" id="pop-pm-build4" title="Build libprojectM 4.x + projectMSDL + Cream of the Crop presets in Konsole">Build 4.x</button>
+          <button class="secondary-btn sm" id="pop-pm-rpm" title="Quick install Fedora/Nobara projectM-pulseaudio (3.x) via Polkit">Quick RPM</button>
+          <button class="secondary-btn sm" id="pop-pm-flatpak" title="Install net.sourceforge.projectM from Flathub (3.x, no root)">Flatpak</button>
+        </div>
+        <div class="pop-note">Auto-detects local 4.x builds, Steam's Linux projectM, system RPMs, and Flathub Flatpak.</div>
+      </div>
+
+      <div class="pop-divider"></div>
+
+      <div class="pop-section">
+        <div class="pop-label">Built-in Analyzer</div>
+        <div class="mode-chips" id="viz-mode-chips">
+          <button class="chip" data-viz="spectrum">Spectrum</button>
+          <button class="chip" data-viz="mirror">Mirror</button>
+          <button class="chip" data-viz="scope">Scope</button>
+          <button class="chip" data-viz="butterchurn" id="chip-butterchurn" hidden>Butterchurn</button>
+          <button class="chip" data-viz="off">Off</button>
+        </div>
+        <label class="pop-check"><input type="checkbox" id="opt-peak-hold" /> Peak-hold bars</label>
+        <label class="pop-check"><input type="checkbox" id="opt-adaptive-accent" /> Adaptive Bandcamp accent</label>
+      </div>
+
+      <div class="pop-divider"></div>
+
+      <div class="pop-section">
+        <div class="pop-label">Desktop</div>
+        <label class="pop-check"><input type="checkbox" id="opt-open-on-start" /> Open Studio Deck on launch</label>
+        <div class="pop-row">
+          <label for="opt-browser-start" class="kv-k">Browser on launch</label>
+          <select id="opt-browser-start" class="compact-select">
+            <option value="minimized">Minimized</option>
+            <option value="open">Open</option>
+            <option value="hidden">Hidden (Tray)</option>
+          </select>
+        </div>
+        <label class="pop-check"><input type="checkbox" id="opt-prevent-suspend" /> Prevent sleep while playing</label>
+        <label class="pop-check"><input type="checkbox" id="opt-notify" /> Track-change notifications</label>
+        <label class="pop-check"><input type="checkbox" id="opt-shortcuts" /> Global shortcuts (Ctrl+Alt+…)</label>
+        <div class="pop-btn-row">
+          <button class="secondary-btn sm" id="pop-dock-browser" title="Hand playback back to the Bandcamp browser bar">Return to Browser Bar</button>
+          <button class="secondary-btn sm" id="pop-check-updates">Check Updates</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="popover compact-pop" id="m3u-popover" hidden>
+      <button class="pop-menu-item" id="m3u-import-btn">Import M3U / M3U8…</button>
+      <button class="pop-menu-item" id="m3u-export-btn">Export Queue as M3U8…</button>
+    </div>
+
+    <div class="popover compact-pop mixes-pop" id="mixes-popover" hidden>
+      <div class="mix-save-row">
+        <input type="text" id="mix-name-input" class="q-filter" placeholder="Mix name…" />
+        <button class="primary-btn sm" id="mix-save-btn">Save</button>
+      </div>
+      <div class="mix-list" id="mix-list"></div>
+    </div>
+
+    <div class="popover compact-pop" id="clear-popover" hidden>
+      <button class="pop-menu-item" id="clear-upcoming-btn">Clear Up Next</button>
+      <button class="pop-menu-item danger" id="clear-all-btn">Clear Entire Queue</button>
+    </div>
+
+    <!-- J — Jump to Track Modal -->
+    <div class="modal-backdrop" id="jump-modal" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-label="Jump to Track">
+        <div class="modal-head">
+          <input type="text" id="jump-input" class="jump-input" placeholder="Jump to track, artist, album, or format…" autocomplete="off" />
+          <span class="modal-hint mono">Esc</span>
+        </div>
+        <div class="jump-results" id="jump-results"></div>
+        <div class="modal-foot mono">
+          <span>↑↓ Navigate</span>
+          <span>↵ Play now</span>
+          <span>Shift+↵ Play next</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Drag & Drop Overlay -->
+    <div class="drop-overlay" id="drop-overlay" hidden>
+      <div class="drop-box">
+        <div class="drop-title">Drop audio files or .m3u8 playlist</div>
+        <div class="drop-sub">MP3 · FLAC · OGG · Opus · WAV · M4A · Folders</div>
+      </div>
+    </div>
+
+    <!-- Save EQ Preset Inline Prompt Modal -->
+    <div class="modal-backdrop" id="preset-modal" hidden>
+      <div class="modal modal-sm" role="dialog" aria-modal="true" aria-label="Save EQ Preset">
+        <div class="modal-title">Save EQ Preset</div>
+        <input type="text" id="preset-name-input" class="jump-input modal-input" placeholder="e.g. Late Night Bass" autocomplete="off" />
+        <div class="modal-actions">
+          <button class="secondary-btn sm" id="preset-cancel-btn">Cancel</button>
+          <button class="primary-btn sm" id="preset-confirm-btn">Save</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div class="toast mono" id="toast" hidden></div>
+  </div>
+
+  <script src="deck.js"></script>
+</body>
+</html>

@@ -11,7 +11,7 @@ ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
 DESKTOP_FILE="$DESKTOP_DIR/${APP_ID}.desktop"
 
 if [ ! -f "$APP_DIR/package.json" ] || [ ! -f "$APP_DIR/main.js" ]; then
-  echo "Error: Run this script from inside your bandcamp-hybrid-desktop folder." >&2
+  echo "Error: Run this script from inside your bandcamp-hybrid-desktop-v3.2 folder." >&2
   exit 1
 fi
 
@@ -32,12 +32,11 @@ if [ -f "$ICON_SRC" ]; then
   ICON_LINE="Icon=${APP_ID}"
 fi
 
-# Electron auto-detects Wayland on modern releases; add --ozone-platform=x11 if needed.
 cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Bandcamp Persistent Player
-Comment=Bandcamp desktop wrapper with persistent hybrid player, queue, and 16:9 mini-window
+Name=Bandcamp Studio Deck
+Comment=Clean desktop music player with 10-band EQ, analyzer, projectM support, local FLAC/MP3 playback, and Bandcamp bridge
 Exec="${ELECTRON_BIN}" "${APP_DIR}"
 Path=${APP_DIR}
 ${ICON_LINE}
@@ -45,7 +44,7 @@ Terminal=false
 Categories=AudioVideo;Audio;Music;Player;
 StartupWMClass=${APP_ID}
 StartupNotify=true
-Keywords=bandcamp;music;player;audio;
+Keywords=bandcamp;music;player;audio;projectm;equalizer;
 Actions=ForceX11;
 
 [Desktop Action ForceX11]
@@ -68,7 +67,5 @@ fi
 echo "Installed launcher: $DESKTOP_FILE"
 if [ -n "$ICON_LINE" ]; then
   echo "Installed icon:     $ICON_DIR/${APP_ID}.png"
-else
-  echo "Note: icon.png not found in $APP_DIR; launcher created without a custom icon."
 fi
-echo "You can now launch 'Bandcamp Persistent Player' from your KDE app menu."
+echo "You can now launch 'Bandcamp Studio Deck' from your KDE app menu."

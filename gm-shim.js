@@ -10,6 +10,15 @@
   let nextListenerId = 1;
   let nextReqId = 1;
 
+  // Route BCH_Player.js's detach button (⧉) through window.open('...?bc_detached_player=1')
+  // so main.js hands playback straight into the dedicated Studio Deck instead of a bare PiP box.
+  try {
+    Object.defineProperty(window, 'documentPictureInPicture', {
+      value: undefined,
+      configurable: true
+    });
+  } catch (_) {}
+
   // Extra belt-and-suspenders guard if an older BCH_Player.js (pre-1.6.1) is ever loaded
   let handoffGuardUntil = 0;
   let handoffOwnerTabId = '';

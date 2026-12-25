@@ -11,14 +11,19 @@ const {
   powerSaveBlocker,
   Notification,
   screen,
-  clipboard
+  clipboard,
+  protocol
 } = require('electron');
+const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { Readable } = require('node:stream');
 
 const PARTITION = 'persist:bandcamp';
 const BANDCAMP_HOME = 'https://bandcamp.com/';
 const DESKTOP_NAME = 'io.github.archkaine.BandcampPlayer.desktop';
+const STORAGE_KEY = 'bc_persistent_player_state';
 const UPDATE_META_KEY = 'bc_persistent_update_meta';
 const ALLOWED_UPDATE_URL =
   'https://raw.githubusercontent.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/main/BCH_Player.js';
@@ -27,9 +32,12 @@ const USER_DATA_DIR = app.getPath('userData');
 const STORE_PATH = path.join(USER_DATA_DIR, 'gm-store.json');
 const SETTINGS_PATH = path.join(USER_DATA_DIR, 'desktop-settings.json');
 const WINDOW_STATE_PATH = path.join(USER_DATA_DIR, 'window-state.json');
+const LOCAL_FILES_PATH = path.join(USER_DATA_DIR, 'local-files.json');
 const EXTERNAL_SCRIPT_PATH = path.join(USER_DATA_DIR, 'BCH_Player.js');
 const BUNDLED_SCRIPT_PATH = path.join(__dirname, 'BCH_Player.js');
 const ICON_PATH = path.join(__dirname, 'icon.png');
+const DECK_HTML_PATH = path.join(__dirname, 'deck.html');
+const INSTALL_PROJECTM_SCRIPT = path.join(__dirname, 'install-projectm.sh');
 
 const ALLOWED_XHR_HOSTS = [
   'bandcamp.com',
@@ -37,10 +45,42 @@ const ALLOWED_XHR_HOSTS = [
   'raw.githubusercontent.com'
 ];
 
+const AUDIO_EXTENSIONS = new Set([
+  '.mp3', '.flac', '.ogg', '.oga', '.opus', '.wav', '.m4a', '.aac', '.webm'
+]);
+
+const MIME_MAP = {
+  '.mp3': 'audio/mpeg',
+  '.flac': 'audio/flac',
+  '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
+  '.opus': 'audio/ogg; codecs=opus',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.webm': 'audio/webm',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp'
+};
+
+const COVER_FILENAMES = [
+  'cover.jpg', 'cover.jpeg', 'cover.png', 'cover.webp',
+  'folder.jpg', 'folder.jpeg', 'folder.png',
+  'front.jpg', 'front.png', 'album.jpg', 'album.png'
+];
+
+const VALID_BROWSER_START_MODES = new Set(['minimized', 'open', 'hidden']);
+
 const DEFAULT_SETTINGS = {
+  openDeckOnStart: true,
+  browserStartMode: 'minimized',
   preventSuspend: true,
   notifyOnTrackChange: true,
   globalShortcutsEnabled: true,
+  projectmBin: '',
+  projectmArgs: [],
   shortcuts: {
     'play-pause': 'CommandOrControl+Alt+P',
     prev: 'CommandOrControl+Alt+Left',
@@ -48,47 +88,87 @@ const DEFAULT_SETTINGS = {
     mute: 'CommandOrControl+Alt+M',
     stop: 'CommandOrControl+Alt+X',
     'toggle-detach': 'CommandOrControl+Alt+D',
-    'show-hide': 'CommandOrControl+Alt+B'
+    'show-hide': 'CommandOrControl+Alt+B',
+    'toggle-projectm': 'CommandOrControl+Alt+V'
   }
 };
 
 const DEFAULT_WINDOW_STATE = {
   main: { width: 1280, height: 860, isMaximized: false },
-  detached: { width: 960, height: 540 }
+  deck: {
+    width: 820,
+    height: 560,
+    shaded: false,
+    alwaysOnTop: false,
+    eqOpen: false,
+    queueOpen: true,
+    vizMode: 'spectrum',
+    peakHold: true,
+    adaptiveAccent: true
+  }
 };
 
-// Keep Linux XDG App ID aligned with the installed .desktop file for Wayland icons,
+const SHADE_HEIGHT = 72;
+const DECK_MIN_WIDTH = 480;
+const DECK_MIN_EXPANDED_HEIGHT = 270;
+
+// Must be called BEFORE app.whenReady()
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'bc-local',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      corsEnabled: true,
+      bypassCSP: true
+    }
+  }
+]);
+
+// Align Linux XDG App ID with the installed .desktop file for Wayland icons,
 // notification attribution, and org.freedesktop.portal.GlobalShortcuts.
 if (process.platform === 'linux' && typeof app.setDesktopName === 'function') {
   app.setDesktopName(DESKTOP_NAME);
 }
 
-// Let playback resume automatically across page navigations and the detached mini-window.
+// Allow smooth cross-navigation and Studio Deck playback without extra click prompts.
 // Electron 38.2+ detects Wayland automatically via XDG_SESSION_TYPE (pass --ozone-platform=x11 to force X11).
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
-// Prevent running two instances that fight over gm-store.json and audio streams
+// Single-instance lock prevents two processes from fighting over gm-store.json or audio
 const gotSingleLock = app.requestSingleInstanceLock();
 if (!gotSingleLock) {
+  console.log('[SingleInstance] Another Bandcamp Studio Deck instance is already running — focusing it and exiting.');
   app.quit();
 }
 
 let mainWindow = null;
-let detachedWindow = null;
+let deckWindow = null;
 let tray = null;
 let isQuitting = false;
 let missingScriptShown = false;
+let browserUserRequested = false;
+let pendingMainMaximize = false;
 let activeOwnerId = null;
 let store = {};
 let settings = cloneDefaults(DEFAULT_SETTINGS);
 let windowState = cloneDefaults(DEFAULT_WINDOW_STATE);
+let localTrackMap = new Map(); // id -> absolute audio file path
+let localArtMap = new Map();   // id -> absolute image file path
+let localPathToId = new Map(); // normalized path -> id
+let artPathToId = new Map();   // normalized image path -> id
 let saveTimer = null;
 let winStateTimer = null;
 let isCheckingUpdate = false;
 let powerBlockerId = null;
+let projectmProc = null;
+let projectmBinaryInUse = '';
+let projectmInstalling = false;
+let projectmInstallMode = '';
 let lastNotifiedTrackKey = '';
 let lastNotifyAt = 0;
-let registeredShortcuts = [];
 const activeXhr = new Map();
 
 let desktopState = {
@@ -141,20 +221,74 @@ function scheduleSave() {
   saveTimer = setTimeout(flushStore, 250);
 }
 
+function loadLocalFileMaps() {
+  const parsed = readJsonFile(LOCAL_FILES_PATH, null);
+  localTrackMap = new Map();
+  localArtMap = new Map();
+  localPathToId = new Map();
+  artPathToId = new Map();
+
+  if (!parsed || typeof parsed !== 'object') return;
+  if (parsed.tracks && typeof parsed.tracks === 'object') {
+    for (const [id, filePath] of Object.entries(parsed.tracks)) {
+      if (typeof filePath === 'string' && fs.existsSync(filePath)) {
+        const resolved = path.resolve(filePath);
+        localTrackMap.set(id, resolved);
+        localPathToId.set(resolved, id);
+      }
+    }
+  }
+  if (parsed.art && typeof parsed.art === 'object') {
+    for (const [id, filePath] of Object.entries(parsed.art)) {
+      if (typeof filePath === 'string' && fs.existsSync(filePath)) {
+        const resolved = path.resolve(filePath);
+        localArtMap.set(id, resolved);
+        artPathToId.set(resolved, id);
+      }
+    }
+  }
+}
+
+function saveLocalFileMaps() {
+  writeJsonAtomic(LOCAL_FILES_PATH, {
+    tracks: Object.fromEntries(localTrackMap.entries()),
+    art: Object.fromEntries(localArtMap.entries())
+  });
+}
+
 function loadSettings() {
   const parsed = readJsonFile(SETTINGS_PATH, null);
   const base = cloneDefaults(DEFAULT_SETTINGS);
+  let migrated = false;
+
   if (parsed && typeof parsed === 'object') {
+    if (typeof parsed.openDeckOnStart === 'boolean') base.openDeckOnStart = parsed.openDeckOnStart;
+    else migrated = true;
+    if (typeof parsed.browserStartMode === 'string' && VALID_BROWSER_START_MODES.has(parsed.browserStartMode)) {
+      base.browserStartMode = parsed.browserStartMode;
+    } else {
+      migrated = true;
+    }
     if (typeof parsed.preventSuspend === 'boolean') base.preventSuspend = parsed.preventSuspend;
     if (typeof parsed.notifyOnTrackChange === 'boolean') base.notifyOnTrackChange = parsed.notifyOnTrackChange;
     if (typeof parsed.globalShortcutsEnabled === 'boolean') base.globalShortcutsEnabled = parsed.globalShortcutsEnabled;
+    if (typeof parsed.projectmBin === 'string') base.projectmBin = parsed.projectmBin.trim();
+    else migrated = true;
+    if (Array.isArray(parsed.projectmArgs)) {
+      base.projectmArgs = parsed.projectmArgs.filter((x) => typeof x === 'string');
+    } else {
+      migrated = true;
+    }
     if (parsed.shortcuts && typeof parsed.shortcuts === 'object') {
       for (const action of Object.keys(base.shortcuts)) {
         if (typeof parsed.shortcuts[action] === 'string') {
           base.shortcuts[action] = parsed.shortcuts[action].trim();
+        } else {
+          migrated = true;
         }
       }
     }
+    if (migrated) writeJsonAtomic(SETTINGS_PATH, base);
   } else {
     writeJsonAtomic(SETTINGS_PATH, base);
   }
@@ -193,9 +327,18 @@ function loadWindowState() {
       base.main.height = clampDim(parsed.main.height, 480, maxH, DEFAULT_WINDOW_STATE.main.height);
       base.main.isMaximized = Boolean(parsed.main.isMaximized);
     }
-    if (parsed.detached && typeof parsed.detached === 'object') {
-      base.detached.width = clampDim(parsed.detached.width, 640, maxW, DEFAULT_WINDOW_STATE.detached.width);
-      base.detached.height = clampDim(parsed.detached.height, 360, maxH, DEFAULT_WINDOW_STATE.detached.height);
+    if (parsed.deck && typeof parsed.deck === 'object') {
+      base.deck.width = clampDim(parsed.deck.width, DECK_MIN_WIDTH, maxW, DEFAULT_WINDOW_STATE.deck.width);
+      base.deck.height = clampDim(parsed.deck.height, DECK_MIN_EXPANDED_HEIGHT, maxH, DEFAULT_WINDOW_STATE.deck.height);
+      base.deck.shaded = Boolean(parsed.deck.shaded);
+      base.deck.alwaysOnTop = Boolean(parsed.deck.alwaysOnTop);
+      base.deck.eqOpen = Boolean(parsed.deck.eqOpen);
+      base.deck.queueOpen = typeof parsed.deck.queueOpen === 'boolean' ? parsed.deck.queueOpen : true;
+      if (['spectrum', 'mirror', 'scope', 'butterchurn', 'off'].includes(parsed.deck.vizMode)) {
+        base.deck.vizMode = parsed.deck.vizMode;
+      }
+      if (typeof parsed.deck.peakHold === 'boolean') base.deck.peakHold = parsed.deck.peakHold;
+      if (typeof parsed.deck.adaptiveAccent === 'boolean') base.deck.adaptiveAccent = parsed.deck.adaptiveAccent;
     }
   }
   windowState = base;
@@ -213,10 +356,9 @@ function scheduleWindowStateSave() {
 }
 
 function recordMainWindowSize() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()) return;
   const maximized = mainWindow.isMaximized();
   windowState.main.isMaximized = maximized;
-  // Preserve last unmaximized dimensions so unmaximizing restores cleanly
   if (!maximized) {
     const [w, h] = mainWindow.getSize();
     if (w >= 640 && h >= 480) {
@@ -227,15 +369,17 @@ function recordMainWindowSize() {
   scheduleWindowStateSave();
 }
 
-function recordDetachedWindowSize(win) {
-  if (!win || win.isDestroyed()) return;
-  // Use content size because the detached popup is created with useContentSize: true
-  const [w, h] = win.getContentSize();
-  if (w >= 640 && h >= 360) {
-    windowState.detached.width = w;
-    windowState.detached.height = h;
-    scheduleWindowStateSave();
+function recordDeckWindowSize() {
+  if (!deckWindow || deckWindow.isDestroyed()) return;
+  const [w, h] = deckWindow.getSize();
+  if (w >= DECK_MIN_WIDTH) {
+    windowState.deck.width = w;
   }
+  // Never overwrite saved expanded height while rolled up in Windowshade mode
+  if (!windowState.deck.shaded && h >= DECK_MIN_EXPANDED_HEIGHT) {
+    windowState.deck.height = h;
+  }
+  scheduleWindowStateSave();
 }
 
 function matchHost(hostname, allowedBase) {
@@ -302,8 +446,6 @@ function resolveUserscriptInfo() {
     return { path: BUNDLED_SCRIPT_PATH, code, version: parseScriptVersion(code) };
   }
 
-  // Both exist: choose the newer @version (prefer userData override on ties)
-  // so dropping a newer bundled BCH_Player.js later is never shadowed by an old update.
   const extCode = fs.readFileSync(EXTERNAL_SCRIPT_PATH, 'utf8');
   const bundledCode = fs.readFileSync(BUNDLED_SCRIPT_PATH, 'utf8');
   const extVer = parseScriptVersion(extCode);
@@ -364,34 +506,26 @@ async function fetchAndSaveUpdate() {
   return { ok: true, version };
 }
 
-function reloadPlayerWindows() {
-  if (detachedWindow && !detachedWindow.isDestroyed()) {
-    detachedWindow.webContents.reload();
-  } else if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.reload();
-  }
-}
-
 function getDialogParent() {
-  if (detachedWindow && !detachedWindow.isDestroyed() && detachedWindow.isVisible()) return detachedWindow;
-  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) return mainWindow;
+  if (deckWindow && !deckWindow.isDestroyed() && deckWindow.isVisible() && !deckWindow.isMinimized()) return deckWindow;
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) return mainWindow;
   return undefined;
 }
 
 function isAnyPlayerWindowFocused() {
-  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()) {
+  if (deckWindow && !deckWindow.isDestroyed() && deckWindow.isVisible() && deckWindow.isFocused()) {
     return true;
   }
-  if (detachedWindow && !detachedWindow.isDestroyed() && detachedWindow.isVisible() && detachedWindow.isFocused()) {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()) {
     return true;
   }
   return false;
 }
 
 function focusPreferredWindow() {
-  const target = (detachedWindow && !detachedWindow.isDestroyed() && detachedWindow.isVisible())
-    ? detachedWindow
-    : mainWindow;
+  const target = (deckWindow && !deckWindow.isDestroyed() && deckWindow.isVisible())
+    ? deckWindow
+    : (mainWindow && !mainWindow.isDestroyed() ? mainWindow : deckWindow);
   if (target && !target.isDestroyed()) {
     if (target.isMinimized()) target.restore();
     target.show();
@@ -399,17 +533,883 @@ function focusPreferredWindow() {
   }
 }
 
+function showMainWindow(url) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  browserUserRequested = true;
+  if (url && isBandcampUrl(url)) {
+    mainWindow.loadURL(url);
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  if (pendingMainMaximize) {
+    pendingMainMaximize = false;
+    mainWindow.maximize();
+  }
+  mainWindow.focus();
+}
+
 function toggleMainWindowVisibility() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (mainWindow.isVisible() && mainWindow.isFocused()) {
+  if (mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused()) {
     mainWindow.hide();
   } else {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+    showMainWindow();
   }
 }
 
+// -----------------------------------------------------------------------------
+// Custom bc-local:// protocol with strict allowlist & full HTTP Range seeking
+// -----------------------------------------------------------------------------
+function registerLocalAudioProtocol() {
+  const localProtocolHandler = async (request) => {
+    try {
+      if (request.method === 'OPTIONS') {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+            'Access-Control-Allow-Headers': 'Range'
+          }
+        });
+      }
+
+      const parsed = new URL(request.url);
+      const id = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+      let filePath = null;
+      if (parsed.hostname === 'track') {
+        filePath = localTrackMap.get(id) || null;
+      } else if (parsed.hostname === 'art') {
+        filePath = localArtMap.get(id) || null;
+      }
+      if (!filePath || !fs.existsSync(filePath)) {
+        return new Response('Not found', { status: 404 });
+      }
+
+      const stat = fs.statSync(filePath);
+      const fileSize = stat.size;
+      const ext = path.extname(filePath).toLowerCase();
+      const contentType = MIME_MAP[ext] || 'application/octet-stream';
+      const baseHeaders = {
+        'Content-Type': contentType,
+        'Accept-Ranges': 'bytes',
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges'
+      };
+
+      if (fileSize === 0) {
+        return new Response(null, { status: 200, headers: { ...baseHeaders, 'Content-Length': '0' } });
+      }
+
+      const rangeHeader = request.headers.get('range');
+      let start = 0;
+      let end = fileSize - 1;
+      let status = 200;
+
+      if (rangeHeader) {
+        const m = rangeHeader.match(/bytes=(\d*)-(\d*)/i);
+        if (m) {
+          if (m[1] === '' && m[2] !== '') {
+            // Suffix range: bytes=-N
+            const suffix = parseInt(m[2], 10);
+            start = Math.max(0, fileSize - suffix);
+            end = fileSize - 1;
+          } else {
+            start = m[1] !== '' ? parseInt(m[1], 10) : 0;
+            end = m[2] !== '' ? parseInt(m[2], 10) : fileSize - 1;
+          }
+          if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= fileSize || start > end) {
+            return new Response(null, {
+              status: 416,
+              headers: { ...baseHeaders, 'Content-Range': `bytes */${fileSize}` }
+            });
+          }
+          end = Math.min(end, fileSize - 1);
+          status = 206;
+          baseHeaders['Content-Range'] = `bytes ${start}-${end}/${fileSize}`;
+        }
+      }
+
+      const contentLength = end - start + 1;
+      baseHeaders['Content-Length'] = String(contentLength);
+
+      if (request.method === 'HEAD') {
+        return new Response(null, { status, headers: baseHeaders });
+      }
+
+      const nodeStream = fs.createReadStream(filePath, { start, end });
+      if (request.signal) {
+        request.signal.addEventListener('abort', () => {
+          nodeStream.destroy();
+        }, { once: true });
+      }
+      const webStream = Readable.toWeb(nodeStream);
+      return new Response(webStream, { status, headers: baseHeaders });
+    } catch (err) {
+      console.error('[bc-local] error:', err);
+      return new Response('Internal error', { status: 500 });
+    }
+  };
+
+  // Register on both defaultSession and persist:bandcamp so Studio Deck (on PARTITION)
+  // can stream local FLAC/MP3 files and cover art cleanly.
+  protocol.handle('bc-local', localProtocolHandler);
+  session.fromPartition(PARTITION).protocol.handle('bc-local', localProtocolHandler);
+}
+
+function getOrCreateLocalTrackId(absPath) {
+  const existing = localPathToId.get(absPath);
+  if (existing) return existing;
+  const id = crypto.createHash('sha1').update(absPath).digest('hex').slice(0, 16);
+  localTrackMap.set(id, absPath);
+  localPathToId.set(absPath, id);
+  return id;
+}
+
+function getOrCreateArtUrlForDir(dirPath) {
+  for (const candidate of COVER_FILENAMES) {
+    const full = path.join(dirPath, candidate);
+    if (fs.existsSync(full)) {
+      const resolved = path.resolve(full);
+      let id = artPathToId.get(resolved);
+      if (!id) {
+        id = crypto.createHash('sha1').update(resolved).digest('hex').slice(0, 16);
+        localArtMap.set(id, resolved);
+        artPathToId.set(resolved, id);
+      }
+      return `bc-local://art/${id}`;
+    }
+  }
+  return '';
+}
+
+function parseLocalFilenameMetadata(absPath, overrideTitle, overrideDuration) {
+  const ext = path.extname(absPath).toLowerCase();
+  const format = ext.replace(/^\./, '').toUpperCase() || 'AUDIO';
+  const baseName = path.basename(absPath, ext).replace(/_/g, ' ').trim();
+  const parentDir = path.dirname(absPath);
+  const albumFolder = path.basename(parentDir);
+  const grandParentFolder = path.basename(path.dirname(parentDir));
+
+  let trackNum = 1;
+  let artist = '';
+  let title = baseName;
+
+  const numLead = baseName.match(/^(\d{1,3})\s*[-.)_]+\s*(.+)$/);
+  if (numLead) {
+    trackNum = parseInt(numLead[1], 10) || 1;
+    title = numLead[2].trim();
+  }
+
+  const dashParts = title.split(/\s+-\s+/);
+  if (dashParts.length >= 2) {
+    artist = dashParts[0].trim();
+    title = dashParts.slice(1).join(' - ').trim();
+  }
+
+  if (!artist) {
+    artist = (grandParentFolder && !/^(Music|Audio|Downloads|home|mnt|media|Users)$/i.test(grandParentFolder))
+      ? grandParentFolder
+      : albumFolder || 'Local Artist';
+  }
+
+  return {
+    title: overrideTitle || title || baseName,
+    artist,
+    albumTitle: albumFolder || 'Local Files',
+    trackNum,
+    duration: Number.isFinite(overrideDuration) && overrideDuration > 0 ? overrideDuration : 0,
+    format,
+    artUrl: getOrCreateArtUrlForDir(parentDir)
+  };
+}
+
+function buildLocalTracksFromPaths(rawPaths, overrideMap = new Map()) {
+  const tracks = [];
+  let dirty = false;
+
+  const addOne = (candidate) => {
+    if (!candidate || typeof candidate !== 'string') return;
+    let resolved;
+    try {
+      resolved = path.resolve(candidate);
+      if (!fs.existsSync(resolved)) return;
+      const st = fs.statSync(resolved);
+      if (st.isDirectory()) {
+        const entries = fs.readdirSync(resolved).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+        for (const entry of entries) {
+          addOne(path.join(resolved, entry));
+        }
+        return;
+      }
+      const ext = path.extname(resolved).toLowerCase();
+      if (!AUDIO_EXTENSIONS.has(ext)) return;
+    } catch {
+      return;
+    }
+
+    const id = getOrCreateLocalTrackId(resolved);
+    const metaOverride = overrideMap.get(resolved) || {};
+    const meta = parseLocalFilenameMetadata(resolved, metaOverride.title, metaOverride.duration);
+    dirty = true;
+
+    tracks.push({
+      id: `local-${id}`,
+      trackId: null,
+      bandId: null,
+      tralbumId: null,
+      tralbumType: 't',
+      trackNum: meta.trackNum,
+      title: meta.title,
+      artist: meta.artist,
+      albumTitle: meta.albumTitle,
+      artUrl: meta.artUrl,
+      streamUrl: `bc-local://track/${id}`,
+      duration: meta.duration,
+      pageUrl: '',
+      releaseUrl: '',
+      isLocal: true,
+      localPath: resolved,
+      format: meta.format
+    });
+  };
+
+  for (const p of rawPaths) addOne(p);
+  if (dirty) saveLocalFileMaps();
+  return tracks;
+}
+
+function parseM3uPlaylist(m3uPath) {
+  const baseDir = path.dirname(path.resolve(m3uPath));
+  const raw = fs.readFileSync(m3uPath, 'utf8');
+  const lines = raw.split(/\r?\n/);
+  const localPaths = [];
+  const overrides = new Map();
+  const remoteTracks = [];
+  let pendingMeta = null;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('#EXTINF:')) {
+      const m = line.match(/^#EXTINF:\s*(-?\d+(?:\.\d+)?)\s*,(.*)$/);
+      if (m) {
+        const dur = Math.max(0, parseFloat(m[1]) || 0);
+        const label = m[2].trim();
+        pendingMeta = { duration: dur, title: label };
+      }
+      continue;
+    }
+    if (line.startsWith('#')) continue;
+
+    if (/^https?:\/\//i.test(line)) {
+      let title = pendingMeta?.title || path.basename(line.split('?')[0]) || 'Stream';
+      let artist = 'Stream';
+      const parts = title.split(/\s+-\s+/);
+      if (parts.length >= 2) {
+        artist = parts[0].trim();
+        title = parts.slice(1).join(' - ').trim();
+      }
+      remoteTracks.push({
+        id: `m3u-${crypto.createHash('sha1').update(line).digest('hex').slice(0, 12)}`,
+        trackId: null,
+        bandId: null,
+        tralbumId: null,
+        tralbumType: 't',
+        trackNum: remoteTracks.length + 1,
+        title,
+        artist,
+        albumTitle: path.basename(m3uPath, path.extname(m3uPath)),
+        artUrl: '',
+        streamUrl: line,
+        duration: pendingMeta?.duration || 0,
+        pageUrl: isBandcampUrl(line) ? line : '',
+        releaseUrl: isBandcampUrl(line) ? line : '',
+        isLocal: false,
+        format: 'STREAM'
+      });
+      pendingMeta = null;
+      continue;
+    }
+
+    const abs = path.isAbsolute(line) ? path.resolve(line) : path.resolve(baseDir, line);
+    if (pendingMeta) {
+      overrides.set(abs, pendingMeta);
+      pendingMeta = null;
+    }
+    localPaths.push(abs);
+  }
+
+  return [...buildLocalTracksFromPaths(localPaths, overrides), ...remoteTracks];
+}
+
+// -----------------------------------------------------------------------------
+// Bandcamp helpers (play-count beacon + expired stream token refresh)
+// -----------------------------------------------------------------------------
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(parseInt(dec, 10)));
+}
+
+async function pingBandcampPlayStat(track) {
+  if (!track || !track.trackId || track.isLocal) return;
+  try {
+    const origin = track.releaseUrl && isBandcampUrl(track.releaseUrl)
+      ? new URL(track.releaseUrl).origin
+      : 'https://bandcamp.com';
+    const params = new URLSearchParams({
+      track_id: String(track.trackId),
+      ...(track.bandId ? { band_id: String(track.bandId) } : {}),
+      ...(track.tralbumId ? { tralbum_id: String(track.tralbumId) } : {}),
+      tralbum_type: track.tralbumType || 't'
+    });
+    const ses = session.fromPartition(PARTITION);
+    await ses.fetch(`${origin}/statdownload/track?${params.toString()}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'X-Requested-With': 'XMLHttpRequest'
+      },
+      body: params.toString()
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
+async function refreshBandcampStreams(releaseUrl) {
+  if (!releaseUrl || !isBandcampUrl(releaseUrl)) return { ok: false, tracks: [] };
+  try {
+    const ses = session.fromPartition(PARTITION);
+    const res = await ses.fetch(releaseUrl);
+    if (!res.ok) return { ok: false, tracks: [] };
+    const html = await res.text();
+    const match = html.match(/data-tralbum="([^"]+)"/i) || html.match(/data-tralbum='([^']+)'/i);
+    if (!match) return { ok: false, tracks: [] };
+    const tralbum = JSON.parse(decodeHtmlEntities(match[1]));
+    const fresh = (tralbum.trackinfo || [])
+      .filter((t) => t && t.file && t.file['mp3-128'])
+      .map((t, idx) => ({
+        trackNum: t.track_num || idx + 1,
+        streamUrl: t.file['mp3-128']
+      }));
+    return { ok: fresh.length > 0, tracks: fresh };
+  } catch (err) {
+    return { ok: false, reason: String(err), tracks: [] };
+  }
+}
+
+// -----------------------------------------------------------------------------
+// projectM & PipeWire detection and process management
+// -----------------------------------------------------------------------------
+function findExecutable(names) {
+  const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const extraDirs = ['/usr/local/bin', '/usr/bin', path.join(app.getPath('home'), '.local/bin')];
+  const allDirs = [...new Set([...pathDirs, ...extraDirs])];
+
+  for (const name of names) {
+    if (!name) continue;
+    if (path.isAbsolute(name)) {
+      try {
+        fs.accessSync(name, fs.constants.X_OK);
+        return name;
+      } catch {
+        continue;
+      }
+    }
+    for (const dir of allDirs) {
+      const candidate = path.join(dir, name);
+      try {
+        fs.accessSync(candidate, fs.constants.X_OK);
+        return candidate;
+      } catch {
+        // keep looking
+      }
+    }
+  }
+  return '';
+}
+
+function findPresetDir() {
+  const home = app.getPath('home');
+  const candidates = [
+    path.join(home, '.local/share/projectM/presets'),
+    '/usr/local/share/projectM/presets',
+    '/usr/share/projectM/presets',
+    path.join(home, 'Music/projectM/presets'),
+    path.join(home, '.projectM/presets')
+  ];
+  for (const dir of candidates) {
+    try {
+      if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) return dir;
+    } catch {
+      // ignore
+    }
+  }
+  return '';
+}
+
+function findSteamProjectM() {
+  const home = app.getPath('home');
+  const steamRoots = [
+    path.join(home, '.local/share/Steam/steamapps/common'),
+    path.join(home, '.steam/steam/steamapps/common'),
+    path.join(home, '.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common')
+  ];
+  for (const root of steamRoots) {
+    try {
+      if (!fs.existsSync(root)) continue;
+      const entries = fs.readdirSync(root);
+      for (const name of entries) {
+        if (!/^projectm/i.test(name)) continue;
+        const dir = path.join(root, name);
+        for (const binName of ['projectMSDL', 'projectM-SDL', 'projectM', 'bin/projectMSDL']) {
+          const cand = path.join(dir, binName);
+          try {
+            fs.accessSync(cand, fs.constants.X_OK);
+            return cand;
+          } catch {
+            // keep looking
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return '';
+}
+
+function isFlatpakInstalled(appId) {
+  const home = app.getPath('home');
+  const dirs = [
+    path.join(home, '.local/share/flatpak/app', appId),
+    path.join('/var/lib/flatpak/app', appId)
+  ];
+  return dirs.some((d) => {
+    try {
+      return fs.existsSync(d);
+    } catch {
+      return false;
+    }
+  });
+}
+
+function detectProjectMTarget() {
+  const home = app.getPath('home');
+
+  // 1. User-configured binary or flatpak:<appId>
+  if (settings.projectmBin) {
+    if (settings.projectmBin.startsWith('flatpak:')) {
+      const appId = settings.projectmBin.slice('flatpak:'.length).trim();
+      if (appId && findExecutable(['flatpak']) && isFlatpakInstalled(appId)) {
+        return { kind: 'flatpak', appId, bin: 'flatpak', label: `Flatpak (${appId})`, source: 'Flatpak' };
+      }
+    } else {
+      const custom = findExecutable([settings.projectmBin]);
+      if (custom) {
+        const isBuild4 = custom.includes('.local/opt/projectm') || custom.endsWith('/projectMSDL');
+        return { kind: 'binary', bin: custom, label: custom, source: isBuild4 ? '4.x Local' : 'Custom' };
+      }
+    }
+  }
+
+  // 2. Local libprojectM 4.x build installed by install-projectm.sh
+  const local4 = findExecutable([
+    path.join(home, '.local/bin/projectMSDL'),
+    path.join(home, '.local/opt/projectm/bin/projectMSDL'),
+    path.join(home, '.local/opt/projectm/projectMSDL')
+  ]);
+  if (local4) {
+    return { kind: 'binary', bin: local4, label: local4, source: '4.x Local' };
+  }
+
+  // 3. System PATH binaries (prefer 4.x frontends before 3.x pulseaudio)
+  const sys4 = findExecutable(['projectMSDL', 'projectM-qt', 'frontend-qt', 'projectM-SDL', 'projectm-sdl', 'projectM-SDL2']);
+  if (sys4) {
+    return { kind: 'binary', bin: sys4, label: sys4, source: 'System' };
+  }
+
+  // 4. Steam Linux projectM build (DRM-free frontend-sdl-cpp)
+  const steamBin = findSteamProjectM();
+  if (steamBin) {
+    return { kind: 'binary', bin: steamBin, label: steamBin, source: 'Steam' };
+  }
+
+  // 5. Nobara/Fedora 3.x RPM package
+  const sys3 = findExecutable(['projectM-pulseaudio', 'projectM-jack']);
+  if (sys3) {
+    return { kind: 'binary', bin: sys3, label: sys3, source: 'RPM (3.x)' };
+  }
+
+  // 6. Flathub Flatpak net.sourceforge.projectM
+  if (findExecutable(['flatpak']) && isFlatpakInstalled('net.sourceforge.projectM')) {
+    return {
+      kind: 'flatpak',
+      appId: 'net.sourceforge.projectM',
+      bin: 'flatpak',
+      label: 'Flatpak (net.sourceforge.projectM)',
+      source: 'Flatpak'
+    };
+  }
+
+  return null;
+}
+
+function getProjectMStatus() {
+  const target = detectProjectMTarget();
+  return {
+    running: Boolean(projectmProc && projectmProc.exitCode === null && !projectmProc.killed),
+    installing: Boolean(projectmInstalling),
+    installMode: projectmInstallMode,
+    binary: target ? target.label : '',
+    source: target ? target.source : '',
+    activeBinary: projectmBinaryInUse,
+    presetDir: findPresetDir(),
+    hasQpwgraph: Boolean(findExecutable(['qpwgraph'])),
+    hasFlatpak: Boolean(findExecutable(['flatpak'])),
+    hasDnf: Boolean(findExecutable(['dnf']))
+  };
+}
+
+function emitProjectMStatus() {
+  const status = getProjectMStatus();
+  if (deckWindow && !deckWindow.isDestroyed()) {
+    deckWindow.webContents.send('deck:projectm-changed', status);
+  }
+  updateTrayMenu();
+  return status;
+}
+
+function stopProjectM() {
+  if (projectmProc && projectmProc.exitCode === null && !projectmProc.killed) {
+    try {
+      if (projectmBinaryInUse.startsWith('flatpak:')) {
+        const appId = projectmBinaryInUse.slice('flatpak:'.length);
+        const flatpakBin = findExecutable(['flatpak']);
+        if (flatpakBin && appId) spawn(flatpakBin, ['kill', appId], { stdio: 'ignore' });
+      }
+      projectmProc.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+  }
+  projectmProc = null;
+  projectmBinaryInUse = '';
+}
+
+function launchTerminalInstaller(mode) {
+  const script = INSTALL_PROJECTM_SCRIPT;
+  if (!fs.existsSync(script)) {
+    return { ok: false, reason: 'install-projectm.sh not found in app directory.' };
+  }
+  const cmdArgs = ['bash', script, `--mode=${mode}`, '--hold'];
+  const terminals = [
+    { bin: 'konsole', args: ['-e', ...cmdArgs] },
+    { bin: 'ptyxis', args: ['--', ...cmdArgs] },
+    { bin: 'alacritty', args: ['-e', ...cmdArgs] },
+    { bin: 'kitty', args: [...cmdArgs] },
+    { bin: 'gnome-terminal', args: ['--', ...cmdArgs] },
+    { bin: 'xterm', args: ['-e', ...cmdArgs] }
+  ];
+
+  for (const term of terminals) {
+    const exe = findExecutable([term.bin]);
+    if (!exe) continue;
+    projectmInstalling = true;
+    projectmInstallMode = mode;
+    emitProjectMStatus();
+    try {
+      const child = spawn(exe, term.args, { stdio: 'ignore' });
+      child.on('exit', () => {
+        projectmInstalling = false;
+        projectmInstallMode = '';
+        loadSettings();
+        emitSettingsChanged();
+        emitProjectMStatus();
+      });
+      child.on('error', () => {
+        projectmInstalling = false;
+        projectmInstallMode = '';
+        emitProjectMStatus();
+      });
+      return { ok: true, terminal: term.bin };
+    } catch (err) {
+      projectmInstalling = false;
+      projectmInstallMode = '';
+      emitProjectMStatus();
+      return { ok: false, reason: String(err?.message || err) };
+    }
+  }
+
+  return {
+    ok: false,
+    reason: `No supported terminal emulator found (konsole, ptyxis, alacritty, kitty, xterm). Run manually:
+
+  bash "${script}" --mode=${mode}`
+  };
+}
+
+function installProjectM(mode) {
+  if (projectmInstalling) {
+    return Promise.resolve({ ok: false, reason: 'An installation is already in progress.', status: getProjectMStatus() });
+  }
+
+  if (mode === 'build4') {
+    const launched = launchTerminalInstaller('build4');
+    if (!launched.ok) {
+      dialog.showMessageBox(getDialogParent(), {
+        type: 'warning',
+        title: 'Could Not Open Terminal',
+        message: 'Could not launch the projectM 4.x builder automatically.',
+        detail: launched.reason,
+        buttons: ['OK']
+      });
+    }
+    return Promise.resolve({ ...launched, status: getProjectMStatus() });
+  }
+
+  if (mode === 'rpm') {
+    const pkexecBin = findExecutable(['pkexec']);
+    const dnfBin = findExecutable(['dnf']);
+    if (!pkexecBin || !dnfBin) {
+      return Promise.resolve({ ok: false, reason: 'pkexec or dnf not available on this system.', status: getProjectMStatus() });
+    }
+    projectmInstalling = true;
+    projectmInstallMode = 'rpm';
+    emitProjectMStatus();
+
+    return new Promise((resolve) => {
+      let stderr = '';
+      const child = spawn(pkexecBin, [dnfBin, 'install', '-y', 'projectM-pulseaudio'], {
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+      child.on('error', (err) => {
+        projectmInstalling = false;
+        projectmInstallMode = '';
+        const status = emitProjectMStatus();
+        resolve({ ok: false, reason: String(err?.message || err), status });
+      });
+      child.on('exit', (code) => {
+        projectmInstalling = false;
+        projectmInstallMode = '';
+        if (code === 0) {
+          const bin = findExecutable(['projectM-pulseaudio']) || '/usr/bin/projectM-pulseaudio';
+          settings.projectmBin = bin;
+          saveSettings();
+          emitSettingsChanged();
+          const status = emitProjectMStatus();
+          resolve({ ok: true, binary: bin, status });
+        } else {
+          const status = emitProjectMStatus();
+          const canceled = code === 126 || code === 127;
+          resolve({
+            ok: false,
+            canceled,
+            reason: canceled ? 'Authentication canceled.' : (stderr.trim().slice(-400) || `dnf exited with code ${code}`),
+            status
+          });
+        }
+      });
+    });
+  }
+
+  if (mode === 'flatpak') {
+    const flatpakBin = findExecutable(['flatpak']);
+    if (!flatpakBin) {
+      return Promise.resolve({ ok: false, reason: 'flatpak is not installed.', status: getProjectMStatus() });
+    }
+    projectmInstalling = true;
+    projectmInstallMode = 'flatpak';
+    emitProjectMStatus();
+
+    return new Promise((resolve) => {
+      const addRemote = spawn(flatpakBin, [
+        'remote-add', '--user', '--if-not-exists', 'flathub',
+        'https://dl.flathub.org/repo/flathub.flatpakrepo'
+      ], { stdio: 'ignore' });
+
+      addRemote.on('exit', () => {
+        let stderr = '';
+        const child = spawn(flatpakBin, ['install', '-y', '--user', 'flathub', 'net.sourceforge.projectM'], {
+          stdio: ['ignore', 'pipe', 'pipe']
+        });
+        child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+        child.on('error', (err) => {
+          projectmInstalling = false;
+          projectmInstallMode = '';
+          const status = emitProjectMStatus();
+          resolve({ ok: false, reason: String(err?.message || err), status });
+        });
+        child.on('exit', (code) => {
+          projectmInstalling = false;
+          projectmInstallMode = '';
+          if (code === 0) {
+            settings.projectmBin = 'flatpak:net.sourceforge.projectM';
+            saveSettings();
+            emitSettingsChanged();
+            const status = emitProjectMStatus();
+            resolve({ ok: true, binary: settings.projectmBin, status });
+          } else {
+            const status = emitProjectMStatus();
+            resolve({ ok: false, reason: stderr.trim().slice(-400) || `flatpak exited with code ${code}`, status });
+          }
+        });
+      });
+      addRemote.on('error', (err) => {
+        projectmInstalling = false;
+        projectmInstallMode = '';
+        const status = emitProjectMStatus();
+        resolve({ ok: false, reason: String(err?.message || err), status });
+      });
+    });
+  }
+
+  return Promise.resolve({ ok: false, reason: `Unknown install mode: ${mode}`, status: getProjectMStatus() });
+}
+
+function toggleProjectM() {
+  if (projectmProc && projectmProc.exitCode === null && !projectmProc.killed) {
+    stopProjectM();
+    emitProjectMStatus();
+    return getProjectMStatus();
+  }
+
+  const target = detectProjectMTarget();
+  if (!target) {
+    dialog.showMessageBox(getDialogParent(), {
+      type: 'info',
+      title: 'Install projectM Visualizer',
+      message: 'No projectM visualizer was detected on your system.',
+      detail:
+        'Choose how you want Studio Deck to install it on Nobara:\n\n' +
+        '• Build 4.x (Recommended) — Compiles libprojectM 4.x + projectMSDL + Cream of the Crop presets + MilkDrop textures in Konsole (~2–4 min).\n' +
+        '• Quick RPM (3.x) — Installs Fedora/Nobara projectM-pulseaudio via Polkit prompt (~20 sec).\n' +
+        '• Flatpak (3.x, No Root) — Installs net.sourceforge.projectM from Flathub.',
+      buttons: ['Build 4.x (Full MilkDrop)', 'Quick RPM (3.x)', 'Flatpak (No Root)', 'Select Binary…', 'Cancel'],
+      defaultId: 0,
+      cancelId: 4
+    }).then(async (res) => {
+      if (res.response === 0) await installProjectM('build4');
+      else if (res.response === 1) {
+        const out = await installProjectM('rpm');
+        if (out.ok) toggleProjectM();
+        else if (!out.canceled) {
+          dialog.showMessageBox(getDialogParent(), {
+            type: 'warning',
+            title: 'projectM RPM Install Failed',
+            message: 'Could not install projectM-pulseaudio.',
+            detail: out.reason || '',
+            buttons: ['OK']
+          });
+        }
+      } else if (res.response === 2) {
+        const out = await installProjectM('flatpak');
+        if (out.ok) toggleProjectM();
+        else {
+          dialog.showMessageBox(getDialogParent(), {
+            type: 'warning',
+            title: 'projectM Flatpak Install Failed',
+            message: 'Could not install net.sourceforge.projectM from Flathub.',
+            detail: out.reason || '',
+            buttons: ['OK']
+          });
+        }
+      } else if (res.response === 3) {
+        await pickProjectMBinary();
+      }
+    });
+    return getProjectMStatus();
+  }
+
+  const extraArgs = Array.isArray(settings.projectmArgs) ? settings.projectmArgs : [];
+  const spawnCmd = target.kind === 'flatpak' ? findExecutable(['flatpak']) || 'flatpak' : target.bin;
+  const spawnArgs = target.kind === 'flatpak' ? ['run', target.appId, ...extraArgs] : extraArgs;
+  const activeKey = target.kind === 'flatpak' ? `flatpak:${target.appId}` : target.bin;
+
+  try {
+    const child = spawn(spawnCmd, spawnArgs, { stdio: 'ignore' });
+    projectmProc = child;
+    projectmBinaryInUse = activeKey;
+
+    child.on('exit', () => {
+      if (projectmProc === child) {
+        projectmProc = null;
+        projectmBinaryInUse = '';
+        emitProjectMStatus();
+      }
+    });
+    child.on('error', (err) => {
+      if (projectmProc === child) {
+        projectmProc = null;
+        projectmBinaryInUse = '';
+        emitProjectMStatus();
+      }
+      dialog.showMessageBox(getDialogParent(), {
+        type: 'warning',
+        title: 'Could Not Launch projectM',
+        message: `Failed to start "${target.label}".`,
+        detail: String(err?.message || err),
+        buttons: ['OK']
+      });
+    });
+  } catch (err) {
+    dialog.showMessageBox(getDialogParent(), {
+      type: 'warning',
+      title: 'Could Not Launch projectM',
+      message: `Failed to start "${target.label}".`,
+      detail: String(err?.message || err),
+      buttons: ['OK']
+    });
+  }
+
+  return emitProjectMStatus();
+}
+
+async function pickProjectMBinary() {
+  const res = await dialog.showOpenDialog(getDialogParent(), {
+    title: 'Select projectM Executable',
+    defaultPath: '/usr/local/bin',
+    properties: ['openFile']
+  });
+  if (res.canceled || !res.filePaths.length) return getProjectMStatus();
+  settings.projectmBin = res.filePaths[0];
+  saveSettings();
+  return emitProjectMStatus();
+}
+
+function openQpwgraph() {
+  const bin = findExecutable(['qpwgraph']);
+  if (!bin) return false;
+  try {
+    const child = spawn(bin, [], { stdio: 'ignore', detached: true });
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function checkButterchurnAvailable() {
+  try {
+    require.resolve('butterchurn');
+    require.resolve('butterchurn-presets');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Power save blocker, notifications & global shortcuts
+// -----------------------------------------------------------------------------
 function syncPowerSaveBlocker() {
   const shouldBlock = Boolean(settings.preventSuspend && desktopState.isPlaying);
   if (shouldBlock && powerBlockerId === null) {
@@ -459,7 +1459,6 @@ function maybeNotifyTrackChange() {
 
 function registerGlobalShortcuts() {
   globalShortcut.unregisterAll();
-  registeredShortcuts = [];
   if (!settings.globalShortcutsEnabled) return;
 
   const bindings = settings.shortcuts || {};
@@ -469,13 +1468,15 @@ function registerGlobalShortcuts() {
       const ok = globalShortcut.register(accelerator, () => {
         if (action === 'show-hide') {
           toggleMainWindowVisibility();
+        } else if (action === 'toggle-projectm') {
+          toggleProjectM();
+        } else if (action === 'toggle-detach') {
+          toggleDeckWindow();
         } else {
           sendPlayerCommand(action);
         }
       });
-      if (ok) {
-        registeredShortcuts.push({ action, accelerator });
-      } else {
+      if (!ok) {
         console.warn(`[Shortcuts] Could not register ${action} (${accelerator})`);
       }
     } catch (err) {
@@ -508,9 +1509,9 @@ async function checkForUpdatesFromTray() {
     if (compareVersions(remoteVer, localVer) > 0) {
       const choice = await dialog.showMessageBox(getDialogParent(), {
         type: 'info',
-        title: 'Player Update Available',
+        title: 'Userscript Update Available',
         message: `A newer version of BCH_Player.js is available (v${localVer} → v${remoteVer}).`,
-        detail: 'Install the update into your user config folder and reload the active player window now?',
+        detail: 'Install the update into your user config folder and reload the Bandcamp browser window now?',
         buttons: ['Install & Reload', 'Later'],
         defaultId: 0,
         cancelId: 1
@@ -521,7 +1522,9 @@ async function checkForUpdatesFromTray() {
         fs.writeFileSync(tmp, code, 'utf8');
         fs.renameSync(tmp, EXTERNAL_SCRIPT_PATH);
         recordUpdateMeta(remoteVer, true);
-        reloadPlayerWindows();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.reload();
+        }
       }
     } else {
       await dialog.showMessageBox(getDialogParent(), {
@@ -546,29 +1549,179 @@ async function checkForUpdatesFromTray() {
 
 function sendPlayerCommand(cmd) {
   let target = null;
-  if (cmd === 'toggle-detach') {
-    target = (detachedWindow && !detachedWindow.isDestroyed()) ? detachedWindow : mainWindow;
+  if (deckWindow && !deckWindow.isDestroyed() && (activeOwnerId === deckWindow.webContents.id || cmd === 'toggle-shade')) {
+    target = deckWindow;
   } else if (activeOwnerId !== null) {
     target = BrowserWindow.getAllWindows().find(
       (w) => !w.isDestroyed() && w.webContents.id === activeOwnerId
     );
   }
   if (!target) {
-    target = (detachedWindow && !detachedWindow.isDestroyed()) ? detachedWindow : mainWindow;
+    target = (deckWindow && !deckWindow.isDestroyed()) ? deckWindow : mainWindow;
   }
   if (target && !target.isDestroyed()) {
     target.webContents.send('bc:command', cmd);
   }
 }
 
+// -----------------------------------------------------------------------------
+// Studio Deck Window
+// -----------------------------------------------------------------------------
+function applyDeckShadeBounds(shaded) {
+  if (!deckWindow || deckWindow.isDestroyed()) return;
+  const currentW = deckWindow.getSize()[0];
+  windowState.deck.shaded = Boolean(shaded);
+
+  if (shaded) {
+    deckWindow.setMinimumSize(DECK_MIN_WIDTH, SHADE_HEIGHT);
+    deckWindow.setMaximumSize(4096, SHADE_HEIGHT);
+    deckWindow.setSize(Math.max(DECK_MIN_WIDTH, currentW), SHADE_HEIGHT);
+  } else {
+    deckWindow.setMaximumSize(4096, 4096);
+    deckWindow.setMinimumSize(DECK_MIN_WIDTH, DECK_MIN_EXPANDED_HEIGHT);
+    const targetH = Math.max(DECK_MIN_EXPANDED_HEIGHT, windowState.deck.height || 560);
+    deckWindow.setSize(Math.max(DECK_MIN_WIDTH, currentW), targetH);
+  }
+  scheduleWindowStateSave();
+}
+
+function attachDiagnostics(win, label) {
+  const { webContents } = win;
+  webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame && errorCode === -3) return; // ignore canceled sub-frame loads
+    console.error(`[${label}] did-fail-load (${errorCode}): ${errorDescription} — ${validatedURL}`);
+  });
+  webContents.on('render-process-gone', (_event, details) => {
+    console.error(`[${label}] render-process-gone:`, details);
+  });
+  webContents.on('preload-error', (_event, preloadPath, err) => {
+    console.error(`[${label}] preload-error in ${preloadPath}:`, err);
+  });
+  webContents.on('console-message', (arg1, arg2, arg3, arg4, arg5) => {
+    // Support both Electron 35+ single-object signature and legacy positional arguments
+    let level = '';
+    let message = '';
+    let line = 0;
+    let sourceId = '';
+    if (arg1 && typeof arg1 === 'object' && 'message' in arg1) {
+      level = String(arg1.level || '').toLowerCase();
+      message = String(arg1.message || '');
+      line = Number(arg1.lineNumber) || 0;
+      sourceId = String(arg1.sourceId || '');
+    } else {
+      const legacyLevels = { 0: 'verbose', 1: 'info', 2: 'warning', 3: 'error' };
+      level = legacyLevels[arg2] || String(arg2 || '');
+      message = String(arg3 || '');
+      line = Number(arg4) || 0;
+      sourceId = String(arg5 || '');
+    }
+    if (level === 'error' || level === 'warning') {
+      console.warn(`[${label}:${level}] ${message}${sourceId ? ` (${sourceId}:${line})` : ''}`);
+    }
+  });
+}
+
+function emitSettingsChanged() {
+  if (deckWindow && !deckWindow.isDestroyed()) {
+    deckWindow.webContents.send('deck:settings-changed', settings);
+  }
+}
+
+function createDeckWindow() {
+  if (deckWindow && !deckWindow.isDestroyed()) return deckWindow;
+
+  const initialHeight = windowState.deck.shaded
+    ? SHADE_HEIGHT
+    : Math.max(DECK_MIN_EXPANDED_HEIGHT, windowState.deck.height || 560);
+
+  deckWindow = new BrowserWindow({
+    width: Math.max(DECK_MIN_WIDTH, windowState.deck.width || 820),
+    height: initialHeight,
+    minWidth: DECK_MIN_WIDTH,
+    minHeight: windowState.deck.shaded ? SHADE_HEIGHT : DECK_MIN_EXPANDED_HEIGHT,
+    maxHeight: windowState.deck.shaded ? SHADE_HEIGHT : undefined,
+    show: false,
+    frame: false,
+    transparent: false,
+    backgroundColor: '#0f1115',
+    autoHideMenuBar: true,
+    alwaysOnTop: Boolean(windowState.deck.alwaysOnTop),
+    title: 'Studio Deck — Bandcamp',
+    icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
+    webPreferences: {
+      partition: PARTITION,
+      preload: path.join(__dirname, 'deck-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  });
+
+  attachDiagnostics(deckWindow, 'StudioDeck');
+
+  let shownOnce = false;
+  const revealDeck = () => {
+    if (shownOnce || !deckWindow || deckWindow.isDestroyed()) return;
+    shownOnce = true;
+    deckWindow.show();
+    deckWindow.focus();
+    updateTrayMenu();
+  };
+  deckWindow.once('ready-to-show', revealDeck);
+  // Fallback in case Wayland delays ready-to-show on a frameless window
+  setTimeout(revealDeck, 700);
+
+  deckWindow.on('resize', recordDeckWindowSize);
+  deckWindow.on('close', (e) => {
+    recordDeckWindowSize();
+    flushWindowState();
+    if (!isQuitting) {
+      e.preventDefault();
+      deckWindow.hide();
+      updateTrayMenu();
+    }
+  });
+  deckWindow.on('closed', () => {
+    deckWindow = null;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      activeOwnerId = mainWindow.webContents.id;
+    }
+    updateTrayMenu();
+  });
+
+  deckWindow.loadFile(DECK_HTML_PATH);
+  return deckWindow;
+}
+
+function showDeckWindow() {
+  const win = createDeckWindow();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  updateTrayMenu();
+}
+
+function toggleDeckWindow() {
+  if (deckWindow && !deckWindow.isDestroyed() && deckWindow.isVisible() && deckWindow.isFocused()) {
+    deckWindow.hide();
+    updateTrayMenu();
+  } else {
+    showDeckWindow();
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Tray Menu
+// -----------------------------------------------------------------------------
 function updateTrayMenu() {
   if (!tray) return;
   const nowPlayingText = desktopState.hasTrack
     ? `${desktopState.isPlaying ? '▶' : '❚❚'} ${desktopState.title}${desktopState.artist ? ` — ${desktopState.artist}` : ''}`
-    : 'Bandcamp Persistent Hybrid Player';
+    : 'Studio Deck — Bandcamp';
 
   tray.setToolTip(nowPlayingText.slice(0, 120));
-  const hasMini = Boolean(detachedWindow && !detachedWindow.isDestroyed());
+  const pmStatus = getProjectMStatus();
+  const deckVisible = Boolean(deckWindow && !deckWindow.isDestroyed() && deckWindow.isVisible());
 
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: nowPlayingText.slice(0, 64), enabled: false },
@@ -598,25 +1751,68 @@ function updateTrayMenu() {
       enabled: desktopState.hasTrack,
       click: () => sendPlayerCommand('mute')
     },
+    { type: 'separator' },
     {
-      label: hasMini ? 'Dock Mini Player' : 'Open 16:9 Mini Player',
-      enabled: desktopState.hasTrack,
-      click: () => sendPlayerCommand('toggle-detach')
+      label: deckVisible ? 'Focus Studio Deck' : 'Open Studio Deck',
+      click: () => showDeckWindow()
+    },
+    {
+      label: pmStatus.running ? 'Close projectM Visualizer' : 'Launch projectM Visualizer',
+      click: () => toggleProjectM()
+    },
+    {
+      label: 'Show Bandcamp Browser',
+      click: () => showMainWindow()
     },
     { type: 'separator' },
     {
-      label: 'Show Bandcamp',
-      click: () => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          if (mainWindow.isMinimized()) mainWindow.restore();
-          mainWindow.show();
-          mainWindow.focus();
-        }
-      }
-    },
-    {
       label: 'Desktop Options',
       submenu: [
+        {
+          label: 'Open Studio Deck on Launch',
+          type: 'checkbox',
+          checked: Boolean(settings.openDeckOnStart),
+          click: (item) => {
+            settings.openDeckOnStart = Boolean(item.checked);
+            saveSettings();
+            emitSettingsChanged();
+          }
+        },
+        {
+          label: 'Bandcamp Browser on Launch',
+          submenu: [
+            {
+              label: 'Minimized (Taskbar / Selectable)',
+              type: 'radio',
+              checked: settings.browserStartMode === 'minimized',
+              click: () => {
+                settings.browserStartMode = 'minimized';
+                saveSettings();
+                emitSettingsChanged();
+              }
+            },
+            {
+              label: 'Open Normally',
+              type: 'radio',
+              checked: settings.browserStartMode === 'open',
+              click: () => {
+                settings.browserStartMode = 'open';
+                saveSettings();
+                emitSettingsChanged();
+              }
+            },
+            {
+              label: 'Hidden (Tray Only)',
+              type: 'radio',
+              checked: settings.browserStartMode === 'hidden',
+              click: () => {
+                settings.browserStartMode = 'hidden';
+                saveSettings();
+                emitSettingsChanged();
+              }
+            }
+          ]
+        },
         {
           label: 'Prevent Sleep While Playing',
           type: 'checkbox',
@@ -625,6 +1821,7 @@ function updateTrayMenu() {
             settings.preventSuspend = Boolean(item.checked);
             saveSettings();
             syncPowerSaveBlocker();
+            emitSettingsChanged();
           }
         },
         {
@@ -634,6 +1831,7 @@ function updateTrayMenu() {
           click: (item) => {
             settings.notifyOnTrackChange = Boolean(item.checked);
             saveSettings();
+            emitSettingsChanged();
           }
         },
         {
@@ -644,9 +1842,45 @@ function updateTrayMenu() {
             settings.globalShortcutsEnabled = Boolean(item.checked);
             saveSettings();
             registerGlobalShortcuts();
+            emitSettingsChanged();
           }
         },
         { type: 'separator' },
+        {
+          label: 'Install / Setup projectM',
+          submenu: [
+            {
+              label: 'Build libprojectM 4.x + Presets (Konsole)…',
+              enabled: !pmStatus.installing,
+              click: () => installProjectM('build4')
+            },
+            {
+              label: 'Quick Install Nobara RPM (projectM-pulseaudio)…',
+              enabled: !pmStatus.installing && pmStatus.hasDnf,
+              click: async () => {
+                const out = await installProjectM('rpm');
+                if (out.ok) toggleProjectM();
+              }
+            },
+            {
+              label: 'Install Flatpak (net.sourceforge.projectM, No Root)…',
+              enabled: !pmStatus.installing && pmStatus.hasFlatpak,
+              click: async () => {
+                const out = await installProjectM('flatpak');
+                if (out.ok) toggleProjectM();
+              }
+            },
+            { type: 'separator' },
+            {
+              label: 'Select projectM Executable…',
+              click: () => pickProjectMBinary()
+            },
+            {
+              label: 'Rescan for projectM',
+              click: () => emitProjectMStatus()
+            }
+          ]
+        },
         {
           label: 'Edit desktop-settings.json',
           click: () => {
@@ -660,7 +1894,8 @@ function updateTrayMenu() {
             loadSettings();
             registerGlobalShortcuts();
             syncPowerSaveBlocker();
-            updateTrayMenu();
+            emitSettingsChanged();
+            emitProjectMStatus();
           }
         },
         {
@@ -674,9 +1909,7 @@ function updateTrayMenu() {
     },
     {
       label: 'Check for Updates…',
-      click: () => {
-        checkForUpdatesFromTray();
-      }
+      click: () => checkForUpdatesFromTray()
     },
     { type: 'separator' },
     {
@@ -689,6 +1922,9 @@ function updateTrayMenu() {
   ]));
 }
 
+// -----------------------------------------------------------------------------
+// Bandcamp Browser Window
+// -----------------------------------------------------------------------------
 function getSharedWebPreferences() {
   return {
     partition: PARTITION,
@@ -746,6 +1982,7 @@ function attachContextMenu(win) {
       },
       { label: 'Reload', click: () => webContents.reload() },
       { type: 'separator' },
+      { label: 'Open Studio Deck', click: () => showDeckWindow() },
       {
         label: 'Inspect Element',
         click: () => webContents.inspectElement(params.x, params.y)
@@ -758,10 +1995,9 @@ function attachContextMenu(win) {
 
 function wireWindow(win, isMain = false) {
   const { webContents } = win;
-
+  attachDiagnostics(win, isMain ? 'Browser' : 'BrowserChild');
   attachContextMenu(win);
 
-  // Equivalent to @run-at document-idle, restricted to *.bandcamp.com
   webContents.on('did-finish-load', async () => {
     if (!isBandcampUrl(webContents.getURL())) return;
     const scriptInfo = resolveUserscriptInfo();
@@ -780,6 +2016,7 @@ function wireWindow(win, isMain = false) {
       const shimCode = fs.readFileSync(path.join(__dirname, 'gm-shim.js'), 'utf8');
       await webContents.executeJavaScript(shimCode, true);
       await webContents.executeJavaScript(scriptInfo.code, true);
+      console.log(`[Inject] Loaded BCH_Player.js v${scriptInfo.version || '?'} from ${scriptInfo.path}`);
     } catch (err) {
       console.error('[Inject] Failed:', err);
     }
@@ -787,36 +2024,18 @@ function wireWindow(win, isMain = false) {
 
   webContents.on('destroyed', () => {
     if (activeOwnerId === webContents.id) {
-      activeOwnerId = (mainWindow && !mainWindow.isDestroyed()) ? mainWindow.webContents.id : null;
+      activeOwnerId = (deckWindow && !deckWindow.isDestroyed())
+        ? deckWindow.webContents.id
+        : (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.id : null);
       updateTrayMenu();
     }
   });
 
   webContents.setWindowOpenHandler(({ url }) => {
     if (isBandcampUrl(url)) {
+      // Redirect BCH_Player.js detach button (⧉) straight into our sleek Studio Deck
       if (isDetachedUrl(url)) {
-        return {
-          action: 'allow',
-          overrideBrowserWindowOptions: {
-            width: windowState.detached.width,
-            height: windowState.detached.height,
-            minWidth: 640,
-            minHeight: 360,
-            useContentSize: true,
-            alwaysOnTop: true,
-            autoHideMenuBar: true,
-            title: 'Bandcamp Persistent Player',
-            icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
-            webPreferences: getSharedWebPreferences()
-          }
-        };
-      }
-
-      // Clicking a release link inside the detached mini-window loads it in the main window
-      if (!isMain && mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.loadURL(url);
-        mainWindow.show();
-        mainWindow.focus();
+        showDeckWindow();
         return { action: 'deny' };
       }
 
@@ -836,20 +2055,7 @@ function wireWindow(win, isMain = false) {
     return { action: 'deny' };
   });
 
-  webContents.on('did-create-window', (childWin, details) => {
-    if (isDetachedUrl(details.url)) {
-      detachedWindow = childWin;
-      childWin.on('resize', () => recordDetachedWindowSize(childWin));
-      childWin.on('close', () => recordDetachedWindowSize(childWin));
-      childWin.on('closed', () => {
-        detachedWindow = null;
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          activeOwnerId = mainWindow.webContents.id;
-        }
-        updateTrayMenu();
-      });
-      updateTrayMenu();
-    }
+  webContents.on('did-create-window', (childWin) => {
     wireWindow(childWin, false);
   });
 
@@ -860,7 +2066,6 @@ function wireWindow(win, isMain = false) {
     win.on('close', (e) => {
       recordMainWindowSize();
       flushWindowState();
-      // Only hide to tray if a tray icon actually exists; otherwise quit cleanly
       if (!isQuitting && tray) {
         e.preventDefault();
         win.hide();
@@ -869,19 +2074,18 @@ function wireWindow(win, isMain = false) {
   }
 }
 
+// -----------------------------------------------------------------------------
+// IPC Registration
+// -----------------------------------------------------------------------------
 function registerIpc() {
   ipcMain.on('gm:init-sync', (event) => {
-    event.returnValue = {
-      senderId: event.sender.id,
-      data: store
-    };
+    event.returnValue = { senderId: event.sender.id, data: store };
   });
 
   ipcMain.on('gm:set', (event, { key, value }) => {
     applyStoreWrite(key, value, event.sender.id, false);
   });
 
-  // Used strictly during handoff so the receiving window sees state immediately
   ipcMain.on('gm:set-sync', (event, { key, value }) => {
     applyStoreWrite(key, value, event.sender.id, true);
     event.returnValue = true;
@@ -977,6 +2181,201 @@ function registerIpc() {
       activeXhr.delete(reqId);
     }
   });
+
+  // --- Studio Deck IPC ---
+  ipcMain.handle('deck:get-init', (event) => ({
+    senderId: event.sender.id,
+    store,
+    settings,
+    deckPrefs: windowState.deck,
+    projectm: getProjectMStatus(),
+    scriptVersion: resolveUserscriptInfo()?.version || '1.6.1',
+    butterchurnAvailable: checkButterchurnAvailable()
+  }));
+
+  ipcMain.on('deck:minimize', () => {
+    if (deckWindow && !deckWindow.isDestroyed()) deckWindow.minimize();
+  });
+
+  ipcMain.on('deck:hide', () => {
+    if (deckWindow && !deckWindow.isDestroyed()) {
+      deckWindow.hide();
+      updateTrayMenu();
+    }
+  });
+
+  ipcMain.handle('deck:toggle-pin', () => {
+    if (!deckWindow || deckWindow.isDestroyed()) return false;
+    const next = !Boolean(windowState.deck.alwaysOnTop);
+    windowState.deck.alwaysOnTop = next;
+    deckWindow.setAlwaysOnTop(next);
+    scheduleWindowStateSave();
+    return next;
+  });
+
+  ipcMain.handle('deck:set-shade', (_event, shaded) => {
+    applyDeckShadeBounds(Boolean(shaded));
+    return windowState.deck.shaded;
+  });
+
+  ipcMain.on('deck:show-browser', (_event, url) => {
+    showMainWindow(url);
+  });
+
+  ipcMain.on('deck:dock-to-browser', (event, payload) => {
+    if (payload && typeof payload === 'object') {
+      applyStoreWrite(STORAGE_KEY, payload, event.sender.id, true);
+    }
+    showMainWindow();
+    if (deckWindow && !deckWindow.isDestroyed()) {
+      deckWindow.hide();
+      updateTrayMenu();
+    }
+  });
+
+  ipcMain.on('deck:open-external', (_event, url) => {
+    if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
+      shell.openExternal(url);
+    }
+  });
+
+  ipcMain.on('deck:save-prefs', (_event, patch) => {
+    if (!patch || typeof patch !== 'object') return;
+    if (typeof patch.eqOpen === 'boolean') windowState.deck.eqOpen = patch.eqOpen;
+    if (typeof patch.queueOpen === 'boolean') windowState.deck.queueOpen = patch.queueOpen;
+    if (['spectrum', 'mirror', 'scope', 'butterchurn', 'off'].includes(patch.vizMode)) {
+      windowState.deck.vizMode = patch.vizMode;
+    }
+    if (typeof patch.peakHold === 'boolean') windowState.deck.peakHold = patch.peakHold;
+    if (typeof patch.adaptiveAccent === 'boolean') windowState.deck.adaptiveAccent = patch.adaptiveAccent;
+    scheduleWindowStateSave();
+  });
+
+  ipcMain.handle('deck:get-settings', () => settings);
+
+  ipcMain.handle('deck:update-settings', (_event, patch) => {
+    if (patch && typeof patch === 'object') {
+      if (typeof patch.openDeckOnStart === 'boolean') settings.openDeckOnStart = patch.openDeckOnStart;
+      if (typeof patch.browserStartMode === 'string' && VALID_BROWSER_START_MODES.has(patch.browserStartMode)) {
+        settings.browserStartMode = patch.browserStartMode;
+      }
+      if (typeof patch.preventSuspend === 'boolean') {
+        settings.preventSuspend = patch.preventSuspend;
+        syncPowerSaveBlocker();
+      }
+      if (typeof patch.notifyOnTrackChange === 'boolean') {
+        settings.notifyOnTrackChange = patch.notifyOnTrackChange;
+      }
+      if (typeof patch.globalShortcutsEnabled === 'boolean') {
+        settings.globalShortcutsEnabled = patch.globalShortcutsEnabled;
+        registerGlobalShortcuts();
+      }
+      saveSettings();
+      updateTrayMenu();
+    }
+    return settings;
+  });
+
+  ipcMain.handle('deck:pick-audio-files', async () => {
+    const res = await dialog.showOpenDialog(getDialogParent(), {
+      title: 'Add Local Audio Files or Folders',
+      defaultPath: path.join(app.getPath('home'), 'Music'),
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: 'Audio Files', extensions: ['mp3', 'flac', 'ogg', 'oga', 'opus', 'wav', 'm4a', 'aac', 'webm'] },
+        { name: 'All Files', extensions: ['*'] }
+      ]
+    });
+    if (res.canceled || !res.filePaths.length) return [];
+    return buildLocalTracksFromPaths(res.filePaths);
+  });
+
+  ipcMain.handle('deck:register-paths', (_event, paths) => {
+    if (!Array.isArray(paths) || !paths.length) return [];
+    const results = [];
+    const regularPaths = [];
+    for (const p of paths) {
+      if (typeof p !== 'string' || !p) continue;
+      if (/\.(m3u|m3u8)$/i.test(p) && fs.existsSync(p)) {
+        try {
+          results.push(...parseM3uPlaylist(p));
+        } catch (err) {
+          console.warn('[M3U] Failed to parse dropped playlist:', err);
+        }
+      } else {
+        regularPaths.push(p);
+      }
+    }
+    if (regularPaths.length) {
+      results.push(...buildLocalTracksFromPaths(regularPaths));
+    }
+    return results;
+  });
+
+  ipcMain.handle('deck:import-m3u', async () => {
+    const res = await dialog.showOpenDialog(getDialogParent(), {
+      title: 'Import M3U / M3U8 Playlist',
+      defaultPath: path.join(app.getPath('home'), 'Music'),
+      properties: ['openFile'],
+      filters: [{ name: 'Playlists', extensions: ['m3u', 'm3u8'] }]
+    });
+    if (res.canceled || !res.filePaths.length) return [];
+    try {
+      return parseM3uPlaylist(res.filePaths[0]);
+    } catch (err) {
+      dialog.showErrorBox('Playlist Import Failed', String(err?.message || err));
+      return [];
+    }
+  });
+
+  ipcMain.handle('deck:export-m3u', async (_event, { tracks, defaultName }) => {
+    if (!Array.isArray(tracks) || !tracks.length) return { ok: false };
+    const safeName = String(defaultName || 'bandcamp-queue').replace(/[^a-z0-9._-]+/gi, '_') + '.m3u8';
+    const res = await dialog.showSaveDialog(getDialogParent(), {
+      title: 'Export M3U8 Playlist',
+      defaultPath: path.join(app.getPath('home'), 'Music', safeName),
+      filters: [{ name: 'Extended M3U Playlist', extensions: ['m3u8'] }]
+    });
+    if (res.canceled || !res.filePath) return { ok: false };
+
+    const lines = ['#EXTM3U'];
+    for (const t of tracks) {
+      const dur = Math.round(Number(t.duration) || -1);
+      const label = `${t.artist ? `${t.artist} - ` : ''}${t.title || 'Track'}`;
+      const target = t.isLocal && t.localPath ? t.localPath : (t.streamUrl || '');
+      if (!target) continue;
+      lines.push(`#EXTINF:${dur},${label}`);
+      lines.push(target);
+    }
+
+    fs.writeFileSync(res.filePath, lines.join('\n') + '\n', 'utf8');
+    return { ok: true, filePath: res.filePath };
+  });
+
+  ipcMain.on('deck:ping-play-stat', (_event, track) => {
+    pingBandcampPlayStat(track);
+  });
+
+  ipcMain.handle('deck:refresh-stream-url', (_event, releaseUrl) =>
+    refreshBandcampStreams(releaseUrl)
+  );
+
+  ipcMain.handle('deck:projectm-status', () => getProjectMStatus());
+  ipcMain.handle('deck:projectm-toggle', () => toggleProjectM());
+  ipcMain.handle('deck:projectm-pick-bin', () => pickProjectMBinary());
+  ipcMain.handle('deck:projectm-install', (_event, mode) => installProjectM(mode));
+  ipcMain.handle('deck:projectm-rescan', () => emitProjectMStatus());
+  ipcMain.handle('deck:projectm-open-presets', () => {
+    const dir = findPresetDir();
+    if (dir) {
+      shell.openPath(dir);
+      return true;
+    }
+    return false;
+  });
+  ipcMain.handle('deck:open-qpwgraph', () => openQpwgraph());
+  ipcMain.handle('deck:check-butterchurn', () => checkButterchurnAvailable());
+  ipcMain.on('deck:check-updates', () => checkForUpdatesFromTray());
 }
 
 function createTray() {
@@ -984,62 +2383,147 @@ function createTray() {
 
   tray = new Tray(ICON_PATH);
   tray.on('click', () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isVisible()) {
-      mainWindow.hide();
+    if (deckWindow && !deckWindow.isDestroyed()) {
+      toggleDeckWindow();
     } else {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
+      toggleMainWindowVisibility();
     }
   });
   updateTrayMenu();
 }
 
+function installBandcampCorsBypass() {
+  // Enables Web Audio API (10-band EQ, limiter, spectrum, oscilloscope) on cross-origin
+  // Bandcamp (*.bcbits.com / bandcamp.com) and M3U media streams inside Studio Deck
+  // without touching non-media requests in the Bandcamp browser window.
+  const ses = session.fromPartition(PARTITION);
+  ses.webRequest.onHeadersReceived(
+    { urls: ['<all_urls>'] },
+    (details, callback) => {
+      const fromDeck = Boolean(
+        deckWindow && !deckWindow.isDestroyed() && details.webContentsId === deckWindow.webContents.id
+      );
+      const isMedia = details.resourceType === 'media';
+      if (!fromDeck && !isMedia) {
+        callback({ responseHeaders: details.responseHeaders });
+        return;
+      }
+      const headers = { ...details.responseHeaders };
+      for (const k of Object.keys(headers)) {
+        const lower = k.toLowerCase();
+        if (lower === 'access-control-allow-origin' || lower === 'access-control-allow-credentials') {
+          delete headers[k];
+        }
+      }
+      headers['Access-Control-Allow-Origin'] = ['*'];
+      callback({ responseHeaders: headers });
+    }
+  );
+}
+
 app.on('second-instance', () => {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
-  }
+  focusPreferredWindow();
 });
 
 if (gotSingleLock) {
   app.whenReady().then(() => {
     loadStore();
+    loadLocalFileMaps();
     loadSettings();
     loadWindowState();
+    registerLocalAudioProtocol();
+    installBandcampCorsBypass();
     registerIpc();
     registerGlobalShortcuts();
+
+    console.log(
+      `[Startup] Bandcamp Studio Deck v${app.getVersion()} (Electron ${process.versions.electron}, ` +
+      `browserStartMode=${settings.browserStartMode}, openDeckOnStart=${settings.openDeckOnStart})`
+    );
+
+    pendingMainMaximize = Boolean(windowState.main.isMaximized);
 
     mainWindow = new BrowserWindow({
       width: windowState.main.width,
       height: windowState.main.height,
+      show: false,
       autoHideMenuBar: true,
       title: 'Bandcamp',
       icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
       webPreferences: getSharedWebPreferences()
     });
 
-    if (windowState.main.isMaximized) {
-      mainWindow.maximize();
-    }
+    mainWindow.on('restore', () => {
+      if (pendingMainMaximize && mainWindow && !mainWindow.isDestroyed()) {
+        pendingMainMaximize = false;
+        mainWindow.maximize();
+      }
+    });
+
+    const startMode = (!settings.openDeckOnStart && !fs.existsSync(ICON_PATH) && settings.browserStartMode === 'hidden')
+      ? 'minimized'
+      : settings.browserStartMode;
+
+    mainWindow.once('ready-to-show', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (browserUserRequested || startMode === 'open') {
+        mainWindow.show();
+        if (pendingMainMaximize) {
+          pendingMainMaximize = false;
+          mainWindow.maximize();
+        }
+        if (!settings.openDeckOnStart || browserUserRequested) {
+          mainWindow.focus();
+        }
+      } else if (startMode === 'minimized') {
+        // Map without stealing focus, then minimize so KWin/Wayland keeps it selectable in the taskbar & Alt+Tab
+        mainWindow.once('show', () => {
+          setTimeout(() => {
+            if (!browserUserRequested && settings.browserStartMode === 'minimized' && mainWindow && !mainWindow.isDestroyed() && !mainWindow.isMinimized()) {
+              mainWindow.minimize();
+            }
+            if (settings.openDeckOnStart && deckWindow && !deckWindow.isDestroyed() && deckWindow.isVisible()) {
+              deckWindow.focus();
+            }
+          }, 120);
+        });
+        mainWindow.showInactive();
+      }
+      // startMode === 'hidden': leave hidden until opened from Tray, Studio Deck globe icon, or Ctrl+Alt+B
+    });
 
     activeOwnerId = mainWindow.webContents.id;
     wireWindow(mainWindow, true);
     createTray();
     mainWindow.loadURL(BANDCAMP_HOME);
+
+    if (settings.openDeckOnStart) {
+      createDeckWindow();
+      activeOwnerId = deckWindow.webContents.id;
+      updateTrayMenu();
+    }
   });
 }
 
 app.on('before-quit', () => {
   isQuitting = true;
+  stopProjectM();
   if (powerBlockerId !== null && powerSaveBlocker.isStarted(powerBlockerId)) {
     powerSaveBlocker.stop(powerBlockerId);
     powerBlockerId = null;
   }
+  // Persist queue & playback position cleanly as paused so reopening won't surprise-blast audio
+  if (store[STORAGE_KEY] && typeof store[STORAGE_KEY] === 'object') {
+    store[STORAGE_KEY] = {
+      ...store[STORAGE_KEY],
+      isPlaying: false,
+      handingOff: false,
+      updatedAt: Date.now()
+    };
+  }
   flushStore();
   flushWindowState();
+  saveLocalFileMaps();
 });
 
 app.on('will-quit', () => {
