@@ -2,10 +2,12 @@
 
 A persistent Bandcamp listening experience and local Linux desktop Studio Deck, available as either a browser userscript or an Electron desktop application.
 
-- **Desktop Studio Deck:** 3.4.0
-- **Bundled userscript:** 1.6.1
+- **Desktop Studio Deck:** `3.4.0`
+- **Bundled userscript:** `1.6.1`
 
-The desktop app pairs the BCH Player on Bandcamp pages with a frameless **Studio Deck** featuring a 10-band EQ, built-in visualizers and `projectM` integration, local lossless/lossy playback, M3U playlists, a Winamp-style watched Media Library with batch tag/cover-art editing, tray controls, desktop shortcuts, sleep blocking, track notifications, and in-app script updates.
+The desktop app pairs the BCH Player on Bandcamp pages with a frameless Studio Deck featuring a 10-band Equalizer with genre-based Auto-EQ, ReplayGain support, built-in visualizers and projectM integration, local lossless/lossy playback, M3U playlists, a Winamp-style watched Media Library with single and batch tag/cover-art editing, tray controls, desktop shortcuts, sleep blocking, track notifications, and in-app script updates.
+
+---
 
 ## Features
 
@@ -22,22 +24,24 @@ The desktop app pairs the BCH Player on Bandcamp pages with a frameless **Studio
 
 The Electron app includes a frameless desktop deck (`deck.html` / `deck.js`) designed for daily listening alongside Bandcamp:
 
-- **Window modes:** Always-on-top pin toggle, compact double-click **Windowshade** mode, tray hiding (keeps audio playing), and dynamic window resizing when toggling the Media Library.
-- **10-band Equalizer:** Toggleable 10-band EQ with a soft peak limiter to prevent clipping on boosted bands, plus built-in and custom saved presets.
-- **Visualizers & `projectM`:** Built-in Spectrum, Mirror, and Oscilloscope modes (plus optional Butterchurn), alongside auto-detected and auto-installable native **projectM** (MilkDrop) support via `install-projectm.sh` (4.x source builder, Nobara RPM, Flatpak, or Steam) and quick access to `qpwgraph` for PipeWire routing.
+- **Window modes:** Always-on-top pin toggle, compact double-click Windowshade mode, tray hiding (keeps audio playing), and dynamic window resizing when toggling the Media Library.
+- **10-band Equalizer & Auto-EQ:** Toggleable 10-band EQ with a soft peak limiter to prevent clipping on boosted bands, built-in and custom saved presets, per-album EQ pinning, and **Genre-based Auto-EQ** that automatically switches presets based on track genre tags (with token-aware multi-genre matching, custom genre-to-preset overrides, and live library lookup).
+- **ReplayGain & Audio Output:** Track and Album ReplayGain playback modes with configurable preamp, untagged-track preamp, and peak clip prevention, plus audio output device selection in Deck Preferences (`Ctrl+P`).
+- **Visualizers & projectM:** Built-in Spectrum, Mirror, and Oscilloscope modes (plus optional Butterchurn), alongside auto-detected and auto-installable native projectM (MilkDrop) support via `install-projectm.sh` (4.x source builder, Nobara RPM, Flatpak, or Steam) and quick access to `qpwgraph` for PipeWire routing.
 - **Local audio & playlists:** Native playback for `.mp3`, `.flac`, `.ogg`, `.oga`, `.opus`, `.wav`, `.m4a`, `.aac`, and `.webm` files via drag-and-drop, file/folder pickers, or M3U/M3U8 import and export.
 
 ### Media Library & Management (Desktop)
 
 Click **LIBRARY** next to **QUEUE** or press `Ctrl+L` to open the built-in Winamp-style Media Library (`library-manager.js`, `library-ui.js`, `library-ui.css`):
 
-- **Watched folders & incremental indexing:** Add one or more root music folders (e.g., `~/Music`). Tracks are indexed into `~/.config/bandcamp-hybrid-desktop/library-index.json` using `mtime` and file size so rescans only inspect new or modified files, with live `fs.watch` updates.
+- **Watched folders & incremental indexing:** Add one or more root music folders (e.g., `~/Music`) via **⚙ Settings** (`Ctrl+P`). Tracks are indexed into `~/.config/bandcamp-hybrid-desktop/library-index.json` using `mtime` and file size so rescans only inspect new or modified files, with live `fs.watch` updates.
 - **3-pane browser (Artists → Albums → Tracks):** Filter by artist and album with instant full-text search across title, artist, album, genre, year, and codec. Supports `Click`, `Ctrl+Click`, and `Shift+Click` multi-selection.
 - **Dynamic window resizing:** Opening the **LIBRARY** drawer automatically expands the deck window to fit the 3-pane browser (clamped to the active display's work area), restores your previous bounds when closed, respects Windowshade mode, and includes a draggable top resize handle.
-- **Queue-safe playback & context menus:** Double-click any track to play, or right-click any **Track**, **Album**, or **Artist** for **Play Now**, **Play Next** (inserts immediately after the current track), **Add to Queue**, **Export M3U8**, **Reveal in Folder**, and **Move to Trash**.
+- **Queue-safe playback & context menus:** Double-click any track to play, or right-click any Track, Album, or Artist for **Play Now**, **Play Next** (inserts immediately after the current track), **Add to Queue**, **Edit / Batch Edit Tags & Art**, **Calculate ReplayGain**, **Export M3U8**, **Reveal in Folder**, and **Move to Trash**.
 - **Play statistics & built-in views:** Playback events automatically track `playCount`, `lastPlayedAt`, and `addedAt`, powering **All Tracks**, **Recently Added**, **Most Played**, **Recently Played**, and **Never Played** views.
-- **Smart Playlists & M3U8 discovery:** Ships with default rules (**Lossless (FLAC/WAV)**, **Added Last 30d**, **Heavy Rotation (3+)**) and a **+ Smart** builder to save custom filters by keyword, genre, codec, minimum plays, and age in days. The **M3U Playlists** tab automatically discovers `.m3u` / `.m3u8` files in watched folders and `~/.config/bandcamp-hybrid-desktop/playlists`.
-- **Single & batch tag / cover-art editor:** Powered by `python3` + `mutagen` for safe metadata writes across MP3, FLAC, Ogg/Opus, and M4A. Edit Title, Artist, Album, Genre, Year, Track #, and embedded cover art (replace or remove) on individual tracks, or right-click an **Album**, **Artist**, or multi-track selection to batch-apply shared tags and artwork without overwriting individual track titles or numbers.
+- **Smart Playlists & M3U8 discovery:** Ships with default rules (*Lossless (FLAC/WAV)*, *Added Last 30d*, *Heavy Rotation (3+)*) and a **+ Smart** builder to save custom filters by keyword, genre, codec, minimum plays, and age in days. The **M3U Playlists** tab automatically discovers `.m3u` / `.m3u8` files in watched folders and `~/.config/bandcamp-hybrid-desktop/playlists`.
+- **Single & batch tag / cover-art editor:** Powered by `python3` + `mutagen` for safe metadata writes across MP3, FLAC, Ogg/Opus, and M4A. Edit Title, Artist, Album, Genre (full-width multi-genre input), Year, Track #, and embedded cover art (replace or remove) on individual tracks, or right-click an Album, Artist, or multi-track selection to batch-apply shared tags and artwork without overwriting individual track titles or numbers. Supports `Ctrl+Enter` to save, `Esc` or click-outside to close, and live sync back to the Queue and Auto-EQ.
+- **ReplayGain scanning:** Calculate and write Track/Album ReplayGain metadata directly from library context menus with live progress tracking and cancellation.
 - **Library hygiene & duplicate scanner:** One-click **Prune Missing** removes dead file paths from the index. The **Duplicates** tab flags both exact content matches (file size + partial SHA-1 hash) and metadata duplicates (same normalized Artist + Title) with direct Play, Reveal, and Move to Trash actions.
 
 ### Persistent player bar (Userscript)
@@ -53,7 +57,7 @@ The Shadow DOM player bar on Bandcamp pages includes artwork, track and album de
 | `-10s` / `+10s` | Seek backward or forward 10 seconds |
 | `🔀` | Shuffle upcoming tracks or restore original order |
 | `🔁` / `🔂` | Cycle Repeat Off, Repeat All, and Repeat One |
-| `Scrubber` | Seek within the current track |
+| Scrubber | Seek within the current track |
 | `🔊` / `🔇` | Mute or unmute |
 | `1.0x` / `1.25x` / `1.5x` / `0.75x` | Change playback speed |
 | `💿 Discog` | Load or cancel an artist discography queue |
@@ -67,8 +71,9 @@ Collapsed mode keeps artwork, status, track details, play/pause, next, expand, a
 
 ### Queue and playlists
 
-- View grouped album and track queues with track count and remaining runtime.
-- Click any track to play it immediately or use **Jump** (`J`) to locate tracks quickly.
+- View grouped album and track queues with track count, remaining runtime, format badges, and live **Genre pills** (pulled from track metadata and synced live with the Media Library index).
+- Hover over any queue track's genre pill to see the full genre string alongside the resolved **Auto-EQ** preset that will apply when the track plays.
+- Filter the queue across title, artist, album, genre, and format, click any track to play immediately, or use **Jump (`J`)** to locate tracks quickly.
 - Shuffle without interrupting the active track.
 - Drag queue rows or use the arrow buttons to reorder tracks.
 - Remove individual tracks or clear everything queued after the current track.
@@ -78,15 +83,15 @@ Collapsed mode keeps artwork, status, track details, play/pause, next, expand, a
 
 ### Discography playback
 
-On artist subdomains, `💿 Discog` and `▶ Play Discography` scan the artist `/music` page and embedded release data.
+On artist subdomains, **💿 Discog** and **▶ Play Discography** scan the artist `/music` page and embedded release data.
 
 The queue builder:
 
-1. Collects album and track URLs from the music grid.
-2. Fetches up to three releases concurrently.
-3. Starts playback from the first returned batch.
-4. Appends later releases as the scan continues.
-5. Removes duplicate tracks.
+- Collects album and track URLs from the music grid.
+- Fetches up to three releases concurrently.
+- Starts playback from the first returned batch.
+- Appends later releases as the scan continues.
+- Removes duplicate tracks.
 
 Discography scanning can be cancelled with the same button. This mode is unavailable on the main `bandcamp.com` host.
 
@@ -122,6 +127,8 @@ The desktop wrapper and userscript integrate with browser or operating-system co
 
 Available browser Media Session controls depend on the browser and operating system.
 
+---
+
 ## Desktop App
 
 ### Requirements
@@ -144,7 +151,7 @@ npm run install-launcher
 npm start
 ```
 
-Optional: install or build native `projectM` visualizer support:
+Optional: install or build native projectM visualizer support:
 
 ```bash
 npm run install-projectm
@@ -162,7 +169,7 @@ The desktop wrapper uses the reverse-DNS desktop name `io.github.archkaine.Bandc
 
 ### Desktop tray options
 
-The tray menu provides playback controls, a now-playing label, Show Bandcamp, Studio Deck toggling, update checks, quit, and **Desktop Options**:
+The tray menu provides playback controls, a now-playing label, **Show Bandcamp**, Studio Deck toggling, update checks, restart/quit, and **Desktop Options**:
 
 - Prevent Sleep While Playing
 - Track-Change Notifications
@@ -184,7 +191,7 @@ Desktop shortcuts use `Ctrl+Alt` combinations by default so ordinary media-page 
 | Stop | `Ctrl+Alt+X` |
 | Toggle Studio Deck | `Ctrl+Alt+D` |
 | Show / Hide Bandcamp Browser | `Ctrl+Alt+B` |
-| Launch / Close `projectM` | `Ctrl+Alt+V` |
+| Launch / Close projectM | `Ctrl+Alt+V` |
 
 Shortcuts can be customized in `desktop-settings.json` and KDE System Settings on Wayland.
 
@@ -202,12 +209,14 @@ Active when the Studio Deck window has focus (outside text inputs):
 | `E` | Toggle 10-band Equalizer |
 | `L` | Toggle Queue drawer |
 | `Ctrl+L` | Toggle Media Library drawer (auto-resizes window) |
+| `Ctrl+P` | Open Deck & Library Preferences |
 | `J` | Jump to track |
-| `V` / `Alt+V` | Cycle visualizer mode / Open visualizer & `projectM` settings |
-| `Double-Click` title bar | Toggle compact Windowshade mode |
-| `Ctrl+Click` / `Shift+Click` (Library) | Multi-select tracks for batch queueing or batch tagging |
-| `Right-Click` Artist / Album / Track (Library) | Open context menu (Play Now, Play Next, Queue, Batch Edit Tags, Export M3U8, Reveal, Trash) |
-| `Esc` | Close open context menus |
+| `V` / `Alt+V` | Cycle visualizer mode / Open visualizer & projectM settings |
+| Double-Click title bar | Toggle compact Windowshade mode |
+| `Ctrl+Click` / `Shift+Click` (Library) | Multi-select tracks for batch queueing, ReplayGain, or batch tagging |
+| Right-Click Artist / Album / Track (Library) | Open context menu (Play Now, Play Next, Queue, Edit/Batch Tags, ReplayGain, Export M3U8, Reveal, Trash) |
+| `Ctrl+Enter` (Tag Editor) | Save tag and cover-art changes |
+| `Esc` | Close open context menus and Tag Editor modals |
 
 ### Right-click menu (Bandcamp browser)
 
@@ -227,7 +236,7 @@ The desktop app stores persistent data in Electron's `userData` directory. On Li
 
 | File | Purpose |
 | --- | --- |
-| `gm-store.json` | Queues, preferences, saved mixes, EQ presets, and update metadata |
+| `gm-store.json` | Queues, preferences, saved mixes, EQ presets, Auto-EQ overrides/pins, and update metadata |
 | `library-index.json` | Watched folders, indexed track metadata, play stats, discovered M3U playlists, and custom smart playlists |
 | `desktop-settings.json` | Desktop toggles, visualizer/projectM paths, and custom global shortcut accelerators |
 | `window-state.json` | Main browser and Studio Deck window dimensions and panel preferences |
@@ -239,28 +248,30 @@ The package name remains `bandcamp-hybrid-desktop`, so upgrades reuse existing l
 
 | File | Role |
 | --- | --- |
-| `main.js` | Electron main process, tray, global shortcuts, local audio/M3U handlers, `projectM` integration, and Bandcamp bridge |
-| `deck.html` / `deck.js` / `deck.css` | Frameless Studio Deck UI, audio engine, 10-band EQ, visualizer canvas, and queue drawer |
-| `deck-preload.js` | Context bridge exposing deck, EQ, `projectM`, and Media Library IPC APIs |
-| `library-manager.js` | Main-process folder watcher, incremental `mutagen` scanner, duplicate detector, M3U discovery, smart playlist store, tag/art writer, and dynamic window layout IPCs |
+| `main.js` | Electron main process, tray, global shortcuts, local audio/M3U handlers, projectM integration, and Bandcamp bridge |
+| `deck.html` / `deck.js` / `deck.css` | Frameless Studio Deck UI, audio engine, 10-band EQ & Auto-EQ, ReplayGain, visualizer canvas, and queue drawer |
+| `deck-preload.js` | Context bridge exposing deck, EQ, projectM, and Media Library IPC APIs |
+| `library-manager.js` | Main-process folder watcher, incremental `mutagen` scanner, ReplayGain calculator, duplicate detector, M3U discovery, smart playlist store, tag/art writer, and dynamic window layout IPCs |
 | `library-ui.js` / `library-ui.css` | Renderer 3-pane library browser, smart views, context menus, single/batch tag editor modals, and resize handle |
 | `BCH_Player.js` | Bundled Bandcamp userscript |
-| `preload.js` / `gm-shim.js` | Userscript GM_* storage and XHR bridge for the Electron Bandcamp browser |
+| `preload.js` / `gm-shim.js` | Userscript `GM_*` storage and XHR bridge for the Electron Bandcamp browser |
 | `install-launcher.sh` | Installs the `.desktop` launcher and icon on Linux |
-| `install-projectm.sh` | Auto-detects or installs `projectM` (4.x builder, Nobara RPM, Flatpak, or Steam) |
+| `install-projectm.sh` | Auto-detects or installs projectM (4.x builder, Nobara RPM, Flatpak, or Steam) |
+
+---
 
 ## Userscript Installation
 
 1. Install a userscript manager:
-   - [Tampermonkey](https://www.tampermonkey.net/)
-   - [Violentmonkey](https://violentmonkey.github.io/)
-   - [Greasemonkey](https://www.greasespot.net/)
-2. Open [BCH_Player.js](https://raw.githubusercontent.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/main/BCH_Player.js) and confirm installation.
+   - Tampermonkey
+   - Violentmonkey
+   - Greasemonkey
+2. Open `BCH_Player.js` and confirm installation.
 3. Open Bandcamp and start a track.
 
 The userscript runs on `*.bandcamp.com` and `bandcamp.com`.
 
-## Keyboard Shortcuts (Userscript)
+### Keyboard Shortcuts (Userscript)
 
 Userscript shortcuts require focus outside text inputs, text areas, selects, and content-editable elements:
 
@@ -272,6 +283,8 @@ Userscript shortcuts require focus outside text inputs, text areas, selects, and
 | `Alt+M` | Mute or unmute |
 | `Alt+S` | Toggle shuffle |
 | `Alt+R` | Cycle repeat mode |
+
+---
 
 ## Updates
 
@@ -287,6 +300,8 @@ The userscript checks the `@version` header in `BCH_Player.js` on GitHub at most
 The desktop tray can check for updates manually. An available userscript update can be downloaded into the desktop config folder and applied by reloading the active player window.
 
 The desktop prefers a newer external `BCH_Player.js` in `userData` over the bundled copy; a bundled copy supersedes an older external copy.
+
+---
 
 ## Session and Storage
 
@@ -311,6 +326,8 @@ Active state:
 
 Volume, mute, playback speed, collapsed state, saved mixes, and update metadata are stored separately.
 
+---
+
 ## Privacy and Network
 
 The software does not send player state or analytics to third-party services. It connects only to:
@@ -320,9 +337,11 @@ The software does not send player state or analytics to third-party services. It
 - `*.bcbits.com`
 - `raw.githubusercontent.com`
 
-Network activity is limited to Bandcamp page and release loading, signed audio streams, release refreshes, Bandcamp play-stat requests, and script update checks. Local library indexing, play counts, and tag/art editing happen entirely offline on your machine.
+Network activity is limited to Bandcamp page and release loading, signed audio streams, release refreshes, Bandcamp play-stat requests, and script update checks. Local library indexing, play counts, ReplayGain analysis, and tag/art editing happen entirely offline on your machine.
 
 Queues, preferences, mixes, library indexes, and update metadata remain local to the userscript manager or Electron config directory.
+
+---
 
 ## Browser and Desktop Limitations
 
@@ -335,48 +354,41 @@ Queues, preferences, mixes, library indexes, and update metadata remain local to
 - Cross-tab synchronization depends on userscript-manager or Electron storage and may not work across isolated browser profiles.
 - Global shortcuts may fail to register when already used by another application or desktop environment.
 
+---
+
 ## Troubleshooting
 
 **The player does not appear**
-
 - Confirm the userscript is enabled for `bandcamp.com`.
 - Reload Bandcamp after installing or updating.
 - In the desktop app, verify that `BCH_Player.js` exists in the app directory or Electron config folder and run `npm run check`.
 
 **Media Library scan or tag editing fails**
-
 - Confirm `python3` and `mutagen` are installed: `python3 -c "import mutagen; print(mutagen.version_string)"`.
 - On Nobara/Fedora, install with `sudo dnf install python3-mutagen`.
 - Ensure the audio files are writable by your user account before saving tag or cover-art changes.
 
 **Playback does not start**
-
 - Use **Resume** or click or press a key on the page once.
 - Check Bandcamp's autoplay, battery, or privacy settings.
 
 **A detached player does not open**
-
 - Allow popups for `bandcamp.com`.
 - In Chromium, close and reopen the mini-player if Picture-in-Picture support changed after a browser update.
 
 **The desktop app does not remain in the tray**
-
 - Verify that `icon.png` exists and a system tray is available in the desktop environment.
 - Closing the main window hides it to tray when the tray exists; otherwise the app quits.
 
 **The player is out of sync**
-
 - Use the same browser profile and userscript-manager storage.
 - Reopen tabs after private/incognito isolation or storage changes.
 - Confirm that state is less than 4 hours old.
 
 **Discography loading fails**
-
 - Use an artist subdomain with a public `/music` page.
 - Reload if Bandcamp markup or embedded release data has changed.
 
 **A track stream stops or skips**
-
 - Allow the app to re-fetch the release and refresh its signed stream URL.
 - Reload Bandcamp and start the track again if the refresh still fails.
-```
