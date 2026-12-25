@@ -1,4 +1,3 @@
-```markdown
 # Bandcamp Persistent Hybrid Player
 
 A persistent Bandcamp listening experience and local Linux desktop Studio Deck, available as either a browser userscript or an Electron desktop application.
