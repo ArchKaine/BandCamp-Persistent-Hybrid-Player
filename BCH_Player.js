@@ -485,6 +485,7 @@
   function applyPageTheme(force = false) {
     const theme = extractPageTheme();
     const sig = JSON.stringify(theme);
+    try { if (sig !== window.__bcLastSentThemeSig) { window.__bcLastSentThemeSig = sig; window.__bcDesktopBridge?.reportTheme?.(theme); } } catch {}
     if (!force && sig === lastThemeSig) return;
     lastThemeSig = sig;
 
@@ -2593,17 +2594,18 @@
       els.playBtn.textContent = '▶ Resume';
       els.playBtn.classList.add('needs-gesture');
     } else {
-      els.playBtn.textContent = isPlayingLocal ? '❚❚' : '▶';
+      els.playBtn.textContent = isPlayingGlobal ? '❚❚' : '▶';
       els.playBtn.classList.remove('needs-gesture');
     }
 
     els.prevBtn.disabled = rep !== 'all' && safeIndex <= 0 && (!audio || audio.currentTime <= 4);
     els.nextBtn.disabled = rep !== 'all' && safeIndex >= state.tracks.length - 1;
 
-    const dur = (audio && Number.isFinite(audio.duration) && audio.duration > 0)
+    const isRemoteOwner = Boolean(state.ownerTabId && state.ownerTabId !== TAB_ID);
+    const dur = (!isRemoteOwner && audio && Number.isFinite(audio.duration) && audio.duration > 0)
       ? audio.duration
       : (track.duration || 0);
-    const cur = (audio && audio.src) ? audio.currentTime : (state.currentTime || 0);
+    const cur = (!isRemoteOwner && audio && audio.src) ? audio.currentTime : (state.currentTime || 0);
 
     els.seek.max = String(Math.max(dur, 1));
     els.seek.value = String(Math.min(cur, dur || 1));
@@ -2735,7 +2737,22 @@
   // ---------------------------------------------------------------------------
   // 13. Single-Stream Audio Engine, Lookahead Prebuffer & Token Refresh
   // ---------------------------------------------------------------------------
+  let __bcRemoteMirror = null;
+  function isMirroringRemoteOwner() {
+    return Boolean(
+      window.__bcDesktopBridge?.sendRemoteCommand &&
+      state &&
+      state.ownerTabId &&
+      state.ownerTabId !== TAB_ID &&
+      !(audio && !audio.paused && !audio.ended)
+    );
+  }
+
   function togglePlayPause() {
+    if (isMirroringRemoteOwner()) {
+      window.__bcDesktopBridge.sendRemoteCommand('play-pause');
+      return;
+    }
     if (!state) return;
     if (!audio || !audio.src) {
       loadTrack(state.currentIndex || 0, true, state.currentTime || 0);
@@ -2750,6 +2767,7 @@
   }
 
   function stopPlayback() {
+    if (isMirroringRemoteOwner()) { window.__bcDesktopBridge.sendRemoteCommand('stop'); return; }
     if (!state) return;
     pendingAutoplayResume = false;
     state.isPlaying = false;
@@ -2763,6 +2781,7 @@
   }
 
   function seekBySeconds(delta) {
+    if (isMirroringRemoteOwner()) { window.__bcDesktopBridge.sendRemoteCommand({ type: 'seek-delta', delta }); return; }
     if (!audio || !audio.src) return;
     const dur = Number.isFinite(audio.duration) ? audio.duration : (state?.tracks?.[state.currentIndex]?.duration || 0);
     const nextTime = Math.max(0, Math.min(dur || Infinity, (audio.currentTime || 0) + delta));
@@ -2775,6 +2794,7 @@
   }
 
   function playPreviousTrack() {
+    if (isMirroringRemoteOwner()) { window.__bcDesktopBridge.sendRemoteCommand('prev'); return; }
     if (!state) return;
     if (audio && audio.currentTime > 4) {
       audio.currentTime = 0;
@@ -2788,6 +2808,7 @@
   }
 
   function playNextTrack() {
+    if (isMirroringRemoteOwner()) { window.__bcDesktopBridge.sendRemoteCommand('next'); return; }
     if (!state) return;
     if (state.currentIndex < state.tracks.length - 1) {
       loadTrack(state.currentIndex + 1, true, 0);
@@ -3198,10 +3219,105 @@
       title: track?.title || '',
       artist: track?.artist || ''
     });
+    if (window.__bcDesktopBridge?.sendMirror && isPlayingLocal && track) {
+      window.__bcDesktopBridge.sendMirror({
+        ownerId: TAB_ID,
+        isOwner: true,
+        hasTrack: true,
+        isPlaying: true,
+        currentTime: audio.currentTime || 0,
+        duration: (Number.isFinite(audio.duration) && audio.duration > 0) ? audio.duration : (track.duration || 0),
+        currentIndex: state?.currentIndex || 0,
+        trackCount: state?.tracks?.length || 1,
+        id: track.id || '',
+        title: track.title || '',
+        artist: track.artist || '',
+        albumTitle: track.albumTitle || '',
+        artUrl: track.artUrl || '',
+        releaseUrl: track.releaseUrl || ''
+      });
+    }
   }
+
+  function applyRemoteMirrorPayload(m) {
+    if (!m || typeof m !== 'object' || !m.hasTrack) return;
+    if (audio && !audio.paused && !audio.ended) return;
+    __bcRemoteMirror = m;
+    const mirrorTrack = {
+      id: m.id || `mirror:${m.title || 'track'}`,
+      title: m.title || 'Studio Deck',
+      artist: m.artist || '',
+      albumTitle: m.albumTitle || '',
+      artUrl: m.artUrl || '',
+      releaseUrl: m.releaseUrl || '#',
+      duration: Number(m.duration) || 0,
+      streamUrl: ''
+    };
+    if (!state || !Array.isArray(state.tracks) || !state.tracks.length) {
+      state = {
+        tracks: [mirrorTrack],
+        currentIndex: 0,
+        currentTime: Number(m.currentTime) || 0,
+        isPlaying: Boolean(m.isPlaying),
+        isShuffled: false,
+        repeatMode: 'off',
+        isDiscography: false,
+        ownerTabId: m.ownerId || 'desktop-deck',
+        handingOff: false,
+        updatedAt: Date.now()
+      };
+    } else {
+      state.ownerTabId = m.ownerId || 'desktop-deck';
+      state.isPlaying = Boolean(m.isPlaying);
+      state.currentTime = Number(m.currentTime) || 0;
+      const idx = (typeof m.currentIndex === 'number' && m.currentIndex >= 0 && m.currentIndex < state.tracks.length)
+        ? m.currentIndex
+        : state.currentIndex;
+      const cur = state.tracks[idx];
+      if (!cur || (m.title && cur.title !== m.title)) {
+        state.tracks[idx] = { ...(cur || {}), ...mirrorTrack };
+      } else if (m.duration && !cur.duration) {
+        cur.duration = Number(m.duration) || 0;
+      }
+      state.currentIndex = idx;
+    }
+    try {
+      if (!ui && typeof ensureUI === 'function') ensureUI();
+      else if (!ui && typeof mountUI === 'function') mountUI();
+    } catch {}
+    if (typeof syncUI === 'function') syncUI();
+  }
+
+  if (window.__bcDesktopBridge?.onMirror) {
+    window.__bcDesktopBridge.onMirror(applyRemoteMirrorPayload);
+    if (window.__bcDesktopBridge.getMirror) {
+      window.__bcDesktopBridge.getMirror().then((m) => {
+        if (m && m.isPlaying) applyRemoteMirrorPayload(m);
+      }).catch(() => {});
+    }
+  }
+  setInterval(() => {
+    if (audio && !audio.paused && !audio.ended) reportDesktopState();
+  }, 1000);
 
   if (window.__bcDesktopBridge?.onCommand) {
     window.__bcDesktopBridge.onCommand((cmd) => {
+      if (cmd && typeof cmd === 'object') {
+        if (cmd.type === 'seek-delta' && typeof cmd.delta === 'number') seekBySeconds(cmd.delta);
+        else if (cmd.type === 'seek-to' && typeof cmd.time === 'number' && audio && audio.src) {
+          audio.currentTime = Math.max(0, cmd.time);
+          saveState(true);
+          syncUI();
+        }
+        return;
+      }
+      if (cmd === 'pause-yield') {
+        try {
+          if (typeof audio !== 'undefined' && audio && !audio.paused) audio.pause();
+          document.querySelectorAll('audio').forEach((a) => { if (!a.paused) a.pause(); });
+        } catch {}
+        return;
+      }
       if (!state) return;
       if (cmd === 'play-pause') togglePlayPause();
       else if (cmd === 'prev') playPreviousTrack();

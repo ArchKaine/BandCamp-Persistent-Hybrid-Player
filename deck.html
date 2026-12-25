@@ -8,6 +8,7 @@
   <title>Studio Deck — Bandcamp</title>
   <link rel="stylesheet" href="deck.css" />
   <link rel="stylesheet" href="library-ui.css">
+  <link rel="stylesheet" href="prefs-ui.css">
 </head>
 <body>
   <div class="app" id="app">
@@ -23,6 +24,7 @@
         <span class="badge fmt-badge" id="fmt-badge" hidden></span>
       </div>
       <div class="tb-right no-drag">
+        <button class="tb-btn" id="tb-prefs-btn" title="Preferences (Ctrl+P)">⚙</button>
         <button class="tb-btn" id="tb-viz-btn" title="Visualizer &amp; projectM settings (Alt+V)">
           <span class="pm-dot" id="tb-pm-dot"></span>
           <span class="tb-btn-text">projectM</span>
@@ -354,5 +356,6 @@
 
   <script src="deck.js"></script>
   <script src="library-ui.js"></script>
+  <script src="prefs-ui.js"></script>
 </body>
 </html>

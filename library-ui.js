@@ -76,12 +76,9 @@
       <div class="lib-resize-handle" id="lib-resize-handle" title="Drag to resize Library panel"></div>
       <div class="lib-topbar">
         <input class="lib-search" id="lib-search" type="search" placeholder="Search title, artist, album, genre, codec..." />
-        <button class="lib-btn" id="lib-add-folder">+ Watch Folder</button>
-        <button class="lib-btn" id="lib-rescan">Rescan</button>
-        <button class="lib-btn" id="lib-prune" title="Remove dead file paths from library">Prune Missing</button>
+        <button class="lib-btn" id="lib-open-prefs" title="Manage watched folders, rescan, and library settings (Ctrl+P)">⚙ Settings</button>
         <span class="lib-status" id="lib-status"></span>
       </div>
-      <div class="lib-folders" id="lib-folders"></div>
       <div class="lib-smartbar" id="lib-smartbar"></div>
       <div class="lib-panes" id="lib-panes">
         <div class="lib-pane">
@@ -130,28 +127,7 @@
       render();
     });
 
-    panel.querySelector('#lib-add-folder').addEventListener('click', async () => {
-      statusText = 'Scanning folder...';
-      renderStatus();
-      snapshot = await lib.addWatchFolder();
-      statusText = '';
-      render();
-    });
-
-    panel.querySelector('#lib-rescan').addEventListener('click', async () => {
-      statusText = 'Rescanning...';
-      renderStatus();
-      snapshot = await lib.rescan();
-      statusText = '';
-      render();
-    });
-
-    panel.querySelector('#lib-prune').addEventListener('click', async () => {
-      const res = await lib.pruneMissing();
-      snapshot = res.snapshot;
-      statusText = res.removed ? `Pruned ${res.removed} missing file(s)` : 'No missing files found';
-      render();
-    });
+    panel.querySelector('#lib-open-prefs').addEventListener('click', () => { if (window.openDeckPreferences) window.openDeckPreferences('library'); });
 
     panel.querySelector('#lib-play-filtered').addEventListener('click', () => {
       const paths = getTargetPaths();
@@ -369,21 +345,6 @@
     renderStatus();
     renderSmartBar();
 
-    const foldersEl = panel.querySelector('#lib-folders');
-    if (!snapshot.watchDirs.length) {
-      foldersEl.innerHTML = `<span class="dim">No watched folders yet. Click <b>+ Watch Folder</b> to index your music.</span>`;
-    } else {
-      foldersEl.innerHTML = snapshot.watchDirs.map((d) =>
-        `<span class="lib-chip" title="${esc(d)}">${esc(d.split('/').slice(-2).join('/'))}<button data-rm="${esc(d)}" title="Stop watching">×</button></span>`
-      ).join('');
-      foldersEl.querySelectorAll('button[data-rm]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          snapshot = await lib.removeWatchFolder(btn.dataset.rm);
-          render();
-        });
-      });
-    }
-
     const artistsEl = panel.querySelector('#lib-artists');
     const albumsEl = panel.querySelector('#lib-albums');
     const tracksEl = panel.querySelector('#lib-tracks');
@@ -560,7 +521,7 @@
             </span>
           </div>
         `).join('')
-      : `<div style="padding:14px;color:#9ca3af;">No matching tracks.</div>`;
+      : `<div style="padding:14px;color:#9ca3af;">${!snapshot.watchDirs.length ? 'No watched folders configured — open <b>⚙ Settings (Ctrl+P)</b> to add your music folder.' : 'No matching tracks.'}</div>`;
 
     wireTrackActions(tracksEl);
     countsEl.textContent = `Showing ${visibleTracksCache.length}${filtered.length > visibleTracksCache.length ? ` of ${filtered.length}` : ''} tracks (${snapshot.tracks.length} total)`;

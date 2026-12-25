@@ -104,7 +104,9 @@ const DEFAULT_WINDOW_STATE = {
     queueOpen: true,
     vizMode: 'spectrum',
     peakHold: true,
-    adaptiveAccent: true
+    adaptiveAccent: true,
+    themeMode: 'sync-browser',
+    exclusiveAudioSync: true
   }
 };
 
@@ -341,6 +343,8 @@ function loadWindowState() {
       }
       if (typeof parsed.deck.peakHold === 'boolean') base.deck.peakHold = parsed.deck.peakHold;
       if (typeof parsed.deck.adaptiveAccent === 'boolean') base.deck.adaptiveAccent = parsed.deck.adaptiveAccent;
+      if (['sync-browser', 'accent-only', 'static'].includes(parsed.deck.themeMode)) base.deck.themeMode = parsed.deck.themeMode;
+      if (typeof parsed.deck.exclusiveAudioSync === 'boolean') base.deck.exclusiveAudioSync = parsed.deck.exclusiveAudioSync;
     }
   }
   windowState = base;
@@ -1995,6 +1999,14 @@ function createDeckWindow() {
   setTimeout(revealDeck, 700);
 
   deckWindow.on('resize', recordDeckWindowSize);
+  deckWindow.on('hide', () => {
+    recordDeckWindowSize();
+    flushWindowState();
+  });
+  deckWindow.on('close', () => {
+    recordDeckWindowSize();
+    flushWindowState();
+  });
   deckWindow.on('close', (e) => {
     recordDeckWindowSize();
     flushWindowState();
@@ -2432,8 +2444,21 @@ function registerIpc() {
 
     if (!shouldAccept) return;
 
+    const prevOwnerId = activeOwnerId;
     if (info.isPlaying || info.isOwner || activeOwnerId === null) {
       activeOwnerId = event.sender.id;
+    }
+    if (
+      info.isPlaying &&
+      prevOwnerId !== null &&
+      prevOwnerId !== event.sender.id &&
+      windowState?.deck?.exclusiveAudioSync !== false
+    ) {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed() && win.webContents.id === prevOwnerId) {
+          win.webContents.send('bc:command', 'pause-yield');
+        }
+      }
     }
 
     desktopState = {
@@ -2447,6 +2472,42 @@ function registerIpc() {
     syncPowerSaveBlocker();
     maybeNotifyTrackChange();
     updateTrayMenu();
+  });
+
+  let lastBrowserTheme = null;
+  ipcMain.on('bc:theme-changed', (_event, theme) => {
+    if (!theme || typeof theme !== 'object') return;
+    lastBrowserTheme = theme;
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send('bc:theme-changed', theme);
+      }
+    }
+  });
+  ipcMain.handle('deck:get-browser-theme', () => lastBrowserTheme);
+
+  let lastPlaybackMirror = null;
+  ipcMain.on('bc:playback-mirror', (event, payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    if (payload.isPlaying || payload.isOwner || activeOwnerId === null) {
+      activeOwnerId = event.sender.id;
+    }
+    lastPlaybackMirror = { ...payload, senderId: event.sender.id, ts: Date.now() };
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && win.webContents.id !== event.sender.id) {
+        win.webContents.send('bc:playback-mirror', lastPlaybackMirror);
+      }
+    }
+  });
+  ipcMain.handle('bc:get-playback-mirror', () => lastPlaybackMirror);
+
+  ipcMain.on('bc:remote-command', (event, cmd) => {
+    if (activeOwnerId === null || activeOwnerId === event.sender.id) return;
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && win.webContents.id === activeOwnerId) {
+        win.webContents.send('bc:command', cmd);
+      }
+    }
   });
 
   ipcMain.handle('bc:install-update', async (_event, url) => {
@@ -2571,6 +2632,8 @@ function registerIpc() {
     }
     if (typeof patch.peakHold === 'boolean') windowState.deck.peakHold = patch.peakHold;
     if (typeof patch.adaptiveAccent === 'boolean') windowState.deck.adaptiveAccent = patch.adaptiveAccent;
+    if (['sync-browser', 'accent-only', 'static'].includes(patch.themeMode)) windowState.deck.themeMode = patch.themeMode;
+    if (typeof patch.exclusiveAudioSync === 'boolean') windowState.deck.exclusiveAudioSync = patch.exclusiveAudioSync;
     scheduleWindowStateSave();
   });
 
@@ -2852,6 +2915,8 @@ if (gotSingleLock) {
 }
 
 app.on('before-quit', () => {
+  recordDeckWindowSize();
+  flushWindowState();
   isQuitting = true;
   stopProjectM();
   if (powerBlockerId !== null && powerSaveBlocker.isStarted(powerBlockerId)) {

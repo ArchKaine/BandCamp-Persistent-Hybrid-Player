@@ -1,0 +1,185 @@
+
+/* Live Bandcamp Browser Theme Sync overrides (applied when themeMode === 'sync-browser') */
+body.theme-sync-browser .app {
+  background: var(--bc-sync-bg, #0f1115);
+}
+body.theme-sync-browser .titlebar,
+body.theme-sync-browser .eq-panel,
+body.theme-sync-browser .queue-panel,
+body.theme-sync-browser .library-panel {
+  background: var(--bc-sync-surface, rgba(15, 17, 21, 0.94));
+  border-color: var(--bc-sync-border, rgba(255, 255, 255, 0.1));
+}
+body.theme-sync-browser .lib-tab.active,
+body.theme-sync-browser .prefs-nav-btn.active {
+  background: var(--accent, #0284c7);
+  border-color: var(--accent-border, #38bdf8);
+  color: var(--accent-fg, #fff);
+}
+
+/* Winamp-style Preferences Modal */
+.prefs-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 10050;
+  backdrop-filter: blur(3px);
+}
+.prefs-backdrop[hidden] { display: none !important; }
+
+.prefs-modal {
+  width: 680px;
+  max-width: 94vw;
+  height: 460px;
+  max-height: 88vh;
+  background: #12161f;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 10px;
+  color: #e5e7eb;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72);
+  font-size: 12px;
+}
+
+.prefs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.prefs-body {
+  display: grid;
+  grid-template-columns: 175px 1fr;
+  flex: 1;
+  min-height: 0;
+}
+
+.prefs-sidebar {
+  background: rgba(0, 0, 0, 0.25);
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.prefs-nav-btn {
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  color: #cbd5e1;
+  padding: 7px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.prefs-nav-btn:hover { background: rgba(255, 255, 255, 0.07); color: #fff; }
+.prefs-nav-btn.active {
+  background: var(--accent, #0284c7);
+  border-color: var(--accent-border, #38bdf8);
+  color: var(--accent-fg, #fff);
+  font-weight: 600;
+}
+
+.prefs-pane {
+  padding: 14px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.prefs-section {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prefs-section-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+}
+
+.prefs-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.prefs-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  color: #e2e8f0;
+}
+
+.prefs-hint {
+  font-size: 11px;
+  color: #94a3b8;
+  line-height: 1.4;
+}
+
+.prefs-folder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 145px;
+  overflow-y: auto;
+}
+
+.prefs-folder-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-family: monospace;
+  font-size: 11px;
+}
+.prefs-folder-row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prefs-select {
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f8fafc;
+  border-radius: 5px;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+.prefs-select option { background: #12161f; color: #f8fafc; }
+
+.prefs-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}

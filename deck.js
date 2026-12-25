@@ -197,10 +197,14 @@
     return 0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b);
   }
 
+  let liveBrowserTheme = null;
+
   function applyAccentColor() {
+    const mode = deckPrefs.themeMode || (deckPrefs.adaptiveAccent === false ? 'static' : 'sync-browser');
+    const sourceTheme = liveBrowserTheme || state?.theme || null;
     let color = { r: 29, g: 160, b: 195 };
-    if (deckPrefs.adaptiveAccent && state?.theme?.accent) {
-      const parsed = parseRgb(state.theme.accent);
+    if (mode !== 'static' && sourceTheme?.accent) {
+      const parsed = parseRgb(sourceTheme.accent);
       if (parsed) {
         // Keep accent readable against dark #0f1115 surface
         const lum = luminance(parsed);
@@ -224,6 +228,23 @@
     root.setProperty('--accent-tint', `rgba(${rgbStr}, 0.16)`);
     root.setProperty('--accent-border', `rgba(${rgbStr}, 0.48)`);
     activeAccentHex = `rgb(${rgbStr})`;
+
+    const syncSurface = mode === 'sync-browser' && sourceTheme && sourceTheme.bg;
+    document.body.classList.toggle('theme-sync-browser', Boolean(syncSurface));
+    if (syncSurface) {
+      const bgParsed = parseRgb(sourceTheme.bg);
+      if (bgParsed) {
+        // Keep Studio Deck legible even on bright white Bandcamp pages by blending toward dark studio base
+        const isLight = luminance(bgParsed) > 0.35;
+        const mix = (c, base, w) => Math.round(c * w + base * (1 - w));
+        const r = isLight ? mix(bgParsed.r, 15, 0.14) : mix(bgParsed.r, 15, 0.72);
+        const g = isLight ? mix(bgParsed.g, 17, 0.14) : mix(bgParsed.g, 17, 0.72);
+        const b = isLight ? mix(bgParsed.b, 21, 0.14) : mix(bgParsed.b, 21, 0.72);
+        root.setProperty('--bc-sync-bg', `rgb(${r}, ${g}, ${b})`);
+        root.setProperty('--bc-sync-surface', `rgba(${Math.max(8, r - 3)}, ${Math.max(10, g - 3)}, ${Math.max(14, b - 3)}, 0.94)`);
+        root.setProperty('--bc-sync-border', `rgba(${rgbStr}, 0.24)`);
+      }
+    }
     drawEqCurve();
   }
 
@@ -763,6 +784,32 @@
     bridge.setStore(PREFS_KEY, prefs);
   }
 
+  function emitPlaybackMirror() {
+    if (!bridge.sendMirror) return;
+    const track = state?.tracks?.[state.currentIndex];
+    const playing = isAudioPlaying();
+    if (playing) remoteMirror = null;
+    if (!track || (!playing && !deckOwnsPlayback)) return;
+    bridge.sendMirror({
+      ownerId: DECK_OWNER_ID,
+      isOwner: deckOwnsPlayback,
+      hasTrack: true,
+      isPlaying: playing,
+      currentTime: (audio && audio.src) ? (audio.currentTime || 0) : (state?.currentTime || 0),
+      duration: (audio && Number.isFinite(audio.duration) && audio.duration > 0)
+        ? audio.duration
+        : (track.duration || 0),
+      currentIndex: state?.currentIndex || 0,
+      trackCount: state?.tracks?.length || 1,
+      id: track.id || '',
+      title: track.title || '',
+      artist: track.artist || '',
+      albumTitle: track.albumTitle || '',
+      artUrl: track.artUrl || '',
+      releaseUrl: track.releaseUrl || ''
+    });
+  }
+
   function reportDesktopState() {
     const track = state?.tracks?.[state.currentIndex];
     bridge.reportState({
@@ -773,7 +820,12 @@
       title: track?.title || '',
       artist: track?.artist || ''
     });
+    emitPlaybackMirror();
   }
+
+  setInterval(() => {
+    if (isAudioPlaying()) emitPlaybackMirror();
+  }, 1000);
 
   function syncMediaSession(track, isPlaying) {
     if (!('mediaSession' in navigator) || !track) return;
@@ -894,7 +946,26 @@
     prebufferAudio.src = next.streamUrl;
   }
 
+  let remoteMirror = null;
+
+  function isMirroringRemoteOwner() {
+    return Boolean(
+      bridge.sendRemoteCommand &&
+      remoteMirror &&
+      remoteMirror.isPlaying &&
+      !isAudioPlaying()
+    );
+  }
+
+  function isPlayingGlobal() {
+    return isAudioPlaying() || Boolean(remoteMirror && remoteMirror.isPlaying);
+  }
+
   function togglePlayPause() {
+    if (isMirroringRemoteOwner()) {
+      bridge.sendRemoteCommand('play-pause');
+      return;
+    }
     if (!state || !state.tracks?.length) return;
     if (!audio.src) {
       loadTrack(state.currentIndex || 0, true, state.currentTime || 0);
@@ -910,6 +981,7 @@
   }
 
   function stopPlayback() {
+    if (isMirroringRemoteOwner()) { bridge.sendRemoteCommand('stop'); return; }
     if (!state) return;
     state.isPlaying = false;
     state.currentTime = 0;
@@ -922,6 +994,7 @@
   }
 
   function seekBy(delta) {
+    if (isMirroringRemoteOwner()) { bridge.sendRemoteCommand({ type: 'seek-delta', delta }); return; }
     if (!audio.src) return;
     const dur = Number.isFinite(audio.duration) ? audio.duration : (state?.tracks?.[state.currentIndex]?.duration || 0);
     const next = Math.max(0, Math.min(dur || Infinity, (audio.currentTime || 0) + delta));
@@ -931,6 +1004,7 @@
   }
 
   function playPreviousTrack() {
+    if (isMirroringRemoteOwner()) { bridge.sendRemoteCommand('prev'); return; }
     if (!state || !state.tracks?.length) return;
     if (audio.src && audio.currentTime > 4) {
       audio.currentTime = 0;
@@ -944,6 +1018,7 @@
   }
 
   function playNextTrack() {
+    if (isMirroringRemoteOwner()) { bridge.sendRemoteCommand('next'); return; }
     if (!state || !state.tracks?.length) return;
     if (state.currentIndex < state.tracks.length - 1) {
       loadTrack(state.currentIndex + 1, true, 0);
@@ -1284,7 +1359,7 @@
 
   function renderTransportAndHero() {
     const track = state?.tracks?.[state.currentIndex] || null;
-    const playing = isAudioPlaying();
+    const playing = isPlayingGlobal();
 
     // Source badge
     const srcBadge = $('source-badge');
@@ -2224,13 +2299,74 @@
     });
 
     bridge.onCommand((cmd) => {
+      if (cmd && typeof cmd === 'object') {
+        if (cmd.type === 'seek-delta' && typeof cmd.delta === 'number' && audio && audio.src) {
+          const dur = Number.isFinite(audio.duration) ? audio.duration : (state?.tracks?.[state.currentIndex]?.duration || Infinity);
+          audio.currentTime = Math.max(0, Math.min(dur, (audio.currentTime || 0) + cmd.delta));
+          emitPlaybackMirror();
+        } else if (cmd.type === 'seek-to' && typeof cmd.time === 'number' && audio && audio.src) {
+          audio.currentTime = Math.max(0, cmd.time);
+          emitPlaybackMirror();
+        }
+        return;
+      }
       if (cmd === 'play-pause') togglePlayPause();
       else if (cmd === 'prev') playPreviousTrack();
       else if (cmd === 'next') playNextTrack();
       else if (cmd === 'mute') toggleMute();
       else if (cmd === 'stop') stopPlayback();
       else if (cmd === 'toggle-shade') setShadeMode(!deckPrefs.shaded);
+      else if (cmd === 'pause-yield') {
+        if (isAudioPlaying()) {
+          audio.pause();
+          deckOwnsPlayback = false;
+          renderAll();
+          reportDesktopState();
+        }
+      }
     });
+
+    if (bridge.getBrowserTheme) {
+      bridge.getBrowserTheme().then((t) => {
+        if (t) {
+          liveBrowserTheme = t;
+          applyAccentColor();
+        }
+      });
+    }
+    if (bridge.onBrowserTheme) {
+      bridge.onBrowserTheme((t) => {
+        if (t) {
+          liveBrowserTheme = t;
+          applyAccentColor();
+        }
+      });
+    }
+    window.__deckPrefsHooks = {
+      getPrefs: () => ({ ...deckPrefs }),
+      updatePrefs: (patch) => {
+        Object.assign(deckPrefs, patch);
+        bridge.saveDeckPrefs(patch);
+        applyAccentColor();
+        renderPanelsAndChrome();
+        if (typeof kickVisualizer === 'function') kickVisualizer();
+      }
+    };
+
+    if (bridge.onMirror) {
+      bridge.onMirror((m) => {
+        if (!m || !m.hasTrack || isAudioPlaying()) return;
+        remoteMirror = m;
+        if (state && state.tracks?.length) {
+          state.isPlaying = Boolean(m.isPlaying);
+          state.currentTime = Number(m.currentTime) || 0;
+          if (typeof m.currentIndex === 'number' && m.currentIndex >= 0 && m.currentIndex < state.tracks.length) {
+            state.currentIndex = m.currentIndex;
+          }
+          renderAll();
+        }
+      });
+    }
 
     bridge.onProjectMStatus((status) => {
       projectmStatus = status;

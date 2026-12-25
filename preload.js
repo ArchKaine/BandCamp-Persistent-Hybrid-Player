@@ -14,10 +14,19 @@ contextBridge.exposeInMainWorld('__bcDesktopBridge', {
   abortXhr: (reqId) => ipcRenderer.send('gm:xhr-abort', { reqId }),
 
   reportState: (info) => ipcRenderer.send('bc:desktop-state', info),
+  reportTheme: (theme) => ipcRenderer.send('bc:theme-changed', theme),
   onCommand: (cb) => {
     const handler = (_event, cmd) => cb(cmd);
     ipcRenderer.on('bc:command', handler);
     return () => ipcRenderer.removeListener('bc:command', handler);
   },
+  sendMirror: (payload) => ipcRenderer.send('bc:playback-mirror', payload),
+  getMirror: () => ipcRenderer.invoke('bc:get-playback-mirror'),
+  onMirror: (cb) => {
+    const handler = (_event, payload) => cb(payload);
+    ipcRenderer.on('bc:playback-mirror', handler);
+    return () => ipcRenderer.removeListener('bc:playback-mirror', handler);
+  },
+  sendRemoteCommand: (cmd) => ipcRenderer.send('bc:remote-command', cmd),
   installUpdate: (url) => ipcRenderer.invoke('bc:install-update', url)
 });
