@@ -39,6 +39,7 @@ contextBridge.exposeInMainWorld('deckBridge', {
 
   // Local audio & M3U playlist helpers
   pickAudioFiles: () => ipcRenderer.invoke('deck:pick-audio-files'),
+  pickAudioFolder: () => ipcRenderer.invoke('deck:pick-audio-folder'),
   registerDroppedPaths: (paths) => ipcRenderer.invoke('deck:register-paths', paths),
   getPathForFile: (file) => {
     try {

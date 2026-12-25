@@ -742,7 +742,7 @@
   function saveState(force = false, handingOff = false, overridePlaying = null) {
     if (!state || !state.tracks?.length) return;
     const now = Date.now();
-    if (!force && now - lastPersistAt < 2500) return;
+    if (!force && now - lastPersistAt < 6000) return;
     lastPersistAt = now;
 
     state.updatedAt = now;
@@ -1935,8 +1935,15 @@
       const added = await bridge.pickAudioFiles();
       if (added?.length) appendTracks(added, true);
     };
+    const pickFolder = async () => {
+      const added = await bridge.pickAudioFolder();
+      if (added?.length) appendTracks(added, true);
+      else showToast('No audio files found in folder');
+    };
     $('add-files-btn').addEventListener('click', pickLocal);
+    $('add-folder-btn').addEventListener('click', pickFolder);
     $('empty-files-btn').addEventListener('click', pickLocal);
+    $('empty-folder-btn').addEventListener('click', pickFolder);
     $('empty-browse-btn').addEventListener('click', () => bridge.showBrowser());
 
     $('m3u-menu-btn').addEventListener('click', () => togglePopover('m3u-popover', $('m3u-menu-btn')));
@@ -2155,7 +2162,7 @@
       const trackPresentInIncoming = currentTrack && incoming.tracks.some((t) => t.id === currentTrack.id);
 
       // Case A: User clicked Play on Bandcamp, detached (⧉), or started a brand-new release/mix/discog
-      if (incoming.isPlaying && (incoming.handingOff || !sameTrackId || !isAudioPlaying())) {
+      if (incoming.isPlaying && (incoming.handingOff || (!deckOwnsPlayback && (!sameTrackId || !isAudioPlaying())))) {
         state = {
           ...incoming,
           ownerTabId: DECK_OWNER_ID,

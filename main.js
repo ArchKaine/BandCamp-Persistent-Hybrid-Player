@@ -136,6 +136,8 @@ if (process.platform === 'linux' && typeof app.setDesktopName === 'function') {
 // Allow smooth cross-navigation and Studio Deck playback without extra click prompts.
 // Electron 38.2+ detects Wayland automatically via XDG_SESSION_TYPE (pass --ozone-platform=x11 to force X11).
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('disk-cache-size', String(512 * 1024 * 1024));
+app.commandLine.appendSwitch('media-cache-size', String(512 * 1024 * 1024));
 
 // Single-instance lock prevents two processes from fighting over gm-store.json or audio
 const gotSingleLock = app.requestSingleInstanceLock();
@@ -218,7 +220,7 @@ function flushStore() {
 
 function scheduleSave() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(flushStore, 250);
+  saveTimer = setTimeout(flushStore, 500);
 }
 
 function loadLocalFileMaps() {
@@ -683,6 +685,321 @@ function getOrCreateArtUrlForDir(dirPath) {
   return '';
 }
 
+// -----------------------------------------------------------------------------
+// Embedded Audio Tag Reader (ID3v2, FLAC Vorbis Comments + PICTURE, Ogg Vorbis/Opus)
+// -----------------------------------------------------------------------------
+function synchsafeToInt(b0, b1, b2, b3) {
+  return ((b0 & 0x7f) << 21) | ((b1 & 0x7f) << 14) | ((b2 & 0x7f) << 7) | (b3 & 0x7f);
+}
+
+function decodeId3Text(buf, encoding) {
+  if (!buf || !buf.length) return '';
+  if (encoding === 0) {
+    return buf.toString('latin1').replace(/\0+$/g, '').trim();
+  }
+  if (encoding === 1) {
+    // UTF-16 with BOM
+    if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+      return buf.slice(2).toString('utf16le').replace(/\0+$/g, '').trim();
+    }
+    if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+      const swapped = Buffer.allocUnsafe(buf.length - 2);
+      for (let i = 2; i + 1 < buf.length; i += 2) {
+        swapped[i - 2] = buf[i + 1];
+        swapped[i - 1] = buf[i];
+      }
+      return swapped.toString('utf16le').replace(/\0+$/g, '').trim();
+    }
+    return buf.toString('utf16le').replace(/\0+$/g, '').trim();
+  }
+  if (encoding === 2) {
+    // UTF-16BE without BOM
+    const swapped = Buffer.allocUnsafe(buf.length - (buf.length % 2));
+    for (let i = 0; i + 1 < buf.length; i += 2) {
+      swapped[i] = buf[i + 1];
+      swapped[i + 1] = buf[i];
+    }
+    return swapped.toString('utf16le').replace(/\0+$/g, '').trim();
+  }
+  return buf.toString('utf8').replace(/\0+$/g, '').trim();
+}
+
+function saveEmbeddedArtBuffer(absAudioPath, mime, imgBuf) {
+  if (!imgBuf || !imgBuf.length || imgBuf.length > 12 * 1024 * 1024) return '';
+  const ext = /png/i.test(mime) ? '.png' : (/webp/i.test(mime) ? '.webp' : '.jpg');
+  const hash = crypto.createHash('sha1').update(absAudioPath).update(':cover').digest('hex').slice(0, 16);
+  const artDir = path.join(USER_DATA_DIR, 'cover-cache');
+  const outPath = path.join(artDir, `${hash}${ext}`);
+  try {
+    if (!fs.existsSync(outPath)) {
+      fs.mkdirSync(artDir, { recursive: true });
+      fs.writeFileSync(outPath, imgBuf);
+    }
+    const resolved = path.resolve(outPath);
+    localArtMap.set(hash, resolved);
+    artPathToId.set(resolved, hash);
+    return `bc-local://art/${hash}`;
+  } catch {
+    return '';
+  }
+}
+
+function parseId3v2Tags(absPath) {
+  const result = { title: '', artist: '', album: '', trackNum: 0, duration: 0, artUrl: '' };
+  let fd = null;
+  try {
+    fd = fs.openSync(absPath, 'r');
+    const hdr = Buffer.alloc(10);
+    if (fs.readSync(fd, hdr, 0, 10, 0) < 10) return result;
+    if (hdr.toString('ascii', 0, 3) !== 'ID3') return result;
+
+    const major = hdr[3];
+    const flags = hdr[5];
+    const tagSize = synchsafeToInt(hdr[6], hdr[7], hdr[8], hdr[9]);
+    const readLen = Math.min(tagSize, 6 * 1024 * 1024);
+    const body = Buffer.alloc(readLen);
+    const bytesRead = fs.readSync(fd, body, 0, readLen, 10);
+    if (bytesRead <= 0) return result;
+
+    let pos = 0;
+    if (flags & 0x40) {
+      // Skip extended header
+      if (major === 3 && pos + 4 <= bytesRead) {
+        const extSize = body.readUInt32BE(pos);
+        pos += 4 + extSize;
+      } else if (major === 4 && pos + 4 <= bytesRead) {
+        const extSize = synchsafeToInt(body[pos], body[pos + 1], body[pos + 2], body[pos + 3]);
+        pos += extSize;
+      }
+    }
+
+    let bestArt = null; // { rank, mime, data }
+    while (pos + 10 <= bytesRead) {
+      let frameId = '';
+      let frameSize = 0;
+      let frameFlags = 0;
+      let hdrLen = 10;
+
+      if (major === 2) {
+        if (pos + 6 > bytesRead) break;
+        frameId = body.toString('ascii', pos, pos + 3);
+        frameSize = (body[pos + 3] << 16) | (body[pos + 4] << 8) | body[pos + 5];
+        hdrLen = 6;
+      } else {
+        frameId = body.toString('ascii', pos, pos + 4);
+        frameFlags = body.readUInt16BE(pos + 8);
+        frameSize = major === 4
+          ? synchsafeToInt(body[pos + 4], body[pos + 5], body[pos + 6], body[pos + 7])
+          : body.readUInt32BE(pos + 4);
+      }
+
+      if (!/^[A-Z0-9]{3,4}$/.test(frameId) || frameSize <= 0 || pos + hdrLen + frameSize > bytesRead) break;
+      const payload = body.slice(pos + hdrLen, pos + hdrLen + frameSize);
+      pos += hdrLen + frameSize;
+
+      // Skip compressed/encrypted frames for safety
+      if (major >= 3 && (frameFlags & 0x000c)) continue;
+
+      if (frameId === 'TIT2' || frameId === 'TT2') {
+        result.title = decodeId3Text(payload.slice(1), payload[0]);
+      } else if (frameId === 'TPE1' || frameId === 'TP1') {
+        result.artist = decodeId3Text(payload.slice(1), payload[0]);
+      } else if (frameId === 'TALB' || frameId === 'TAL') {
+        result.album = decodeId3Text(payload.slice(1), payload[0]);
+      } else if (frameId === 'TRCK' || frameId === 'TRK') {
+        const rawTrk = decodeId3Text(payload.slice(1), payload[0]);
+        const n = parseInt(rawTrk.split('/')[0], 10);
+        if (Number.isFinite(n) && n > 0) result.trackNum = n;
+      } else if (frameId === 'TLEN') {
+        const ms = parseInt(decodeId3Text(payload.slice(1), payload[0]), 10);
+        if (Number.isFinite(ms) && ms > 0) result.duration = ms / 1000;
+      } else if (frameId === 'APIC' || frameId === 'PIC') {
+        const enc = payload[0];
+        let p = 1;
+        let mime = 'image/jpeg';
+        if (frameId === 'PIC') {
+          const fmt = payload.slice(p, p + 3).toString('ascii').toUpperCase();
+          mime = fmt === 'PNG' ? 'image/png' : 'image/jpeg';
+          p += 3;
+        } else {
+          const nul = payload.indexOf(0, p);
+          if (nul === -1) continue;
+          mime = payload.slice(p, nul).toString('ascii') || 'image/jpeg';
+          p = nul + 1;
+        }
+        const picType = payload[p] ?? 0;
+        p += 1;
+        if (enc === 1 || enc === 2) {
+          while (p + 1 < payload.length && !(payload[p] === 0 && payload[p + 1] === 0)) p += 2;
+          p += 2;
+        } else {
+          const nul2 = payload.indexOf(0, p);
+          p = nul2 === -1 ? payload.length : nul2 + 1;
+        }
+        if (p < payload.length) {
+          const rank = picType === 3 ? 2 : (picType === 0 ? 1 : 0);
+          if (!bestArt || rank > bestArt.rank) {
+            bestArt = { rank, mime, data: payload.slice(p) };
+          }
+        }
+      }
+    }
+
+    if (bestArt) {
+      result.artUrl = saveEmbeddedArtBuffer(absPath, bestArt.mime, bestArt.data);
+    }
+  } catch {
+    // ignore malformed ID3
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+  return result;
+}
+
+function parseFlacPictureBlock(buf, absPath) {
+  if (buf.length < 32) return '';
+  let off = 0;
+  const picType = buf.readUInt32BE(off); off += 4;
+  const mimeLen = buf.readUInt32BE(off); off += 4;
+  if (off + mimeLen + 20 > buf.length) return '';
+  const mime = buf.slice(off, off + mimeLen).toString('ascii') || 'image/jpeg';
+  off += mimeLen;
+  const descLen = buf.readUInt32BE(off); off += 4;
+  off += descLen + 16; // width, height, depth, colors
+  if (off + 4 > buf.length) return '';
+  const dataLen = buf.readUInt32BE(off); off += 4;
+  if (off + dataLen > buf.length) return '';
+  if (picType !== 3 && picType !== 0) return '';
+  return saveEmbeddedArtBuffer(absPath, mime, buf.slice(off, off + dataLen));
+}
+
+function parseVorbisComments(buf, result, absPath) {
+  if (buf.length < 8) return;
+  let off = 0;
+  const vendorLen = buf.readUInt32LE(off); off += 4;
+  if (off + vendorLen + 4 > buf.length) return;
+  off += vendorLen;
+  const count = buf.readUInt32LE(off); off += 4;
+
+  let bestArtUrl = result.artUrl || '';
+  for (let i = 0; i < count && off + 4 <= buf.length; i++) {
+    const len = buf.readUInt32LE(off); off += 4;
+    if (off + len > buf.length) break;
+    const entry = buf.slice(off, off + len).toString('utf8');
+    off += len;
+    const eq = entry.indexOf('=');
+    if (eq === -1) continue;
+    const key = entry.slice(0, eq).toUpperCase();
+    const val = entry.slice(eq + 1).trim();
+    if (!val) continue;
+    if (key === 'TITLE' && !result.title) result.title = val;
+    else if ((key === 'ARTIST' || key === 'ALBUMARTIST') && !result.artist) result.artist = val;
+    else if (key === 'ALBUM' && !result.album) result.album = val;
+    else if ((key === 'TRACKNUMBER' || key === 'TRACK') && !result.trackNum) {
+      const n = parseInt(val.split('/')[0], 10);
+      if (Number.isFinite(n) && n > 0) result.trackNum = n;
+    } else if (key === 'METADATA_BLOCK_PICTURE' && !bestArtUrl) {
+      try {
+        const picBuf = Buffer.from(val, 'base64');
+        const url = parseFlacPictureBlock(picBuf, absPath);
+        if (url) bestArtUrl = url;
+      } catch {}
+    }
+  }
+  if (bestArtUrl) result.artUrl = bestArtUrl;
+}
+
+function parseFlacTags(absPath) {
+  const result = { title: '', artist: '', album: '', trackNum: 0, duration: 0, artUrl: '' };
+  let fd = null;
+  try {
+    fd = fs.openSync(absPath, 'r');
+    const hdr = Buffer.alloc(4);
+    if (fs.readSync(fd, hdr, 0, 4, 0) < 4 || hdr.toString('ascii') !== 'fLaC') return result;
+
+    let pos = 4;
+    while (true) {
+      const bh = Buffer.alloc(4);
+      if (fs.readSync(fd, bh, 0, 4, pos) < 4) break;
+      const isLast = (bh[0] & 0x80) !== 0;
+      const blockType = bh[0] & 0x7f;
+      const blockLen = (bh[1] << 16) | (bh[2] << 8) | bh[3];
+      pos += 4;
+
+      if (blockType === 0 && blockLen >= 18) {
+        // STREAMINFO
+        const si = Buffer.alloc(18);
+        if (fs.readSync(fd, si, 0, 18, pos) === 18) {
+          const sampleRate = (si[10] << 12) | (si[11] << 4) | ((si[12] >> 4) & 0x0f);
+          const totalSamplesHi = si[13] & 0x0f;
+          const totalSamplesLo = si.readUInt32BE(14);
+          const totalSamples = totalSamplesHi * 0x100000000 + totalSamplesLo;
+          if (sampleRate > 0 && totalSamples > 0) {
+            result.duration = totalSamples / sampleRate;
+          }
+        }
+      } else if (blockType === 4 && blockLen > 0 && blockLen <= 4 * 1024 * 1024) {
+        const vc = Buffer.alloc(blockLen);
+        if (fs.readSync(fd, vc, 0, blockLen, pos) === blockLen) {
+          parseVorbisComments(vc, result, absPath);
+        }
+      } else if (blockType === 6 && !result.artUrl && blockLen > 0 && blockLen <= 12 * 1024 * 1024) {
+        const pic = Buffer.alloc(blockLen);
+        if (fs.readSync(fd, pic, 0, blockLen, pos) === blockLen) {
+          result.artUrl = parseFlacPictureBlock(pic, absPath);
+        }
+      }
+
+      pos += blockLen;
+      if (isLast) break;
+    }
+  } catch {
+    // ignore malformed FLAC
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+  return result;
+}
+
+function parseOggVorbisTags(absPath) {
+  const result = { title: '', artist: '', album: '', trackNum: 0, duration: 0, artUrl: '' };
+  let fd = null;
+  try {
+    const stat = fs.statSync(absPath);
+    const readSize = Math.min(stat.size, 256 * 1024);
+    fd = fs.openSync(absPath, 'r');
+    const buf = Buffer.alloc(readSize);
+    const n = fs.readSync(fd, buf, 0, readSize, 0);
+    if (n < 64) return result;
+
+    // Locate Vorbis comment header packet ("\x03vorbis") inside initial pages
+    const marker = Buffer.from('\x03vorbis', 'latin1');
+    const idx = buf.indexOf(marker);
+    if (idx !== -1 && idx + 7 < n) {
+      parseVorbisComments(buf.slice(idx + 7, n), result, absPath);
+    }
+  } catch {
+    // ignore
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+  return result;
+}
+
+function readEmbeddedAudioMetadata(absPath) {
+  const ext = path.extname(absPath).toLowerCase();
+  if (ext === '.flac') return parseFlacTags(absPath);
+  if (ext === '.ogg' || ext === '.oga') return parseOggVorbisTags(absPath);
+  if (ext === '.mp3' || ext === '.wav' || ext === '.aiff') return parseId3v2Tags(absPath);
+  return { title: '', artist: '', album: '', trackNum: 0, duration: 0, artUrl: '' };
+}
+
 function parseLocalFilenameMetadata(absPath, overrideTitle, overrideDuration) {
   const ext = path.extname(absPath).toLowerCase();
   const format = ext.replace(/^\./, '').toUpperCase() || 'AUDIO';
@@ -713,14 +1030,19 @@ function parseLocalFilenameMetadata(absPath, overrideTitle, overrideDuration) {
       : albumFolder || 'Local Artist';
   }
 
+  const tags = readEmbeddedAudioMetadata(absPath);
+  const siblingArt = getOrCreateArtUrlForDir(parentDir);
+
   return {
-    title: overrideTitle || title || baseName,
-    artist,
-    albumTitle: albumFolder || 'Local Files',
-    trackNum,
-    duration: Number.isFinite(overrideDuration) && overrideDuration > 0 ? overrideDuration : 0,
+    title: overrideTitle || tags.title || title || baseName,
+    artist: tags.artist || artist,
+    albumTitle: tags.album || albumFolder || 'Local Files',
+    trackNum: tags.trackNum || trackNum,
+    duration: (Number.isFinite(overrideDuration) && overrideDuration > 0)
+      ? overrideDuration
+      : (tags.duration || 0),
     format,
-    artUrl: getOrCreateArtUrlForDir(parentDir)
+    artUrl: tags.artUrl || siblingArt
   };
 }
 
@@ -1653,7 +1975,8 @@ function createDeckWindow() {
       preload: path.join(__dirname, 'deck-preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: false,
+      backgroundThrottling: false
     }
   });
 
@@ -2278,13 +2601,23 @@ function registerIpc() {
 
   ipcMain.handle('deck:pick-audio-files', async () => {
     const res = await dialog.showOpenDialog(getDialogParent(), {
-      title: 'Add Local Audio Files or Folders',
+      title: 'Add Local Audio Files',
       defaultPath: path.join(app.getPath('home'), 'Music'),
       properties: ['openFile', 'multiSelections'],
       filters: [
         { name: 'Audio Files', extensions: ['mp3', 'flac', 'ogg', 'oga', 'opus', 'wav', 'm4a', 'aac', 'webm'] },
         { name: 'All Files', extensions: ['*'] }
       ]
+    });
+    if (res.canceled || !res.filePaths.length) return [];
+    return buildLocalTracksFromPaths(res.filePaths);
+  });
+
+  ipcMain.handle('deck:pick-audio-folder', async () => {
+    const res = await dialog.showOpenDialog(getDialogParent(), {
+      title: 'Add Music Folder',
+      defaultPath: path.join(app.getPath('home'), 'Music'),
+      properties: ['openDirectory', 'multiSelections']
     });
     if (res.canceled || !res.filePaths.length) return [];
     return buildLocalTracksFromPaths(res.filePaths);
@@ -2450,7 +2783,10 @@ if (gotSingleLock) {
       autoHideMenuBar: true,
       title: 'Bandcamp',
       icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
-      webPreferences: getSharedWebPreferences()
+      webPreferences: {
+        ...getSharedWebPreferences(),
+        backgroundThrottling: false
+      }
     });
 
     mainWindow.on('restore', () => {

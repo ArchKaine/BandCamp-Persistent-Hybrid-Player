@@ -1,6 +1,6 @@
 {
   "name": "bandcamp-hybrid-desktop",
-  "version": "3.2.1",
+  "version": "3.3.1",
   "desktopName": "io.github.archkaine.BandcampPlayer.desktop",
   "description": "Bandcamp Hybrid Studio Deck v3.2 \u2014 frameless Linux desktop music player with 10-band EQ, spectrum/oscilloscope, local FLAC/MP3 playback, M3U playlists, auto-detected & auto-installable projectM (4.x builder, Nobara RPM, Flatpak, Steam), and Bandcamp bridge",
   "main": "main.js",

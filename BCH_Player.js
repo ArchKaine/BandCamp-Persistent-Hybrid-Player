@@ -1341,7 +1341,7 @@
   function saveState(force = false, handingOff = false) {
     if (!state || !state.tracks?.length) return;
     const now = Date.now();
-    if (!force && now - lastPersistSaveAt < 3500) return;
+    if (!force && now - lastPersistSaveAt < 7000) return;
     lastPersistSaveAt = now;
 
     state.updatedAt = now;
