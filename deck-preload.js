@@ -65,6 +65,9 @@ contextBridge.exposeInMainWorld('deckBridge', {
   },
   importM3u: () => ipcRenderer.invoke('deck:import-m3u'),
   exportM3u: (tracks, defaultName) => ipcRenderer.invoke('deck:export-m3u', { tracks, defaultName }),
+  readLyrics: (filePath) => ipcRenderer.invoke('deck:read-lyrics', filePath),
+  importWsz: (filePath) => ipcRenderer.invoke('deck:import-wsz', filePath),
+  importEqf: (filePath) => ipcRenderer.invoke('deck:import-eqf', filePath),
 
   // Bandcamp helpers (play-count beacon + expired token refresh)
   pingPlayStat: (track) => ipcRenderer.send('deck:ping-play-stat', track),

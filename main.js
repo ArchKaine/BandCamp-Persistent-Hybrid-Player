@@ -2944,6 +2944,191 @@ function registerIpc() {
     }
   });
 
+  // --- Lyrics, Winamp .wsz Skin, and Winamp .eqf EQ Preset Handlers ---
+  const runPyJson = (script, args = []) => new Promise((resolve, reject) => {
+    const { execFile } = require('node:child_process');
+    const pyBin = process.platform === 'win32' ? 'python' : 'python3';
+    execFile(pyBin, ['-c', script, ...args], { maxBuffer: 8 * 1024 * 1024, timeout: 10000 }, (err, stdout, stderr) => {
+      if (err) return reject(new Error(stderr || err.message));
+      try { resolve(JSON.parse(stdout || '{}')); }
+      catch (e) { reject(new Error(`Invalid JSON from python: ${e.message}`)); }
+    });
+  });
+
+  const parseLrcLines = (rawText) => {
+    const lines = [];
+    const re = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+    for (const rawLine of String(rawText || '').split(/\r?\n/)) {
+      const times = [];
+      let m;
+      re.lastIndex = 0;
+      while ((m = re.exec(rawLine)) !== null) {
+        const min = parseInt(m[1], 10);
+        const sec = parseInt(m[2], 10);
+        const frac = m[3] ? parseInt(m[3].padEnd(3, '0').slice(0, 3), 10) / 1000 : 0;
+        times.push(min * 60 + sec + frac);
+      }
+      if (!times.length) continue;
+      const text = rawLine.replace(re, '').trim();
+      for (const t of times) lines.push({ time: t, text });
+    }
+    lines.sort((a, b) => a.time - b.time);
+    return lines;
+  };
+
+  ipcMain.handle('deck:read-lyrics', async (_event, filePath) => {
+    if (!filePath || typeof filePath !== 'string' || !fs.existsSync(filePath)) {
+      return { ok: false, text: '', synced: [], source: '' };
+    }
+    try {
+      const ext = path.extname(filePath);
+      const lrcPath = ext ? filePath.slice(0, -ext.length) + '.lrc' : `${filePath}.lrc`;
+      if (fs.existsSync(lrcPath)) {
+        const raw = fs.readFileSync(lrcPath, 'utf8');
+        const synced = parseLrcLines(raw);
+        if (raw.trim()) {
+          return { ok: true, source: 'lrc', text: raw.trim(), synced };
+        }
+      }
+    } catch { /* fall through to embedded tags */ }
+
+    const pyLyrics = [
+      'import sys, json',
+      'try:',
+      '    import mutagen',
+      'except Exception:',
+      '    print(json.dumps({"ok": False, "error": "mutagen not installed"})); sys.exit(0)',
+      'p = sys.argv[1]',
+      'text = ""',
+      'try:',
+      '    f = mutagen.File(p)',
+      '    if f is not None and f.tags is not None:',
+      '        tags = f.tags',
+      '        # ID3 USLT frames (MP3 / AIFF / etc.)',
+      '        for k in list(tags.keys()):',
+      '            if str(k).startswith("USLT"):',
+      '                v = tags[k]',
+      '                val = getattr(v, "text", str(v))',
+      '                if val: text = str(val); break',
+      '        # Vorbis / FLAC / Opus / WMA / MP4',
+      '        if not text:',
+      '            for key in ("lyrics", "LYRICS", "unsyncedlyrics", "UNSYNCEDLYRICS", "syncedlyrics", "\\xa9lyr", "WM/Lyrics"):',
+      '                if key in tags:',
+      '                    v = tags[key]',
+      '                    if isinstance(v, list): v = "\\n".join(str(x) for x in v if x)',
+      '                    if str(v).strip(): text = str(v); break',
+      'except Exception as e:',
+      '    print(json.dumps({"ok": False, "error": str(e)})); sys.exit(0)',
+      'print(json.dumps({"ok": bool(text.strip()), "text": text.strip()}))'
+    ].join('\n');
+
+    try {
+      const res = await runPyJson(pyLyrics, [filePath]);
+      if (res.ok && res.text) {
+        const synced = parseLrcLines(res.text);
+        return { ok: true, source: synced.length ? 'embedded-lrc' : 'embedded', text: res.text, synced };
+      }
+    } catch { /* ignore */ }
+    return { ok: false, text: '', synced: [], source: '' };
+  });
+
+  ipcMain.handle('deck:import-wsz', async (_event, inputPath) => {
+    let filePath = typeof inputPath === 'string' ? inputPath : '';
+    if (!filePath) {
+      const res = await dialog.showOpenDialog(getDialogParent(), {
+        title: 'Import Winamp Skin (.wsz)',
+        filters: [
+          { name: 'Winamp Skins', extensions: ['wsz', 'zip'] },
+          { name: 'All Files', extensions: ['*'] }
+        ],
+        properties: ['openFile']
+      });
+      if (res.canceled || !res.filePaths.length) return { ok: false, canceled: true };
+      filePath = res.filePaths[0];
+    }
+    if (!fs.existsSync(filePath)) return { ok: false, error: 'Skin file not found.' };
+
+    const pyWsz = [
+      'import sys, json, zipfile, re',
+      'p = sys.argv[1]',
+      'pledit = {}; vis = []',
+      'with zipfile.ZipFile(p, "r") as z:',
+      '    names = z.namelist()',
+      '    def find_file(target):',
+      '        t = target.lower()',
+      '        for n in names:',
+      '            if n.lower().split("/")[-1] == t: return n',
+      '        return None',
+      '    pf = find_file("pledit.txt")',
+      '    if pf:',
+      '        raw = z.read(pf).decode("latin-1", errors="ignore")',
+      '        for line in raw.splitlines():',
+      '            m = re.match(r"^\\s*([A-Za-z]+)\\s*=\\s*(.+?)\\s*$", line)',
+      '            if m: pledit[m.group(1).lower()] = m.group(2).strip()',
+      '    vf = find_file("viscolor.txt")',
+      '    if vf:',
+      '        raw = z.read(vf).decode("latin-1", errors="ignore")',
+      '        for line in raw.splitlines():',
+      '            m = re.match(r"^\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})", line)',
+      '            if m:',
+      '                r, g, b = [max(0, min(255, int(x))) for x in m.groups()]',
+      '                vis.append(f"#{r:02x}{g:02x}{b:02x}")',
+      'print(json.dumps({"ok": True, "pledit": pledit, "visColors": vis}))'
+    ].join('\n');
+
+    try {
+      const data = await runPyJson(pyWsz, [filePath]);
+      const name = path.basename(filePath, path.extname(filePath));
+      return { ok: true, name, filePath, pledit: data.pledit || {}, visColors: data.visColors || [] };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) };
+    }
+  });
+
+  ipcMain.handle('deck:import-eqf', async (_event, inputPath) => {
+    let filePath = typeof inputPath === 'string' ? inputPath : '';
+    if (!filePath) {
+      const res = await dialog.showOpenDialog(getDialogParent(), {
+        title: 'Import Winamp EQ Preset (.eqf)',
+        filters: [
+          { name: 'Winamp EQ Presets', extensions: ['eqf'] },
+          { name: 'All Files', extensions: ['*'] }
+        ],
+        properties: ['openFile']
+      });
+      if (res.canceled || !res.filePaths.length) return { ok: false, canceled: true };
+      filePath = res.filePaths[0];
+    }
+    if (!fs.existsSync(filePath)) return { ok: false, error: 'EQF file not found.' };
+
+    try {
+      const buf = fs.readFileSync(filePath);
+      const header = buf.subarray(0, 31).toString('latin1');
+      if (!header.startsWith('Winamp EQ library file v1.1')) {
+        return { ok: false, error: 'Not a valid Winamp .eqf v1.1 file.' };
+      }
+      const presets = [];
+      const fallbackName = path.basename(filePath, path.extname(filePath));
+      const byteToDb = (b) => {
+        const clamped = Math.max(0, Math.min(63, b));
+        return Math.round(((31.5 - clamped) / 31.5) * 12 * 10) / 10;
+      };
+      for (let off = 31; off + 268 <= buf.length; off += 268) {
+        const nameBuf = buf.subarray(off, off + 257);
+        const nul = nameBuf.indexOf(0);
+        const rawName = (nul >= 0 ? nameBuf.subarray(0, nul) : nameBuf).toString('latin1').trim();
+        const bands = [];
+        for (let i = 0; i < 10; i++) bands.push(byteToDb(buf[off + 257 + i]));
+        const preamp = byteToDb(buf[off + 267]);
+        presets.push({ name: rawName || fallbackName, preamp, bands });
+      }
+      if (!presets.length) return { ok: false, error: 'No EQ presets found inside file.' };
+      return { ok: true, presets };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) };
+    }
+  });
+
   ipcMain.handle('deck:export-m3u', async (_event, { tracks, defaultName }) => {
     if (!Array.isArray(tracks) || !tracks.length) return { ok: false };
     const safeName = String(defaultName || 'bandcamp-queue').replace(/[^a-z0-9._-]+/gi, '_') + '.m3u8';

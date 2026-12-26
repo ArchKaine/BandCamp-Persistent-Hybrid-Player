@@ -165,6 +165,8 @@
           <button class="toggle-btn" id="eq-toggle-btn" title="Toggle 10-band Equalizer (E)">EQ</button>
           <button class="toggle-btn active" id="queue-toggle-btn" title="Toggle Playlist Drawer (L)">QUEUE</button>
           <button class="toggle-btn" id="library-toggle-btn" title="Toggle Media Library (Ctrl+L)">LIBRARY</button>
+          <button class="toggle-btn" id="lyrics-toggle-btn" title="Toggle Lyrics Drawer (Ctrl+Y)">LYRICS</button>
+          <button class="toggle-btn" id="wsz-skin-btn" title="Import Winamp .wsz Skin (Right-click to reset)">SKIN</button>
           <button class="toggle-btn pm-btn" id="pm-toggle-btn" title="Launch / Close projectM visualizer (Ctrl+Alt+V)">
             <span class="pm-dot" id="pm-dot"></span>
             <span>projectM</span>
@@ -185,6 +187,7 @@
           <div class="eq-right">
             <button class="mini-pill" id="eq-pin-album-btn" title="Pin current EQ curve to this album (overrides genre Auto-EQ)">Pin Album</button>
             <button class="mini-pill" id="eq-save-preset-btn">Save Preset</button>
+            <button class="mini-pill" id="eq-import-eqf-btn" title="Import Winamp .eqf EQ preset file">Import .eqf</button>
             <button class="mini-pill" id="eq-del-preset-btn" title="Delete custom preset" hidden>Delete</button>
             <button class="mini-pill" id="eq-flat-btn">Flat</button>
             <label class="mini-pill" title="Crossfade duration between tracks (0 = gapless/cut)">XF <input id="eq-xfade-range" type="range" min="0" max="10" step="0.5" value="0" style="width:54px;vertical-align:middle;" /><span id="eq-xfade-val">0s</span></label>
@@ -228,6 +231,21 @@
         </div>
       </section>
           <section class="library-panel" id="library-panel" hidden></section>
+          <section class="lyrics-panel" id="lyrics-panel" hidden>
+            <div class="lyrics-header">
+              <div class="lyrics-title-wrap">
+                <span class="lyrics-track" id="lyrics-track-title">No track loaded</span>
+                <span class="lyrics-badge" id="lyrics-source-badge"></span>
+              </div>
+              <div class="lyrics-actions">
+                <button class="mini-pill" id="lyrics-refresh-btn" title="Re-read lyrics from file">Reload</button>
+                <button class="mini-pill" id="lyrics-close-btn" title="Close Lyrics">✕</button>
+              </div>
+            </div>
+            <div class="lyrics-body" id="lyrics-body">
+              <div class="lyrics-empty">No embedded lyrics or .lrc file found for this track.</div>
+            </div>
+          </section>
     </main>
 
     <!-- Anchored Popovers -->

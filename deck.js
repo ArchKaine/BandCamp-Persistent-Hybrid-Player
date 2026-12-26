@@ -1245,6 +1245,7 @@
         applyAutoEqForTrack(state.tracks[index]);
         syncEqUI();
       }
+      if (typeof refreshLyricsForTrack === 'function') refreshLyricsForTrack(state?.tracks?.[index]);
     }, 0);
     if (!state || !state.tracks?.[index]) return;
     state.currentIndex = index;
@@ -1951,6 +1952,9 @@
     $('eq-toggle-btn').classList.toggle('active', Boolean(deckPrefs.eqOpen));
     $('queue-panel').hidden = !deckPrefs.queueOpen;
     $('queue-toggle-btn').classList.toggle('active', Boolean(deckPrefs.queueOpen));
+    if ($('lyrics-panel')) $('lyrics-panel').hidden = !deckPrefs.lyricsOpen;
+    if ($('lyrics-toggle-btn')) $('lyrics-toggle-btn').classList.toggle('active', Boolean(deckPrefs.lyricsOpen));
+    if (typeof syncSavedWszSkin === 'function') syncSavedWszSkin();
     const mainBody = $('main-body');
     if (mainBody) mainBody.classList.toggle('queue-closed', !deckPrefs.queueOpen);
     if (window.__deckPrefsHydrated && typeof window.__syncLibraryFromPrefs === 'function') {
@@ -2278,6 +2282,254 @@
       renderPanelsAndChrome();
     });
 
+    // --- Winamp .wsz Skin Importer ---
+    let appliedWszKey = '__unset__';
+    const WSZ_VAR_KEYS = [
+      '--bg-root', '--bg-panel', '--bg-elevated', '--bg-inset',
+      '--text', '--text-muted', '--accent', '--accent-tint', '--accent-border'
+    ];
+
+    function parseHexRgb(hex) {
+      const clean = String(hex || '').trim().replace(/^#/, '');
+      if (!/^[0-9a-f]{6}$/i.test(clean)) return null;
+      return [
+        parseInt(clean.slice(0, 2), 16),
+        parseInt(clean.slice(2, 4), 16),
+        parseInt(clean.slice(4, 6), 16)
+      ];
+    }
+
+    function mixHex(hex, targetHex, ratio) {
+      const a = parseHexRgb(hex);
+      const b = parseHexRgb(targetHex);
+      if (!a || !b) return hex;
+      const m = a.map((v, i) => Math.round(v + (b[i] - v) * ratio));
+      return '#' + m.map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0')).join('');
+    }
+
+    function applyWszSkin(skin) {
+      const root = document.documentElement;
+      const btn = $('wsz-skin-btn');
+      if (!skin || typeof skin !== 'object') {
+        for (const k of WSZ_VAR_KEYS) root.style.removeProperty(k);
+        window.__wszVisColors = null;
+        if (btn) {
+          btn.classList.remove('skin-loaded');
+          btn.textContent = 'SKIN';
+          btn.title = 'Import Winamp .wsz Skin (Right-click to reset)';
+        }
+        appliedWszKey = '';
+        return;
+      }
+      const pledit = skin.pledit || {};
+      const vis = Array.isArray(skin.visColors) ? skin.visColors : [];
+      const bg = parseHexRgb(pledit.normalbg) ? pledit.normalbg : (vis[0] || '#12141a');
+      const txt = parseHexRgb(pledit.normal) ? pledit.normal : '#edf0f5';
+      const acc = (parseHexRgb(pledit.current) && pledit.current.toLowerCase() !== bg.toLowerCase())
+        ? pledit.current
+        : (vis[10] || vis[2] || pledit.selectedbg || '#1da0c3');
+      const rgbBg = parseHexRgb(bg) || [18, 20, 26];
+      const lum = (0.299 * rgbBg[0] + 0.587 * rgbBg[1] + 0.114 * rgbBg[2]) / 255;
+      const liftTarget = lum < 0.5 ? '#ffffff' : '#000000';
+      const accRgb = parseHexRgb(acc) || [29, 160, 195];
+
+      root.style.setProperty('--bg-root', bg);
+      root.style.setProperty('--bg-panel', mixHex(bg, liftTarget, 0.06));
+      root.style.setProperty('--bg-elevated', mixHex(bg, liftTarget, 0.12));
+      root.style.setProperty('--bg-inset', mixHex(bg, '#000000', 0.28));
+      root.style.setProperty('--text', txt);
+      root.style.setProperty('--text-muted', mixHex(txt, bg, 0.35));
+      root.style.setProperty('--accent', acc);
+      root.style.setProperty('--accent-tint', `rgba(${accRgb[0]}, ${accRgb[1]}, ${accRgb[2]}, 0.18)`);
+      root.style.setProperty('--accent-border', `rgba(${accRgb[0]}, ${accRgb[1]}, ${accRgb[2]}, 0.48)`);
+      if (typeof activeAccentHex !== 'undefined') activeAccentHex = acc;
+      window.__wszVisColors = vis.length ? vis : null;
+      if (typeof drawEqCurve === 'function') drawEqCurve();
+      if (btn) {
+        btn.classList.add('skin-loaded');
+        btn.textContent = 'SKIN ✓';
+        btn.title = `Winamp Skin: ${skin.name || 'Custom'} (Click to change, Right-click to reset)`;
+      }
+      appliedWszKey = skin.name || 'custom';
+    }
+
+    function syncSavedWszSkin() {
+      const targetKey = deckPrefs.wszSkin ? (deckPrefs.wszSkin.name || 'custom') : '';
+      if (appliedWszKey !== targetKey) applyWszSkin(deckPrefs.wszSkin || null);
+    }
+
+    async function handleImportWsz(filePath = '') {
+      if (!bridge?.importWsz) return;
+      const res = await bridge.importWsz(filePath);
+      if (res?.canceled) return;
+      if (!res?.ok) {
+        showToast(res?.error || 'Could not import .wsz skin');
+        return;
+      }
+      deckPrefs.wszSkin = { name: res.name, pledit: res.pledit, visColors: res.visColors };
+      bridge.saveDeckPrefs({ wszSkin: deckPrefs.wszSkin });
+      applyWszSkin(deckPrefs.wszSkin);
+      showToast(`Applied Winamp skin: ${res.name}`);
+    }
+
+    // --- Winamp .eqf Preset Importer ---
+    async function handleImportEqf(filePath = '') {
+      if (!bridge?.importEqf) return;
+      const res = await bridge.importEqf(filePath);
+      if (res?.canceled) return;
+      if (!res?.ok || !Array.isArray(res.presets) || !res.presets.length) {
+        showToast(res?.error || 'Could not import .eqf preset');
+        return;
+      }
+      eqState.customPresets = eqState.customPresets || {};
+      let lastName = '';
+      for (const p of res.presets) {
+        eqState.customPresets[p.name] = { preamp: Number(p.preamp || 0), bands: [...p.bands] };
+        lastName = p.name;
+      }
+      const chosen = eqState.customPresets[lastName];
+      eqState.preset = lastName;
+      eqState.preamp = chosen.preamp;
+      eqState.bands = [...chosen.bands];
+      eqState.enabled = true;
+      if (typeof applyEqNodes === 'function') applyEqNodes(true);
+      if (typeof syncEqUI === 'function') syncEqUI();
+      if (typeof saveEqState === 'function') saveEqState();
+      else if (typeof persistEqState === 'function') persistEqState();
+      showToast(`Imported ${res.presets.length} EQ preset${res.presets.length > 1 ? 's' : ''} (${lastName})`);
+    }
+
+    // --- Lyrics Drawer (Embedded + Synced .lrc) ---
+    let currentLyricsKey = '';
+    let currentSyncedLyrics = [];
+    let activeLyricIdx = -1;
+
+    function updateActiveLyricLine() {
+      if (!deckPrefs.lyricsOpen || !currentSyncedLyrics.length) return;
+      const now = Number(audio?.currentTime || 0);
+      let idx = -1;
+      for (let i = 0; i < currentSyncedLyrics.length; i++) {
+        if (currentSyncedLyrics[i].time <= now + 0.15) idx = i;
+        else break;
+      }
+      if (idx === activeLyricIdx) return;
+      activeLyricIdx = idx;
+      const body = $('lyrics-body');
+      if (!body) return;
+      body.querySelectorAll('.lyric-line.active').forEach((el) => el.classList.remove('active'));
+      if (idx >= 0) {
+        const el = body.querySelector(`.lyric-line[data-idx="${idx}"]`);
+        if (el) {
+          el.classList.add('active');
+          el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+      }
+    }
+
+    if (typeof audio !== 'undefined' && audio) {
+      audio.addEventListener('timeupdate', updateActiveLyricLine);
+    }
+
+    async function refreshLyricsForTrack(track, force = false) {
+      const body = $('lyrics-body');
+      const titleEl = $('lyrics-track-title');
+      const badgeEl = $('lyrics-source-badge');
+      if (!body || !titleEl) return;
+
+      if (!track) {
+        currentLyricsKey = '';
+        currentSyncedLyrics = [];
+        activeLyricIdx = -1;
+        titleEl.textContent = 'No track loaded';
+        if (badgeEl) badgeEl.textContent = '';
+        body.innerHTML = '<div class="lyrics-empty">Play a local track to view embedded lyrics or sibling .lrc files.</div>';
+        return;
+      }
+
+      const filePath = track.localPath || track.filePath || track.path || '';
+      const key = `${filePath}::${track.artist || ''}::${track.title || ''}`;
+      if (!force && key === currentLyricsKey) return;
+      currentLyricsKey = key;
+      currentSyncedLyrics = [];
+      activeLyricIdx = -1;
+      titleEl.textContent = track.artist ? `${track.artist} — ${track.title || ''}` : (track.title || 'Unknown Track');
+
+      if (!filePath || !bridge?.readLyrics) {
+        if (badgeEl) badgeEl.textContent = '';
+        body.innerHTML = '<div class="lyrics-empty">Lyrics are available for local audio files with embedded tags or sibling .lrc files.</div>';
+        return;
+      }
+
+      body.innerHTML = '<div class="lyrics-empty">Loading lyrics…</div>';
+      const res = await bridge.readLyrics(filePath);
+      if (key !== currentLyricsKey) return;
+
+      if (!res?.ok || !res.text) {
+        if (badgeEl) badgeEl.textContent = '';
+        body.innerHTML = '<div class="lyrics-empty">No embedded lyrics or .lrc file found for this track.</div>';
+        return;
+      }
+
+      if (badgeEl) {
+        badgeEl.textContent = res.source === 'lrc' ? 'SYNCED .LRC' : (res.source === 'embedded-lrc' ? 'EMBEDDED LRC' : 'EMBEDDED');
+      }
+
+      if (Array.isArray(res.synced) && res.synced.length) {
+        currentSyncedLyrics = res.synced;
+        body.innerHTML = '';
+        res.synced.forEach((line, i) => {
+          const div = document.createElement('div');
+          div.className = 'lyric-line';
+          div.dataset.idx = String(i);
+          div.textContent = line.text || '♪';
+          div.title = 'Click to seek to this line';
+          div.addEventListener('click', () => {
+            if (audio && Number.isFinite(line.time)) audio.currentTime = line.time;
+          });
+          body.appendChild(div);
+        });
+        updateActiveLyricLine();
+      } else {
+        const pre = document.createElement('pre');
+        pre.className = 'lyrics-plain';
+        pre.textContent = res.text;
+        body.innerHTML = '';
+        body.appendChild(pre);
+      }
+    }
+
+    $('lyrics-toggle-btn')?.addEventListener('click', () => {
+      deckPrefs.lyricsOpen = !deckPrefs.lyricsOpen;
+      bridge.saveDeckPrefs({ lyricsOpen: deckPrefs.lyricsOpen });
+      renderPanelsAndChrome();
+      if (deckPrefs.lyricsOpen) refreshLyricsForTrack(state?.tracks?.[state.currentIndex], false);
+    });
+    $('lyrics-close-btn')?.addEventListener('click', () => {
+      deckPrefs.lyricsOpen = false;
+      bridge.saveDeckPrefs({ lyricsOpen: false });
+      renderPanelsAndChrome();
+    });
+    $('lyrics-refresh-btn')?.addEventListener('click', () => {
+      refreshLyricsForTrack(state?.tracks?.[state.currentIndex], true);
+    });
+    $('eq-import-eqf-btn')?.addEventListener('click', () => handleImportEqf(''));
+    $('wsz-skin-btn')?.addEventListener('click', () => handleImportWsz(''));
+    $('wsz-skin-btn')?.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (!deckPrefs.wszSkin) return;
+      deckPrefs.wszSkin = null;
+      bridge.saveDeckPrefs({ wszSkin: null });
+      applyWszSkin(null);
+      showToast('Reset to default Studio Deck theme');
+    });
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        $('lyrics-toggle-btn')?.click();
+      }
+    });
+
+
     const onPmToggle = async () => {
       projectmStatus = await bridge.toggleProjectM();
       renderProjectMStatus();
@@ -2555,7 +2807,13 @@
       e.preventDefault();
       const paths = files.map((f) => bridge.getPathForFile(f)).filter(Boolean);
       if (!paths.length) return;
-      const tracks = await bridge.registerDroppedPaths(paths);
+      const wszPaths = paths.filter((p) => /\.wsz$/i.test(p));
+      const eqfPaths = paths.filter((p) => /\.eqf$/i.test(p));
+      const audioPaths = paths.filter((p) => !/\.(wsz|eqf)$/i.test(p));
+      if (wszPaths.length) await handleImportWsz(wszPaths[0]);
+      for (const ep of eqfPaths) await handleImportEqf(ep);
+      if (!audioPaths.length) return;
+      const tracks = await bridge.registerDroppedPaths(audioPaths);
       if (tracks?.length) appendTracks(tracks, true);
       else showToast('No supported audio files found');
     });
