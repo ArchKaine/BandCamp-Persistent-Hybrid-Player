@@ -1,51 +1,42 @@
 # Bandcamp Persistent Hybrid Player
 
-> **A persistent Bandcamp listening experience with a full-featured
-> cross-platform Studio Deck.**
+> **A persistent Bandcamp listening experience with a full-featured cross-platform Studio Deck.**
 
-Bandcamp Persistent Hybrid Player (BCH Player) started life as a
-userscript to keep music playing while browsing Bandcamp. It has since
-grown into a complete desktop listening environment for Linux, Windows,
-and macOS that pairs seamlessly with Bandcamp while also supporting
-local music libraries.
+Bandcamp Persistent Hybrid Player (BCH Player) started life as a userscript to keep music playing while browsing Bandcamp. It has since grown into a complete desktop listening environment for Linux, Windows, and macOS that pairs seamlessly with Bandcamp while also supporting local music libraries.
 
 Use it as:
 
--   **A browser userscript** for persistent Bandcamp playback.
--   **A desktop application** with Studio Deck, Media Library, EQ,
-    ReplayGain, visualizers, local playback, tagging, and more.
+- **A browser userscript** for persistent Bandcamp playback.
+- **A desktop application** with Studio Deck, Media Library, 10-band EQ & DSP, Multi-Tab Queues, ReplayGain, Theater Mode, local playback, transcoding, tagging, and more.
 
 **Current versions**
 
--   **Desktop Studio Deck:** `3.5.0`
--   **Bundled userscript:** `1.6.1`
+- **Desktop Studio Deck:** `3.5.0`
+- **Bundled userscript:** `1.6.1`
 
 ## What it does
 
-BCH Player keeps your music playing while you browse Bandcamp, maintains
-a shared playback state across tabs and the desktop app, and adds the
-kind of features normally found in dedicated desktop music players.
+BCH Player keeps your music playing while you browse Bandcamp, maintains a shared playback state across tabs and the desktop app, and adds the kind of features normally found in dedicated desktop music players.
 
 Highlights include:
 
--   Persistent Bandcamp playback
--   Frameless Studio Deck
--   10-band Equalizer with Genre Auto-EQ
--   Winamp skin (`.wsz`) and preset (`.eqf`) support
--   ReplayGain, gapless playback, and crossfade
--   Embedded and synced lyrics
--   Cached waveform scrubber
--   Built-in visualizers and native projectM support
--   Local music playback
--   M3U playlists
--   Winamp-style Media Library
--   MusicBrainz auto-tagging
--   Automatic file organization
--   Native system media controls
--   Tray integration, notifications, global shortcuts
--   In-app userscript updates
+- Persistent Bandcamp playback
+- Frameless Studio Deck with Windowshade & Theater Mode
+- Multi-Tab Queues with auto-follow, A–B looping, and long-track bookmarks
+- 10-band Equalizer with Genre Auto-EQ, Crossfeed, Mono, and Balance DSP
+- Winamp skin (`.wsz`) and preset (`.eqf`) support
+- ReplayGain, gapless playback, and crossfade
+- Embedded and synced lyrics
+- Cached waveform scrubber
+- Built-in visualizers and native projectM support
+- Local music playback and M3U/M3U8 playlists
+- Winamp-style Media Library with Offline Listening Stats
+- Right-click `ffmpeg` Format Transcoder (Opus, MP3, AAC, FLAC)
+- Regex Batch Tag Cleanup, MusicBrainz auto-tagging, and auto file organization
+- Native system media controls, tray integration, notifications, and global shortcuts
+- In-app userscript updates
 
-------------------------------------------------------------------------
+---
 
 ## Features
 
@@ -74,16 +65,28 @@ Features include:
 
 The desktop application includes a frameless Studio Deck designed for everyday listening. While Bandcamp remains the source for discovery and streaming, Studio Deck provides the controls, playback features, and desktop integration expected from a modern music player.
 
-## Window Modes
+## Window Modes & Theater Mode
 
 Studio Deck adapts to however you like to work.
 
 Available window modes include:
 
-- Always-on-top pinning.
-- Compact Windowshade mode (double-click the title bar).
-- Hide to the system tray or menu bar while playback continues uninterrupted.
-- Automatic window resizing as drawers such as the Media Library are opened or closed.
+- **Always-on-top pinning.**
+- **Compact Windowshade mode** (double-click the title bar).
+- **Theater Mode** (`Shift+T` or click **THEATER** beside **LYRICS**): a distraction-free full-window Now Playing view featuring an ambient blurred album-art backdrop, oversized cover art, a live mirrored visualizer strip, synced interactive scrubber and transport controls, an optional live-synced Lyrics column, and Fullscreen support (`F` to toggle, `Esc` to exit).
+- **Hide to the system tray or menu bar** while playback continues uninterrupted.
+- **Automatic window resizing** as drawers such as the Media Library are opened or closed.
+
+---
+
+## Multi-Tab Queues, Follow Mode, A–B Loop & Bookmarks
+
+Studio Deck goes beyond a single linear playlist:
+
+- **Multi-Tab Queues:** Click **`+`** in the queue tab strip to create independent queues (for example, keeping an album queue separate from a work mix). Double-click any tab title to rename it inline, and switch tabs freely without interrupting active playback. All tabs persist automatically across restarts.
+- **Queue Follow (`◎ Follow`):** Toggle **Follow** in the queue toolbar to automatically keep the currently playing track centered and visible as playback advances.
+- **A–B Looping (`A–B`):** Click **`A–B`** in the metadata bar to mark Loop Point A, click again to mark Point B and loop the highlighted section on the waveform scrubber, and click a third time (or right-click) to clear.
+- **Long-Track Auto-Bookmarks:** Any track 15 minutes or longer (DJ sets, podcasts, live concerts, doom epics) automatically saves your timestamp every 5 seconds and resumes right where you left off the next time you load it, clearing the bookmark once the track finishes.
 
 ---
 
@@ -91,25 +94,22 @@ Available window modes include:
 
 Studio Deck supports classic Winamp skins.
 
-Click **SKIN**, or simply drag and drop any compatible `.wsz` skin onto the deck. BCH Player imports the skin's `pledit.txt` color palette into Studio Deck's CSS theme and applies its 24-color `viscolor.txt` gradient directly to the built-in Spectrum, Mirror, and Oscilloscope visualizers.
-
-Right-click **SKIN** at any time to restore the default appearance.
+Drag and drop any compatible `.wsz` skin directly onto the deck, or manage and restore skins from **Deck Preferences** (`Ctrl+P` / `Cmd+P`). BCH Player imports the skin's `pledit.txt` color palette into Studio Deck's CSS theme and applies its 24-color `viscolor.txt` gradient directly to the built-in Spectrum, Mirror, and Oscilloscope visualizers.
 
 ---
 
-## 10-Band Equalizer & Auto-EQ
+## 10-Band Equalizer, Auto-EQ & DSP
 
-Studio Deck includes a full 10-band equalizer with a built-in soft peak limiter.
+Studio Deck includes a full 10-band equalizer with a built-in soft peak limiter and stereo DSP controls right in the EQ toolbar.
 
 Features include:
 
 - Enable or disable the equalizer instantly.
-- Built-in presets.
-- Unlimited custom presets.
+- **Headphone Crossfeed**, **Mono sum**, and **Stereo Balance** controls.
+- Built-in presets and unlimited custom presets.
 - Per-album EQ pinning.
 - Genre-based Auto-EQ with token-aware multi-genre matching.
-- Custom Auto-EQ overrides.
-- Live Media Library genre lookup.
+- Custom Auto-EQ overrides and live Media Library genre lookup.
 - Import classic Winamp `.eqf` presets using either the import button or drag-and-drop.
 - Export or import complete EQ Packs (`.json`) containing custom presets, album pins, and genre rules.
 
@@ -117,7 +117,7 @@ Features include:
 
 ## Lyrics
 
-Press `Ctrl+Y` (`Cmd+Y` on macOS) or click **LYRICS** beside **LIBRARY** to open the Lyrics Drawer.
+Press `Ctrl+Y` (`Cmd+Y` on macOS) or click **LYRICS** beside **LIBRARY** to open the Lyrics Drawer (or view them full-height inside **Theater Mode**).
 
 Studio Deck reads lyrics from embedded tags including:
 
@@ -138,7 +138,7 @@ When synchronized lyrics are available:
 
 ## Waveform Scrubber
 
-Local audio automatically generates a 140-bar waveform that can be clicked or dragged for precise seeking.
+Local audio automatically generates a 140-bar waveform that can be clicked or dragged for precise seeking, with visual overlays for active A–B loops.
 
 Waveforms are generated using `ffmpeg` when available, with automatic fallback to Chromium's `decodeAudioData()` when it is not.
 
@@ -152,8 +152,7 @@ Studio Deck supports both Track and Album ReplayGain playback modes, allowing yo
 
 Additional playback features include:
 
-- Configurable ReplayGain preamp.
-- Clip prevention.
+- Configurable ReplayGain preamp and clip prevention.
 - Gapless playback.
 - Optional crossfade from 0–10 seconds.
 - Audio output device selection through Deck Preferences (`Ctrl+P` / `Cmd+P`).
@@ -191,9 +190,11 @@ In addition to streaming from Bandcamp, it provides native playback for local mu
 - `.aac`
 - `.webm`
 
-Tracks can be added by dragging and dropping files or folders directly onto the deck, selecting them through the file picker, or importing existing M3U and M3U8 playlists.
+Tracks can be added by dragging and dropping files or folders directly onto the deck, using the **`+ Add ▾`** popover menu in the queue toolbar, or importing existing M3U and M3U8 playlists.
 
 Playlists can also be exported for use with other players.
+
+---
 
 # Media Library & Management
 
@@ -234,52 +235,48 @@ Supported selection methods include:
 - `Ctrl+Click`
 - `Shift+Click`
 
-Click **☷ View** to customize the display.
+Click **☷ View** to customize the display (`Compact`, `Normal`, or `Comfortable`) and toggle individual columns:
 
-Available options include:
-
-- Compact
-- Normal
-- Comfortable
-
-Optional columns can be shown or hidden individually:
-
-- Artist
-- Genre
-- Year
-- Bitrate
-- Duration
-- Format
-- Plays
-- ReplayGain dB
+- Artist, Genre, Year, Bitrate, Duration, Format, Plays, ReplayGain dB
 
 ---
 
-## Tag Editing & Cover Art
+## Offline Listening & Library Stats
 
-Studio Deck includes both individual and batch editing for supported audio formats using **Python 3** and **mutagen**.
+Click **📊 Stats** in the Media Library footer to open a 100% local analytics dashboard powered directly by `library-index.json`—no external accounts or scrobbling required.
 
-Supported formats include:
+Includes:
 
-- MP3
-- FLAC
-- Ogg
-- Opus
-- M4A
+- Library totals (tracks, artists, albums, total runtime, total plays, and heard percentage).
+- Top Artists and Formats/Codecs distribution bars.
+- Top Genres breakdown.
+- Most-Played Tracks (click any track to play immediately) and Recently Played history.
 
-Edit a single track or apply changes across an entire album, artist, or custom multi-track selection.
+---
 
-Supported operations include:
+## Right-Click Format Transcoder (`ffmpeg`)
 
-- Artist
-- Album
-- Album Artist
-- Title
-- Genre
-- Track numbers
-- Disc numbers
-- Year
-- Embedded artwork
+Need portable copies of a FLAC album for your phone or car?
+
+Right-click any Artist, Album, or track selection and choose:
+
+**🔄 Transcode Format (ffmpeg)...**
+
+Features include:
+
+- Built-in presets for **Opus** (160k / 128k VBR), **MP3** (LAME V0 / 320k CBR), **AAC** (256k M4A), and **FLAC** (Lossless).
+- Preserves metadata tags and embedded cover art (MP3, M4A, FLAC).
+- Optional `Artist / Album` subfolder preservation in your chosen output directory.
+- Live progress bar with instant cancellation.
+
+---
+
+## Tag Editing, Cover Art & Regex Batch Tag Cleanup
+
+Studio Deck includes individual editing, batch editing, and regex-powered cleanup for supported audio formats using **Python 3** and **mutagen** (`MP3`, `FLAC`, `Ogg`, `Opus`, `M4A`).
+
+- **Standard & Batch Tag Editor:** Edit Artist, Album, Album Artist, Title, Genre, Track/Disc numbers, Year, and embedded cover art on a single track, an album, an artist, or any multi-track selection.
+- **Regex Batch Tag Cleanup (`✨ Regex Tag Cleanup...`):** Right-click any Artist, Album, or track selection to bulk-clean messy tags with a live before/after diff preview before writing a single byte. Includes one-click presets (**Strip `[FLAC]` / `(24-bit)`**, **Strip leading `01 - ` track numbers**, **Strip `(Remastered)`**, **`_` → Spaces**, **Smart Title Case**, and **Swap Artist ↔ Title**) alongside custom Regex Find/Replace across Title, Artist, Album, Genre, or All fields.
 
 Changes are written directly back to the source files while remaining synchronized with the Queue and Auto-EQ system.
 
@@ -293,21 +290,13 @@ Right-click any album or track selection and choose:
 
 **🔎 Auto-Tag via MusicBrainz...**
 
-Studio Deck searches MusicBrainz, displays matching releases, previews tracklists and cover art, then lets you choose exactly which information should be written back to your files.
-
-Artwork is retrieved through the Cover Art Archive when available.
+Studio Deck searches MusicBrainz, displays matching releases, previews tracklists and cover art, then lets you choose exactly which information should be written back to your files. Artwork is retrieved through the Cover Art Archive when available.
 
 ---
 
 ## Automatic File Organization
 
-Keeping a music library organized shouldn't require dozens of manual renames.
-
-Choose:
-
-**📁 Auto-Organize / Rename Files...**
-
-from any Artist, Album, or track selection to preview a complete reorganization before making changes.
+Choose **📁 Auto-Organize / Rename Files...** from any Artist, Album, or track selection to preview a complete reorganization before making changes.
 
 File and folder names are generated using customizable tokens such as:
 
@@ -315,54 +304,18 @@ File and folder names are generated using customizable tokens such as:
 {artist}/{album}/{track} - {title}
 ```
 
-Features include:
-
-- Preview before committing changes.
-- Automatic conflict detection.
-- Move and rename operations.
-- Automatic Media Library rescan after completion.
+Features include preview before committing, automatic conflict detection, move/rename operations, and automatic Media Library rescan after completion.
 
 ---
 
-## ReplayGain Analysis
+## ReplayGain Analysis, Smart Playlists, M3U & Duplicate Scanner
 
-Calculate Track or Album ReplayGain directly from Studio Deck.
-
-ReplayGain values are written back to supported files, allowing consistent playback both inside BCH Player and in other compatible music players.
-
----
-
-## Smart Playlists
-
-Create dynamic playlists based on your own rules instead of maintaining them by hand.
-
-Smart Playlists update automatically as your library changes, making them ideal for large collections.
+- **ReplayGain Analysis:** Calculate Track or Album ReplayGain directly from Studio Deck and write values back to supported files.
+- **Smart Playlists:** Create rule-based dynamic playlists that update automatically as your library grows.
+- **M3U & M3U8 Management:** Automatically discover playlists inside watched folders, prune missing entries, and import or export playlists.
+- **Duplicate Scanner:** Find redundant copies using either exact file hashes or matching metadata.
 
 ---
-
-## M3U & M3U8 Playlist Management
-
-Studio Deck automatically discovers playlists stored inside your watched folders.
-
-From within the Media Library you can:
-
-- Browse discovered playlists.
-- Remove missing entries.
-- Import existing playlists.
-- Export playlists for use in other players.
-
----
-
-## Duplicate Scanner
-
-Large music collections inevitably accumulate duplicates.
-
-The built-in Duplicate Scanner helps identify them using either:
-
-- Exact file hashes.
-- Matching metadata.
-
-This makes it easy to locate redundant copies while preserving the version you actually want to keep.
 
 # System Integration
 
@@ -376,12 +329,7 @@ BCH Player exposes playback controls and metadata through your platform's native
 - **Windows:** SMTC (System Media Transport Controls)
 - **macOS:** Now Playing
 
-This includes:
-
-- Track title, artist, and album information.
-- Album artwork, including `data:`-encoded artwork for local files so KDE Plasma's Media Player widget and lock screen always display cover art correctly.
-- Live playback position through `setPositionState`.
-- Native play, pause, previous, next, and seek controls.
+This includes track metadata, album artwork (including `data:`-encoded artwork for local files so KDE Plasma's Media Player widget and lock screen display cover art reliably), live playback position through `setPositionState`, and native transport/seek controls.
 
 ---
 
@@ -391,11 +339,8 @@ Studio Deck also provides:
 
 - Dynamic browser tab titles while music is playing.
 - System tray (or menu bar) integration.
-- Desktop notifications.
-- Global keyboard shortcuts.
+- Desktop notifications and global keyboard shortcuts.
 - Automatic sleep blocking while playback is active.
-
-The goal is simple: once playback starts, BCH Player should behave like a desktop music player regardless of whether your music is coming from Bandcamp or your local library.
 
 ---
 
@@ -407,8 +352,6 @@ Studio Deck is available for Linux, Windows, and macOS.
 
 ### Operating System
 
-Supported platforms:
-
 - Linux (tested on Nobara with KDE Plasma under both Wayland and X11)
 - Windows 10 / 11
 - macOS 12+
@@ -419,58 +362,22 @@ A current LTS release of **Node.js** and **npm** is required to run or build the
 
 ### Python & mutagen
 
-Several Media Library features rely on **Python 3** together with the **mutagen** library, including:
+Several Media Library features rely on **Python 3** together with the **mutagen** library, including Media Library indexing, lyrics reading, ReplayGain writing, tag editing, regex tag cleanup, and cover art editing.
 
-- Media Library indexing
-- Lyrics reading
-- ReplayGain writing
-- Tag editing
-- Cover art editing
+Install `mutagen` using your platform's package manager or Python package installer:
 
-Install `mutagen` using your platform's package manager or Python package installer.
-
-#### Linux (Nobara / Fedora)
-
-```bash
-sudo dnf install python3-mutagen
-```
-
-#### Linux (Ubuntu / Debian)
-
-```bash
-sudo apt install python3-mutagen
-```
-
-#### Linux (Arch)
-
-```bash
-sudo pacman -S python-mutagen
-```
-
-#### Windows
-
-Install Python from **python.org**, making sure **Add python.exe to PATH** is enabled during installation, then run:
-
-```bash
-py -m pip install mutagen
-```
-
-#### macOS
-
-```bash
-brew install python
-pip3 install mutagen
-```
-
----
+- **Linux (Nobara / Fedora):** `sudo dnf install python3-mutagen`
+- **Linux (Ubuntu / Debian):** `sudo apt install python3-mutagen`
+- **Linux (Arch):** `sudo pacman -S python-mutagen`
+- **Windows:** Install Python from **python.org** (enable **Add python.exe to PATH**), then run `py -m pip install mutagen`
+- **macOS:** `brew install python && pip3 install mutagen`
 
 ### Optional: FFmpeg
 
-`ffmpeg` is recommended for extremely fast waveform generation, particularly when working with large lossless files.
+`ffmpeg` is recommended for:
 
-If `ffmpeg` is unavailable, BCH Player automatically falls back to Chromium's built-in `decodeAudioData()` implementation.
-
-No additional configuration is required.
+- **Right-click Format Transcoding** (Opus, MP3, AAC, FLAC).
+- **Fast waveform generation**, particularly for large lossless files (automatically falls back to Chromium's `decodeAudioData()` if `ffmpeg` is unavailable).
 
 ---
 
@@ -488,19 +395,8 @@ npm start
 
 Optional commands:
 
-```bash
-npm run install-projectm
-```
-
-Automatically installs and configures projectM where supported.
-
-```bash
-npm run start:x11
-```
-
-Forces X11 instead of Wayland.
-
----
+- `npm run install-projectm` — Automatically installs and configures projectM where supported.
+- `npm run start:x11` — Forces X11 instead of Wayland.
 
 ## Windows
 
@@ -512,8 +408,6 @@ npm start
 ```
 
 If you want to use native projectM visualizations, point **projectmBin** to your projectM executable (Steam or standalone) from the Visualizer Settings dialog (`Alt+V`).
-
----
 
 ## macOS
 
@@ -533,9 +427,7 @@ Additional setup:
 
 # Building Native Installers
 
-Standalone installers can be generated using **electron-builder**.
-
-Artifacts are written to the `dist/` directory.
+Standalone installers can be generated using **electron-builder**. Artifacts are written to the `dist/` directory.
 
 ```bash
 npm install
@@ -550,28 +442,32 @@ Generated packages include:
 - **Windows:** NSIS installer and Portable build
 - **macOS:** DMG and ZIP
 
+---
+
 # Keyboard Shortcuts
 
 Studio Deck is designed to be driven from the keyboard just as easily as the mouse.
 
 | Shortcut | Action |
-|-----------|--------|
+|----------|--------|
 | `Space` | Play / Pause |
 | `[` / `]` | Previous / Next Track |
 | `S` | Toggle Shuffle |
 | `R` | Toggle Repeat |
 | `M` | Mute |
-| `E` | Toggle 10-band Equalizer |
+| `E` | Toggle 10-band Equalizer & DSP |
 | `L` | Toggle Queue Drawer |
 | `Ctrl+L` (`Cmd+L`) | Toggle Media Library |
 | `Ctrl+Y` (`Cmd+Y`) | Toggle Lyrics Drawer |
-| `Ctrl+P` (`Cmd+P`) | Open Deck & Library Preferences |
+| `Shift+T` | Toggle Theater Mode |
+| `F` / `Esc` *(in Theater Mode)* | Toggle Fullscreen / Exit Theater Mode |
+| `Ctrl+P` (`Cmd+P`) | Open Deck, Skin & Library Preferences |
 | `J` | Jump to Current Track |
 | `V` | Cycle Visualizers |
 | `Alt+V` | Open Visualizer & projectM Settings |
 | Drag & Drop `.wsz` | Import Winamp Skin |
 | Drag & Drop `.eqf` | Import Winamp EQ Presets |
-| Right-click **SKIN** | Restore Default Theme |
+| Double-click Queue Tab | Rename Queue Tab |
 | Double-click Title Bar | Toggle Windowshade Mode |
 
 ---
@@ -582,29 +478,11 @@ Studio Deck stores its configuration inside Electron's standard `userData` direc
 
 ## Configuration Locations
 
-**Linux**
-
-```text
-~/.config/bandcamp-hybrid-desktop/
-```
-
-**Windows**
-
-```text
-%APPDATA%\bandcamp-hybrid-desktop\
-```
-
-**macOS**
-
-```text
-~/Library/Application Support/bandcamp-hybrid-desktop/
-```
-
----
+- **Linux:** `~/.config/bandcamp-hybrid-desktop/`
+- **Windows:** `%APPDATA%\bandcamp-hybrid-desktop\`
+- **macOS:** `~/Library/Application Support/bandcamp-hybrid-desktop/`
 
 ## Configuration Files
-
-The following files are maintained automatically by BCH Player.
 
 | File | Purpose |
 |------|---------|
@@ -621,9 +499,7 @@ Most users will never need to edit these files manually, but they're stored in p
 
 # Browser Userscript
 
-Don't need the desktop application?
-
-BCH Player is also available as a standalone userscript that provides persistent playback directly inside your browser.
+Don't need the desktop application? BCH Player is also available as a standalone userscript that provides persistent playback directly inside your browser.
 
 ## Installation
 
@@ -645,9 +521,7 @@ Default playback shortcuts include:
 
 # Privacy
 
-BCH Player is designed to work locally.
-
-It does **not** collect analytics, telemetry, usage statistics, or any other tracking data.
+BCH Player is designed to work locally. It does **not** collect analytics, telemetry, usage statistics, or any other tracking data.
 
 ## Network Access
 
@@ -672,14 +546,11 @@ No MusicBrainz requests are made unless you explicitly invoke Auto-Tag.
 
 Everything else happens entirely on your own machine, including:
 
-- Media Library indexing
-- Lyrics reading
-- Waveform generation
+- Media Library indexing & Offline Listening Stats
+- Format transcoding (`ffmpeg`)
+- Tag editing, Regex batch tag cleanup & cover art editing
+- Lyrics reading & waveform generation
 - ReplayGain analysis
-- Tag editing
-- Cover art editing
-- Duplicate detection
-- File organization
-- Smart Playlist generation
+- Duplicate detection, file organization & Smart Playlist generation
 
 Your music library stays exactly where it belongs: on your computer.
