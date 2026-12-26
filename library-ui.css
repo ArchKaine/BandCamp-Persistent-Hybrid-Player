@@ -164,7 +164,7 @@
 .lib-track-row > * { min-width: 0; }
 .lib-track-row {
   display: grid;
-  grid-template-columns: 1fr 125px 105px 44px 44px 36px 108px;
+  grid-template-columns: var(--lib-track-cols, 1fr 125px 105px 44px 44px 36px 108px);
   align-items: center;
   gap: 6px;
   padding: 4px 8px;
@@ -568,3 +568,166 @@
   filter: brightness(1.1);
 }
 /* === TAG EDITOR OVERHAUL END === */
+
+
+/* --- Library Density, Column Picker, Auto-Organize & MusicBrainz Modals --- */
+.lib-density-compact .lib-track-row { padding: 2px 8px; font-size: 11px; }
+.lib-density-comfortable .lib-track-row { padding: 7px 8px; font-size: 12.5px; }
+
+.lib-view-popover {
+  position: fixed;
+  z-index: 9999;
+  min-width: 210px;
+  background: var(--bg-elevated, #1e222b);
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-md, 8px);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+  padding: 10px 12px;
+  color: var(--text, #edf0f5);
+  font-size: 12px;
+}
+.lib-view-popover h4 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted, #939cad);
+}
+.lib-density-row {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+.lib-density-row button {
+  flex: 1;
+  background: var(--bg-panel, #161920);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  color: var(--text-muted, #939cad);
+  border-radius: 5px;
+  padding: 4px 6px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.lib-density-row button.active {
+  background: var(--accent-tint, rgba(29, 160, 195, 0.2));
+  border-color: var(--accent-border, rgba(29, 160, 195, 0.5));
+  color: var(--text, #edf0f5);
+  font-weight: 600;
+}
+.lib-col-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 0;
+  cursor: pointer;
+}
+
+.lib-tool-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  background: rgba(0, 0, 0, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.lib-tool-modal {
+  width: min(760px, 96vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel, #161920);
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-lg, 12px);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+  color: var(--text, #edf0f5);
+  overflow: hidden;
+}
+.lib-tool-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  background: var(--bg-elevated, #1e222b);
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+.lib-tool-head h3 { margin: 0; font-size: 14px; }
+.lib-tool-body {
+  padding: 14px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.lib-tool-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.lib-tool-input {
+  flex: 1;
+  min-width: 140px;
+  background: var(--bg-inset, #0b0d11);
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14));
+  color: var(--text, #edf0f5);
+  border-radius: 6px;
+  padding: 6px 9px;
+  font-size: 12px;
+}
+.lib-tool-preview {
+  max-height: 280px;
+  overflow-y: auto;
+  background: var(--bg-inset, #0b0d11);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  border-radius: 6px;
+  font-size: 11px;
+  font-family: var(--font-mono, monospace);
+}
+.lib-org-item {
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.05));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.lib-org-item.conflict { background: rgba(239, 68, 68, 0.12); color: #fca5a5; }
+.lib-org-item.unchanged { opacity: 0.5; }
+.lib-mb-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.lib-mb-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  background: var(--bg-elevated, #1e222b);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  border-radius: 7px;
+  cursor: pointer;
+}
+.lib-mb-card:hover, .lib-mb-card.active {
+  border-color: var(--accent-border, rgba(29, 160, 195, 0.55));
+  background: var(--accent-tint, rgba(29, 160, 195, 0.14));
+}
+.lib-mb-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 5px;
+  object-fit: cover;
+  background: var(--bg-inset, #0b0d11);
+  flex-shrink: 0;
+}
+.lib-tool-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 16px;
+  background: var(--bg-elevated, #1e222b);
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}

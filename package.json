@@ -1,17 +1,87 @@
 {
   "name": "bandcamp-hybrid-desktop",
-  "version": "3.3.1",
+  "version": "3.5.0",
   "desktopName": "io.github.archkaine.BandcampPlayer.desktop",
-  "description": "Bandcamp Hybrid Studio Deck v3.2 \u2014 frameless Linux desktop music player with 10-band EQ, spectrum/oscilloscope, local FLAC/MP3 playback, M3U playlists, auto-detected & auto-installable projectM (4.x builder, Nobara RPM, Flatpak, Steam), and Bandcamp bridge",
+  "description": "OmniDeck Studio \u2014 cross-platform (Linux, Windows, macOS) frameless music player with 10-band EQ & DSP, Multi-Tab Queues, Winamp .wsz/.eqf import, Lyrics Drawer, Waveform Scrubber, Theater Mode, Media Library with ffmpeg transcoder, Regex tag cleanup, MusicBrainz auto-tagging, Offline Stats, projectM visualizer, and Bandcamp bridge",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "start:x11": "electron . --ozone-platform=x11",
-    "check": "node --check main.js && node --check preload.js && node --check deck-preload.js && node --check gm-shim.js && node --check deck.js && node --check BCH_Player.js",
+    "check": "node --check main.js && node --check preload.js && node --check deck-preload.js && node --check gm-shim.js && node --check deck.js && node --check library-manager.js && node --check library-ui.js && node --check BCH_Player.js && node --check browser-enhancer.js && node --check prefs-ui.js",
     "install-launcher": "bash ./install-launcher.sh",
-    "install-projectm": "bash ./install-projectm.sh"
+    "install-projectm": "bash ./install-projectm.sh",
+    "dist": "electron-builder",
+    "dist:linux": "electron-builder --linux",
+    "dist:win": "electron-builder --win",
+    "dist:mac": "electron-builder --mac"
   },
   "devDependencies": {
-    "electron": "latest"
+    "electron": "latest",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "io.github.archkaine.BandcampPlayer",
+    "productName": "OmniDeck Studio",
+    "artifactName": "${name}-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "deck-preload.js",
+      "gm-shim.js",
+      "deck.html",
+      "deck.js",
+      "deck.css",
+      "library-manager.js",
+      "library-ui.js",
+      "library-ui.css",
+      "BCH_Player.js",
+      "icon.png",
+      "install-launcher.sh",
+      "install-projectm.sh",
+      "package.json",
+      "browser-enhancer.js",
+      "prefs-ui.js",
+      "prefs-ui.css"
+    ],
+    "linux": {
+      "target": [
+        "AppImage",
+        "rpm"
+      ],
+      "category": "AudioVideo;Audio;Player;",
+      "icon": "icon.png",
+      "desktop": {
+        "entry": {
+          "StartupWMClass": "bandcamp-hybrid-desktop"
+        }
+      }
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.music",
+      "icon": "icon.png"
+    }
+  },
+  "homepage": "https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player",
+  "author": {
+    "name": "ArchKaine",
+    "email": "archkaine@users.noreply.github.com"
   }
 }

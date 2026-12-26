@@ -28,5 +28,21 @@ contextBridge.exposeInMainWorld('__bcDesktopBridge', {
     return () => ipcRenderer.removeListener('bc:playback-mirror', handler);
   },
   sendRemoteCommand: (cmd) => ipcRenderer.send('bc:remote-command', cmd),
-  installUpdate: (url) => ipcRenderer.invoke('bc:install-update', url)
+  installUpdate: (url) => ipcRenderer.invoke('bc:install-update', url),
+  navBack: () => ipcRenderer.send('bc:nav-back'),
+  navForward: () => ipcRenderer.send('bc:nav-forward'),
+  navReload: () => ipcRenderer.send('bc:nav-reload'),
+  navGo: (url) => ipcRenderer.send('bc:nav-go', url),
+  getNavState: () => ipcRenderer.invoke('bc:nav-state'),
+  focusDeck: () => ipcRenderer.send('bc:focus-deck'),
+  getBrowserPrefs: () => ipcRenderer.invoke('bc:get-browser-prefs'),
+  setBrowserDarkMode: (enabled) => ipcRenderer.invoke('bc:set-browser-dark-mode', enabled),
+  lookupLocalAlbums: (items) => ipcRenderer.invoke('lib:lookup-local-albums', items),
+  playLocalPaths: (paths, mode) => ipcRenderer.send('bc:play-local-paths', { paths, mode }),
+  unzipToMusic: (zipPath) => ipcRenderer.invoke('lib:unzip-to-music', { zipPath }),
+  onDownloadZipDetected: (cb) => {
+    const handler = (_event, payload) => cb(payload);
+    ipcRenderer.on('bc:download-zip-detected', handler);
+    return () => ipcRenderer.removeListener('bc:download-zip-detected', handler);
+  }
 });

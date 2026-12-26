@@ -1302,6 +1302,334 @@ class LibraryManager {
     ipcMain.handle('lib:write-tags-batch', (_e, payload) => this.writeTagsBatch(payload));
     ipcMain.handle('lib:calc-replaygain', (_e, opts) => this.calculateReplayGain(opts || {}));
     ipcMain.handle('lib:cancel-replaygain', () => this.cancelReplayGain());
+    // --- Auto-Organize / Batch Rename Files ---
+    const sanitizeSegment = (val, fallback = 'Unknown') => {
+      const cleaned = String(val || '')
+        .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+        .replace(/\s+/g, ' ')
+        .replace(/^\.+|\.+$/g, '')
+        .trim();
+      return cleaned || fallback;
+    };
+
+    const getTrackRecordByPath = (p) => {
+      const store = this.index?.tracks || this.data?.tracks || this.tracks;
+      if (!store || !p) return null;
+      if (store instanceof Map) return store.get(p) || null;
+      if (Array.isArray(store)) return store.find((t) => t && t.path === p) || null;
+      if (typeof store === 'object') return store[p] || null;
+      return null;
+    };
+
+    const getDefaultOrganizeBase = (filePaths) => {
+      const dirs = this.index?.watchDirs || this.data?.watchDirs || this.watchDirs || [];
+      if (Array.isArray(dirs) && dirs.length && dirs[0]) return dirs[0];
+      return filePaths.length ? path.dirname(filePaths[0]) : app.getPath('music');
+    };
+
+    const buildOrganizePlan = (filePaths, pattern, baseDir) => {
+      const root = (baseDir && typeof baseDir === 'string' && baseDir.trim())
+        ? baseDir.trim()
+        : getDefaultOrganizeBase(filePaths);
+      const tpl = String(pattern || '{artist}/{album}/{track} - {title}').trim();
+      const seenTargets = new Set();
+      const items = [];
+
+      for (const src of filePaths) {
+        if (!src || !fs.existsSync(src)) continue;
+        const rec = getTrackRecordByPath(src) || {};
+        const ext = path.extname(src);
+        const baseName = path.basename(src, ext);
+        const rawTrackNum = Number(rec.trackNumber || rec.track || 0);
+        const trackStr = rawTrackNum > 0 ? String(rawTrackNum).padStart(2, '0') : '00';
+        const tokens = {
+          artist: sanitizeSegment(rec.artist, 'Unknown Artist'),
+          album: sanitizeSegment(rec.album, 'Unknown Album'),
+          title: sanitizeSegment(rec.title || baseName, baseName),
+          track: trackStr,
+          year: sanitizeSegment(rec.year || '', '0000'),
+          genre: sanitizeSegment((rec.genre || '').split(/[;,/|]/)[0], 'Unknown')
+        };
+        const relRendered = tpl
+          .split(/[\\/]+/)
+          .map((seg) => {
+            const replaced = seg.replace(/\{(artist|album|title|track|year|genre)\}/gi, (_, k) => tokens[k.toLowerCase()] || '');
+            return sanitizeSegment(replaced, 'Track');
+          })
+          .filter(Boolean)
+          .join(path.sep);
+        const dest = path.resolve(root, `${relRendered}${ext}`);
+        const changed = path.resolve(src) !== dest;
+        const conflict = changed && (seenTargets.has(dest.toLowerCase()) || fs.existsSync(dest));
+        seenTargets.add(dest.toLowerCase());
+        items.push({ from: src, to: dest, changed, conflict });
+      }
+      return { ok: true, baseDir: root, items };
+    };
+
+    ipcMain.handle('lib:preview-organize', (_e, { paths, pattern, baseDir }) => {
+      if (!Array.isArray(paths) || !paths.length) return { ok: false, items: [] };
+      return buildOrganizePlan(paths, pattern, baseDir);
+    });
+
+    ipcMain.handle('lib:organize-files', async (_e, { paths, pattern, baseDir }) => {
+      if (!Array.isArray(paths) || !paths.length) return { ok: false, moved: [], skipped: 0, errors: [] };
+      const plan = buildOrganizePlan(paths, pattern, baseDir);
+      const moved = [];
+      const errors = [];
+      let skipped = 0;
+
+      for (const item of plan.items) {
+        if (!item.changed || item.conflict) {
+          skipped += 1;
+          continue;
+        }
+        try {
+          fs.mkdirSync(path.dirname(item.to), { recursive: true });
+          try {
+            fs.renameSync(item.from, item.to);
+          } catch (err) {
+            if (err && err.code === 'EXDEV') {
+              fs.copyFileSync(item.from, item.to);
+              fs.unlinkSync(item.from);
+            } else {
+              throw err;
+            }
+          }
+          moved.push({ from: item.from, to: item.to });
+        } catch (err) {
+          errors.push({ from: item.from, error: String(err?.message || err) });
+        }
+      }
+
+      if (moved.length && typeof this.scanAll === 'function') {
+        try { await this.scanAll(); } catch { /* ignore */ }
+      }
+      return { ok: true, moved, skipped, errors };
+    });
+
+    // --- MusicBrainz & Cover Art Archive Auto-Tagger ---
+    const MB_HEADERS = {
+      'User-Agent': 'BandcampPersistentHybridPlayer/3.4.0 (https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player)',
+      'Accept': 'application/json'
+    };
+
+    ipcMain.handle('lib:mb-search', async (_e, { artist, album, title }) => {
+      try {
+        const parts = [];
+        if (album) parts.push(`release:"${String(album).replace(/"/g, '')}"`);
+        if (artist) parts.push(`artist:"${String(artist).replace(/"/g, '')}"`);
+        if (!parts.length && title) parts.push(`"${String(title).replace(/"/g, '')}"`);
+        if (!parts.length) return { ok: false, error: 'Provide an artist or album name to search.' };
+
+        const q = encodeURIComponent(parts.join(' AND '));
+        const url = `https://musicbrainz.org/ws/2/release/?query=${q}&fmt=json&limit=8`;
+        const resp = await fetch(url, { headers: MB_HEADERS });
+        if (!resp.ok) return { ok: false, error: `MusicBrainz HTTP ${resp.status}` };
+        const json = await resp.json();
+        const releases = (json.releases || []).map((r) => ({
+          id: r.id,
+          title: r.title || '',
+          artist: (r['artist-credit'] || []).map((a) => `${a.name || a.artist?.name || ''}${a.joinphrase || ''}`).join('').trim(),
+          date: r.date || '',
+          year: (r.date || '').slice(0, 4),
+          country: r.country || '',
+          trackCount: r['track-count'] || 0,
+          score: r.score || 0,
+          coverUrl: `https://coverartarchive.org/release/${r.id}/front-250`
+        }));
+        return { ok: true, releases };
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+
+    ipcMain.handle('lib:mb-release-details', async (_e, releaseId) => {
+      if (!releaseId) return { ok: false, error: 'Missing release ID' };
+      try {
+        const url = `https://musicbrainz.org/ws/2/release/${encodeURIComponent(releaseId)}?inc=recordings+artist-credits+genres+tags&fmt=json`;
+        const resp = await fetch(url, { headers: MB_HEADERS });
+        if (!resp.ok) return { ok: false, error: `MusicBrainz HTTP ${resp.status}` };
+        const r = await resp.json();
+        const artist = (r['artist-credit'] || []).map((a) => `${a.name || a.artist?.name || ''}${a.joinphrase || ''}`).join('').trim();
+        const genreList = (r.genres && r.genres.length ? r.genres : (r.tags || []))
+          .sort((a, b) => (b.count || 0) - (a.count || 0))
+          .slice(0, 3)
+          .map((g) => g.name)
+          .filter(Boolean);
+        const tracks = [];
+        let runningNum = 1;
+        for (const medium of (r.media || [])) {
+          for (const tr of (medium.tracks || [])) {
+            tracks.push({
+              number: Number(tr.position || runningNum),
+              title: tr.title || tr.recording?.title || '',
+              lengthMs: tr.length || tr.recording?.length || 0
+            });
+            runningNum += 1;
+          }
+        }
+        return {
+          ok: true,
+          release: {
+            id: r.id,
+            album: r.title || '',
+            artist,
+            year: (r.date || '').slice(0, 4),
+            genre: genreList.join(', '),
+            coverUrl: `https://coverartarchive.org/release/${r.id}/front-500`,
+            tracks
+          }
+        };
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+
+    ipcMain.handle('lib:mb-download-cover', async (_e, releaseId) => {
+      if (!releaseId) return { ok: false, error: 'Missing release ID' };
+      try {
+        const os = require('node:os');
+        const url = `https://coverartarchive.org/release/${encodeURIComponent(releaseId)}/front-500`;
+        const resp = await fetch(url, { headers: MB_HEADERS, redirect: 'follow' });
+        if (!resp.ok) return { ok: false, error: `No cover art found (HTTP ${resp.status})` };
+        const ct = resp.headers.get('content-type') || 'image/jpeg';
+        const ext = ct.includes('png') ? '.png' : (ct.includes('webp') ? '.webp' : '.jpg');
+        const buf = Buffer.from(await resp.arrayBuffer());
+        const outPath = path.join(os.tmpdir(), `bch-mb-cover-${releaseId}${ext}`);
+        fs.writeFileSync(outPath, buf);
+        return { ok: true, filePath: outPath };
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+    // --- Local-Only Browser Lookup ("Owned Locally" Badges) & Downloads Unzipper ---
+    const normMeta = (s) => String(s || '')
+      .toLowerCase()
+      .replace(/\([^)]*(deluxe|remaster|bonus|edition|lp|ep|single)[^)]*\)/gi, '')
+      .replace(/\[[^\]]*\]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+
+    const getAllTracksList = () => {
+      const store = this.index?.tracks || this.data?.tracks || this.tracks;
+      if (!store) return [];
+      if (store instanceof Map) return Array.from(store.values());
+      if (Array.isArray(store)) return store;
+      if (typeof store === 'object') return Object.values(store);
+      return [];
+    };
+
+    ipcMain.handle('lib:lookup-local-albums', (_e, items) => {
+      if (!Array.isArray(items) || !items.length) return {};
+      const all = getAllTracksList();
+      const byExact = new Map();
+      const byAlbumOnly = new Map();
+
+      for (const tr of all) {
+        if (!tr || !tr.path) continue;
+        const a = normMeta(tr.artist);
+        const b = normMeta(tr.album);
+        if (!b) continue;
+        const exactKey = `${a}||${b}`;
+        if (!byExact.has(exactKey)) byExact.set(exactKey, []);
+        byExact.get(exactKey).push(tr);
+        if (!byAlbumOnly.has(b)) byAlbumOnly.set(b, []);
+        byAlbumOnly.get(b).push(tr);
+      }
+
+      const summarize = (list) => {
+        const sorted = [...list].sort((x, y) => (Number(x.trackNumber || 0) - Number(y.trackNumber || 0)) || String(x.path).localeCompare(String(y.path)));
+        const codecs = [...new Set(sorted.map((t) => String(t.codec || path.extname(t.path).slice(1)).toUpperCase()).filter(Boolean))];
+        const preferred = codecs.find((c) => ['FLAC', 'WAV', 'ALAC', 'AIFF'].includes(c)) || codecs[0] || 'LOCAL';
+        return { codec: preferred, count: sorted.length, paths: sorted.map((t) => t.path) };
+      };
+
+      const out = {};
+      for (const it of items) {
+        if (!it || !it.key) continue;
+        const na = normMeta(it.artist);
+        const nb = normMeta(it.album);
+        if (!nb) continue;
+        let match = byExact.get(`${na}||${nb}`);
+        if (!match && !na) {
+          const albMatches = byAlbumOnly.get(nb);
+          if (albMatches && albMatches.length) match = albMatches;
+        }
+        if (match && match.length) out[it.key] = summarize(match);
+      }
+      return out;
+    });
+
+    const runZipPy = (script, args = []) => new Promise((resolve, reject) => {
+      const { execFile } = require('node:child_process');
+      const pyBin = process.platform === 'win32' ? 'python' : 'python3';
+      execFile(pyBin, ['-c', script, ...args], { maxBuffer: 4 * 1024 * 1024, timeout: 60000 }, (err, stdout, stderr) => {
+        if (err) return reject(new Error(stderr || err.message));
+        try { resolve(JSON.parse(stdout || '{}')); }
+        catch (e) { reject(new Error(e.message)); }
+      });
+    });
+
+    ipcMain.handle('lib:inspect-zip', async (_e, zipPath) => {
+      if (!zipPath || !fs.existsSync(zipPath)) return { ok: false, hasAudio: false };
+      const pyInspect = [
+        'import sys, json, zipfile, os',
+        'AUDIO = {".flac",".mp3",".wav",".ogg",".oga",".opus",".m4a",".aac",".aiff",".aif"}',
+        'p = sys.argv[1]',
+        'try:',
+        '    with zipfile.ZipFile(p, "r") as z:',
+        '        names = [n for n in z.namelist() if not n.endswith("/")]',
+        '        audio = [n for n in names if os.path.splitext(n)[1].lower() in AUDIO]',
+        '        print(json.dumps({"ok": True, "hasAudio": bool(audio), "audioCount": len(audio), "totalFiles": len(names)}))',
+        'except Exception as e:',
+        '    print(json.dumps({"ok": False, "hasAudio": False, "error": str(e)}))'
+      ].join('\n');
+      try { return await runZipPy(pyInspect, [zipPath]); }
+      catch (err) { return { ok: false, hasAudio: false, error: String(err?.message || err) }; }
+    });
+
+    ipcMain.handle('lib:unzip-to-music', async (_e, { zipPath, targetDir } = {}) => {
+      if (!zipPath || !fs.existsSync(zipPath)) return { ok: false, error: 'Archive not found.' };
+      const dirs = this.index?.watchDirs || this.data?.watchDirs || this.watchDirs || [];
+      const baseDir = (targetDir && fs.existsSync(targetDir))
+        ? targetDir
+        : ((Array.isArray(dirs) && dirs[0]) ? dirs[0] : app.getPath('music'));
+      const folderName = path.basename(zipPath, path.extname(zipPath)).replace(/[<>:"/\\|?*]/g, '_').trim() || 'Extracted Album';
+      const destDir = path.join(baseDir, folderName);
+
+      const pyExtract = [
+        'import sys, json, zipfile, os',
+        'ALLOWED = {".flac",".mp3",".wav",".ogg",".oga",".opus",".m4a",".aac",".aiff",".aif",".jpg",".jpeg",".png",".webp",".lrc",".txt",".pdf"}',
+        'zp, dest = sys.argv[1], sys.argv[2]',
+        'os.makedirs(dest, exist_ok=True)',
+        'extracted = 0',
+        'with zipfile.ZipFile(zp, "r") as z:',
+        '    for info in z.infolist():',
+        '        if info.is_dir(): continue',
+        '        ext = os.path.splitext(info.filename)[1].lower()',
+        '        if ext not in ALLOWED: continue',
+        '        clean_rel = os.path.normpath(info.filename).lstrip("/\\\\")',
+        '        if clean_rel.startswith(".."): continue',
+        '        out_p = os.path.join(dest, clean_rel)',
+        '        os.makedirs(os.path.dirname(out_p), exist_ok=True)',
+        '        with z.open(info, "r") as src, open(out_p, "wb") as dst:',
+        '            dst.write(src.read())',
+        '        extracted += 1',
+        'print(json.dumps({"ok": True, "extracted": extracted, "destDir": dest}))'
+      ].join('\n');
+
+      try {
+        const res = await runZipPy(pyExtract, [zipPath, destDir]);
+        if (res.ok && typeof this.scanAll === 'function') {
+          try { await this.scanAll(); } catch { /* ignore */ }
+        }
+        return res;
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+
     ipcMain.handle('lib:pick-cover-image', async () => {
       const res = await dialog.showOpenDialog(this.getDialogParent(), {
         title: 'Select Cover Art Image',
@@ -1310,6 +1638,125 @@ class LibraryManager {
       });
       if (res.canceled || !res.filePaths.length) return null;
       return res.filePaths[0];
+    });
+
+    ipcMain.handle('lib:pick-output-dir', async () => {
+      const res = await dialog.showOpenDialog(this.getDialogParent(), {
+        title: 'Select Output Folder for Transcoded Files',
+        properties: ['openDirectory', 'createDirectory']
+      });
+      if (res.canceled || !res.filePaths.length) return null;
+      return res.filePaths[0];
+    });
+
+    ipcMain.handle('lib:cancel-transcode', () => {
+      this._transcodeCancelled = true;
+      if (this._transcodeProc) {
+        try { this._transcodeProc.kill('SIGTERM'); } catch {}
+      }
+      return { ok: true };
+    });
+
+    ipcMain.handle('lib:transcode-files', async (_e, opts = {}) => {
+      const { spawn } = require('child_process');
+      const fs = require('fs');
+      const path = require('path');
+      const { BrowserWindow } = require('electron');
+
+      const paths = Array.isArray(opts.paths) ? opts.paths.filter(Boolean) : [];
+      const outDir = opts.outDir || '';
+      const preset = opts.preset || 'opus-160';
+      const preserveStructure = opts.preserveStructure !== false;
+
+      if (!paths.length) return { ok: false, error: 'No input files selected.' };
+      if (!outDir) return { ok: false, error: 'No output folder selected.' };
+
+      const PRESETS = {
+        'opus-160': { ext: '.opus', args: ['-map', '0:a:0', '-vn', '-c:a', 'libopus', '-b:a', '160k', '-vbr', 'on', '-map_metadata', '0'] },
+        'opus-128': { ext: '.opus', args: ['-map', '0:a:0', '-vn', '-c:a', 'libopus', '-b:a', '128k', '-vbr', 'on', '-map_metadata', '0'] },
+        'mp3-v0':   { ext: '.mp3',  args: ['-map', '0:a:0', '-map', '0:v:0?', '-c:a', 'libmp3lame', '-q:a', '0', '-c:v', 'copy', '-id3v2_version', '3', '-map_metadata', '0'] },
+        'mp3-320':  { ext: '.mp3',  args: ['-map', '0:a:0', '-map', '0:v:0?', '-c:a', 'libmp3lame', '-b:a', '320k', '-c:v', 'copy', '-id3v2_version', '3', '-map_metadata', '0'] },
+        'aac-256':  { ext: '.m4a',  args: ['-map', '0:a:0', '-map', '0:v:0?', '-c:a', 'aac', '-b:a', '256k', '-c:v', 'copy', '-disposition:v:0', 'attached_pic', '-map_metadata', '0'] },
+        'flac':     { ext: '.flac', args: ['-map', '0:a:0', '-map', '0:v:0?', '-c:a', 'flac', '-c:v', 'copy', '-map_metadata', '0'] }
+      };
+      const cfg = PRESETS[preset] || PRESETS['opus-160'];
+
+      const sanitize = (s) => String(s || '')
+        .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+        .replace(/\s+/g, ' ')
+        .trim() || 'Unknown';
+
+      const sendProg = (payload) => {
+        for (const w of BrowserWindow.getAllWindows()) {
+          if (!w.isDestroyed()) w.webContents.send('lib:transcode-progress', payload);
+        }
+      };
+
+      const trackMap = new Map();
+      try {
+        const list = Array.isArray(this.tracks) ? this.tracks : Object.values(this.tracks || {});
+        for (const t of list) {
+          if (t && t.path) trackMap.set(t.path, t);
+        }
+      } catch {}
+
+      this._transcodeCancelled = false;
+      let done = 0;
+      let okCount = 0;
+      const errors = [];
+      const total = paths.length;
+
+      sendProg({ done: 0, total, current: '', ok: 0, errors: 0, cancelled: false });
+
+      for (const inPath of paths) {
+        if (this._transcodeCancelled) break;
+        const base = path.basename(inPath, path.extname(inPath));
+        const meta = trackMap.get(inPath);
+        let targetDir = outDir;
+        if (preserveStructure) {
+          if (meta && (meta.artist || meta.album)) {
+            targetDir = path.join(outDir, sanitize(meta.artist || 'Unknown Artist'), sanitize(meta.album || 'Unknown Album'));
+          } else {
+            targetDir = path.join(outDir, sanitize(path.basename(path.dirname(inPath))));
+          }
+        }
+        try { fs.mkdirSync(targetDir, { recursive: true }); } catch {}
+
+        let outPath = path.join(targetDir, `${base}${cfg.ext}`);
+        if (path.resolve(outPath) === path.resolve(inPath)) {
+          outPath = path.join(targetDir, `${base} (converted)${cfg.ext}`);
+        }
+
+        sendProg({ done, total, current: path.basename(inPath), ok: okCount, errors: errors.length, cancelled: false });
+
+        const res = await new Promise((resolve) => {
+          let errTail = '';
+          const args = ['-y', '-hide_banner', '-loglevel', 'error', '-i', inPath, ...cfg.args, outPath];
+          const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+          this._transcodeProc = proc;
+          proc.stderr.on('data', (d) => { errTail = (errTail + d.toString()).slice(-600); });
+          proc.on('error', (err) => {
+            this._transcodeProc = null;
+            resolve({ ok: false, error: err.message || 'Failed to spawn ffmpeg' });
+          });
+          proc.on('close', (code) => {
+            this._transcodeProc = null;
+            if (this._transcodeCancelled) resolve({ ok: false, cancelled: true });
+            else if (code === 0) resolve({ ok: true });
+            else resolve({ ok: false, error: errTail.trim() || `ffmpeg exited with code ${code}` });
+          });
+        });
+
+        if (res.cancelled) break;
+        if (res.ok) okCount++;
+        else errors.push({ path: inPath, error: res.error });
+        done++;
+        sendProg({ done, total, current: path.basename(inPath), ok: okCount, errors: errors.length, cancelled: false });
+      }
+
+      const cancelled = Boolean(this._transcodeCancelled);
+      sendProg({ done, total, current: '', ok: okCount, errors: errors.length, cancelled, finished: true });
+      return { ok: errors.length === 0 && !cancelled, done, total, okCount, errors, cancelled, outDir };
     });
   }
 }

@@ -161,7 +161,7 @@ app.commandLine.appendSwitch('media-cache-size', String(512 * 1024 * 1024));
 // Single-instance lock prevents two processes from fighting over gm-store.json or audio
 const gotSingleLock = app.requestSingleInstanceLock();
 if (!gotSingleLock) {
-  console.log('[SingleInstance] Another Bandcamp Studio Deck instance is already running — focusing it and exiting.');
+  console.log('[SingleInstance] Another OmniDeck Studio instance is already running — focusing it and exiting.');
   app.quit();
 }
 
@@ -1551,6 +1551,296 @@ function detectProjectMTarget() {
   return null;
 }
 
+// --- Cross-Platform projectM Audio Loopback Watchdog ---
+let projectmLoopback = {
+  state: 'idle',
+  target: '',
+  actual: '',
+  message: 'Idle',
+  rebindCount: 0,
+  lastCheckedAt: 0
+};
+let projectmWatchdogTimer = null;
+let projectmStartupTimers = [];
+let projectmWatchdogBusy = false;
+let projectmWinDeviceSig = '';
+
+function execFileAsync(bin, args = [], timeout = 2500) {
+  return new Promise((resolve) => {
+    const { execFile } = require('node:child_process');
+    try {
+      execFile(bin, args, { encoding: 'utf8', timeout, maxBuffer: 2 * 1024 * 1024 }, (err, stdout) => {
+        if (err) return resolve({ ok: false, stdout: '', error: err.message });
+        resolve({ ok: true, stdout: String(stdout || '') });
+      });
+    } catch (err) {
+      resolve({ ok: false, stdout: '', error: String(err?.message || err) });
+    }
+  });
+}
+
+function stopProjectMWatchdog() {
+  if (projectmWatchdogTimer) {
+    clearInterval(projectmWatchdogTimer);
+    projectmWatchdogTimer = null;
+  }
+  for (const t of projectmStartupTimers) clearTimeout(t);
+  projectmStartupTimers = [];
+  projectmWatchdogBusy = false;
+  projectmWinDeviceSig = '';
+  projectmLoopback = {
+    state: 'idle',
+    target: '',
+    actual: '',
+    message: 'Idle',
+    rebindCount: 0,
+    lastCheckedAt: 0
+  };
+}
+
+function parsePactlBlocks(text, headerPrefix) {
+  const blocks = [];
+  let cur = null;
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    if (rawLine.startsWith(headerPrefix)) {
+      if (cur) blocks.push(cur);
+      const id = rawLine.slice(headerPrefix.length).trim().split(/\s+/)[0];
+      cur = { id, props: {}, fields: {} };
+      continue;
+    }
+    if (!cur) continue;
+    const eqIdx = rawLine.indexOf('=');
+    if (eqIdx > 0 && /^\s+[\w.-]+\s*=/.test(rawLine)) {
+      const k = rawLine.slice(0, eqIdx).trim();
+      const v = rawLine.slice(eqIdx + 1).trim().replace(/^"(.*)"$/, '$1');
+      cur.props[k] = v;
+    } else {
+      const colIdx = rawLine.indexOf(':');
+      if (colIdx > 0) {
+        const k = rawLine.slice(0, colIdx).trim();
+        const v = rawLine.slice(colIdx + 1).trim();
+        cur.fields[k] = v;
+      }
+    }
+  }
+  if (cur) blocks.push(cur);
+  return blocks;
+}
+
+async function resolveLinuxTargetMonitor() {
+  const sinksRes = await execFileAsync('pactl', ['list', 'short', 'sinks']);
+  if (!sinksRes.ok) return '';
+  const sinkById = new Map();
+  for (const line of sinksRes.stdout.split(/\r?\n/)) {
+    const parts = line.trim().split(/\t+/);
+    if (parts.length >= 2) sinkById.set(parts[0], parts[1]);
+  }
+
+  // Prefer the sink Studio Deck / Electron is actively playing audio to
+  const inputsRes = await execFileAsync('pactl', ['list', 'sink-inputs']);
+  if (inputsRes.ok) {
+    const inputs = parsePactlBlocks(inputsRes.stdout, 'Sink Input #');
+    const deckMatch = inputs.find((inp) => {
+      const name = `${inp.props['application.name'] || ''} ${inp.props['application.process.binary'] || ''}`;
+      return /bandcamp|electron|chromium/i.test(name) && sinkById.has(inp.fields['Sink']);
+    });
+    if (deckMatch) {
+      const sinkName = sinkById.get(deckMatch.fields['Sink']);
+      if (sinkName) return `${sinkName}.monitor`;
+    }
+  }
+
+  const defRes = await execFileAsync('pactl', ['get-default-sink']);
+  const defSink = defRes.ok ? defRes.stdout.trim() : '';
+  return defSink ? `${defSink}.monitor` : '';
+}
+
+async function verifyLinuxProjectMLoopback() {
+  const targetMonitor = await resolveLinuxTargetMonitor();
+  if (!targetMonitor) {
+    return { state: 'warn', target: '', actual: '', message: 'No active PipeWire/PulseAudio sink detected' };
+  }
+
+  const sourcesRes = await execFileAsync('pactl', ['list', 'short', 'sources']);
+  if (!sourcesRes.ok) {
+    return { state: 'warn', target: targetMonitor, actual: '', message: 'pactl unavailable' };
+  }
+  const sourceById = new Map();
+  let targetSourceId = '';
+  for (const line of sourcesRes.stdout.split(/\r?\n/)) {
+    const parts = line.trim().split(/\t+/);
+    if (parts.length >= 2) {
+      sourceById.set(parts[0], parts[1]);
+      if (parts[1] === targetMonitor) targetSourceId = parts[0];
+    }
+  }
+
+  const soRes = await execFileAsync('pactl', ['list', 'source-outputs']);
+  if (!soRes.ok) {
+    return { state: 'warn', target: targetMonitor, actual: '', message: 'Could not inspect source-outputs' };
+  }
+  const outputs = parsePactlBlocks(soRes.stdout, 'Source Output #');
+  const pmPid = projectmProc?.pid ? String(projectmProc.pid) : '';
+  const pmStreams = outputs.filter((so) => {
+    const pid = so.props['application.process.id'] || '';
+    const appInfo = `${so.props['application.name'] || ''} ${so.props['application.process.binary'] || ''} ${so.props['media.name'] || ''}`;
+    return (pmPid && pid === pmPid) || /projectm/i.test(appInfo);
+  });
+
+  if (!pmStreams.length) {
+    return { state: 'warn', target: targetMonitor, actual: '', message: 'Waiting for projectM audio stream…' };
+  }
+
+  let rebound = false;
+  let actualSource = '';
+  for (const st of pmStreams) {
+    const curSourceId = st.fields['Source'] || '';
+    const curSourceName = sourceById.get(curSourceId) || curSourceId;
+    actualSource = curSourceName;
+    const isMatch = (targetSourceId && curSourceId === targetSourceId) || curSourceName === targetMonitor;
+    if (!isMatch) {
+      const mv = await execFileAsync('pactl', ['move-source-output', st.id, targetMonitor]);
+      if (mv.ok) {
+        rebound = true;
+        actualSource = targetMonitor;
+      } else {
+        return {
+          state: 'warn',
+          target: targetMonitor,
+          actual: curSourceName,
+          message: `Drift detected (on ${curSourceName}); rebind failed`
+        };
+      }
+    }
+  }
+
+  const shortName = targetMonitor.replace(/\.monitor$/, '').split('.').slice(-2).join('.');
+  return {
+    state: rebound ? 'rebound' : 'ok',
+    target: targetMonitor,
+    actual: actualSource || targetMonitor,
+    message: rebound ? `Rebound → ${shortName}.monitor` : `Locked → ${shortName}.monitor`,
+    rebound
+  };
+}
+
+async function getWindowsAudioSignature() {
+  const ps = "(Get-CimInstance Win32_SoundDevice | Where-Object { $_.Status -eq 'OK' } | Select-Object -ExpandProperty Name) -join '|'";
+  const res = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], 3500);
+  return res.ok ? res.stdout.trim() : '';
+}
+
+async function verifyWindowsProjectMLoopback(forceRestart = false) {
+  const sig = await getWindowsAudioSignature();
+  if (!sig) {
+    return { state: 'ok', target: 'WASAPI Loopback', actual: 'Default', message: 'WASAPI loopback active' };
+  }
+  if (!projectmWinDeviceSig) {
+    projectmWinDeviceSig = sig;
+    return { state: 'ok', target: 'WASAPI Loopback', actual: sig.split('|')[0], message: 'WASAPI loopback ready' };
+  }
+  if (sig !== projectmWinDeviceSig || forceRestart) {
+    projectmWinDeviceSig = sig;
+    if (forceRestart && projectmProc && projectmProc.exitCode === null) {
+      stopProjectM();
+      setTimeout(() => { toggleProjectM(); }, 350);
+      return { state: 'rebound', target: 'WASAPI Loopback', actual: sig.split('|')[0], message: 'Relaunched projectM for new output', rebound: true };
+    }
+    return { state: 'warn', target: 'WASAPI Loopback', actual: sig.split('|')[0], message: 'Windows audio devices changed — click Rebind' };
+  }
+  return { state: 'ok', target: 'WASAPI Loopback', actual: sig.split('|')[0], message: 'WASAPI loopback locked' };
+}
+
+async function verifyMacProjectMLoopback() {
+  const sas = findExecutable(['SwitchAudioSource']);
+  if (sas) {
+    const curRes = await execFileAsync(sas, ['-c', '-t', 'input']);
+    const allRes = await execFileAsync(sas, ['-a', '-t', 'input']);
+    const cur = curRes.ok ? curRes.stdout.trim() : '';
+    const devices = allRes.ok ? allRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
+    const loopbackDev = devices.find((d) => /blackhole|loopback|soundflower|vb-cable/i.test(d));
+    if (loopbackDev) {
+      if (cur !== loopbackDev) {
+        const sw = await execFileAsync(sas, ['-s', loopbackDev, '-t', 'input']);
+        if (sw.ok) {
+          return { state: 'rebound', target: loopbackDev, actual: loopbackDev, message: `Rebound → ${loopbackDev}`, rebound: true };
+        }
+      }
+      return { state: 'ok', target: loopbackDev, actual: cur || loopbackDev, message: `Locked → ${loopbackDev}` };
+    }
+  }
+
+  const sp = await execFileAsync('system_profiler', ['SPAudioDataType', '-json'], 4000);
+  if (sp.ok) {
+    try {
+      const data = JSON.parse(sp.stdout || '{}');
+      const items = (data.SPAudioDataType || []).flatMap((g) => g._items || []);
+      const lb = items.find((d) => /blackhole|loopback|soundflower|vb-cable/i.test(String(d._name || '')));
+      if (lb) {
+        return { state: 'ok', target: lb._name, actual: lb._name, message: `Loopback present (${lb._name})` };
+      }
+    } catch { /* ignore */ }
+  }
+  return { state: 'warn', target: 'Virtual Loopback', actual: '', message: 'No BlackHole/Loopback device detected' };
+}
+
+async function verifyProjectMLoopback(forceRestart = false) {
+  if (!projectmProc || projectmProc.exitCode !== null || projectmProc.killed) {
+    return projectmLoopback;
+  }
+  if (projectmWatchdogBusy) return projectmLoopback;
+  projectmWatchdogBusy = true;
+  try {
+    let res;
+    if (process.platform === 'linux') {
+      res = await verifyLinuxProjectMLoopback();
+    } else if (process.platform === 'win32') {
+      res = await verifyWindowsProjectMLoopback(forceRestart);
+    } else if (process.platform === 'darwin') {
+      res = await verifyMacProjectMLoopback();
+    } else {
+      res = { state: 'ok', target: 'Default', actual: 'Default', message: 'Active' };
+    }
+
+    const prevKey = `${projectmLoopback.state}|${projectmLoopback.message}`;
+    projectmLoopback = {
+      state: res.state || 'ok',
+      target: res.target || '',
+      actual: res.actual || '',
+      message: res.message || 'Checked',
+      rebindCount: projectmLoopback.rebindCount + (res.rebound ? 1 : 0),
+      lastCheckedAt: Date.now()
+    };
+    const nextKey = `${projectmLoopback.state}|${projectmLoopback.message}`;
+    if (res.rebound) {
+      console.log(`[projectM Watchdog] ${projectmLoopback.message}`);
+    }
+    if (prevKey !== nextKey || forceRestart) {
+      emitProjectMStatus();
+    }
+  } finally {
+    projectmWatchdogBusy = false;
+  }
+  return projectmLoopback;
+}
+
+function startProjectMWatchdog() {
+  stopProjectMWatchdog();
+  projectmLoopback.state = 'checking';
+  projectmLoopback.message = 'Verifying loopback…';
+  emitProjectMStatus();
+
+  // Verify shortly after launch (catches SDL/PipeWire init overrides)
+  projectmStartupTimers.push(setTimeout(() => { verifyProjectMLoopback(false); }, 1500));
+  projectmStartupTimers.push(setTimeout(() => { verifyProjectMLoopback(false); }, 4200));
+
+  // Gentle periodic check while running
+  const intervalMs = process.platform === 'linux' ? 12000 : 15000;
+  projectmWatchdogTimer = setInterval(() => {
+    verifyProjectMLoopback(false);
+  }, intervalMs);
+}
+
 function getProjectMStatus() {
   const target = detectProjectMTarget();
   return {
@@ -1563,7 +1853,8 @@ function getProjectMStatus() {
     presetDir: findPresetDir(),
     hasQpwgraph: Boolean(findExecutable(['qpwgraph'])),
     hasFlatpak: Boolean(findExecutable(['flatpak'])),
-    hasDnf: Boolean(findExecutable(['dnf']))
+    hasDnf: Boolean(findExecutable(['dnf'])),
+    loopback: { ...projectmLoopback }
   };
 }
 
@@ -1591,6 +1882,7 @@ function stopProjectM() {
   }
   projectmProc = null;
   projectmBinaryInUse = '';
+  stopProjectMWatchdog();
 }
 
 function launchTerminalInstaller(mode) {
@@ -1848,9 +2140,11 @@ function toggleProjectM() {
       if (projectmProc === child) {
         projectmProc = null;
         projectmBinaryInUse = '';
+        stopProjectMWatchdog();
         emitProjectMStatus();
       }
     });
+    startProjectMWatchdog();
     child.on('error', (err) => {
       if (projectmProc === child) {
         projectmProc = null;
@@ -2151,7 +2445,7 @@ function createDeckWindow() {
     backgroundColor: '#0f1115',
     autoHideMenuBar: true,
     alwaysOnTop: Boolean(windowState.deck.alwaysOnTop),
-    title: 'Studio Deck — Bandcamp',
+    title: 'OmniDeck Studio',
     icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
     webPreferences: {
       partition: PARTITION,
@@ -2541,6 +2835,15 @@ function wireWindow(win, isMain = false) {
       const shimCode = fs.readFileSync(path.join(__dirname, 'gm-shim.js'), 'utf8');
       await webContents.executeJavaScript(shimCode, true);
       await webContents.executeJavaScript(scriptInfo.code, true);
+      try {
+        const enhPath = path.join(__dirname, 'browser-enhancer.js');
+        if (fs.existsSync(enhPath)) {
+          const enhCode = fs.readFileSync(enhPath, 'utf8');
+          await webContents.executeJavaScript(enhCode, true);
+        }
+      } catch (enhErr) {
+        console.warn('[Inject] browser-enhancer.js failed:', enhErr?.message || enhErr);
+      }
       console.log(`[Inject] Loaded BCH_Player.js v${scriptInfo.version || '?'} from ${scriptInfo.path}`);
     } catch (err) {
       console.error('[Inject] Failed:', err);
@@ -3129,6 +3432,341 @@ function registerIpc() {
     }
   });
 
+  // --- Waveform Scrubber Cache & Extractor ---
+  const WAVEFORM_CACHE_PATH = path.join(USER_DATA_DIR, 'waveform-cache.json');
+  let waveformCache = null;
+
+  const loadWaveformCache = () => {
+    if (!waveformCache) {
+      const raw = readJsonFile(WAVEFORM_CACHE_PATH, {});
+      waveformCache = (raw && typeof raw === 'object') ? raw : {};
+    }
+    return waveformCache;
+  };
+
+  const saveWaveformCache = () => {
+    if (!waveformCache) return;
+    const keys = Object.keys(waveformCache);
+    if (keys.length > 600) {
+      for (const k of keys.slice(0, keys.length - 500)) delete waveformCache[k];
+    }
+    writeJsonAtomic(WAVEFORM_CACHE_PATH, waveformCache);
+  };
+
+  const getWaveformKey = (filePath) => {
+    try {
+      const st = fs.statSync(filePath);
+      return `${filePath}|${st.size}|${Math.floor(st.mtimeMs)}`;
+    } catch {
+      return '';
+    }
+  };
+
+  const extractPeaksViaFfmpeg = (filePath, numBars = 140) => new Promise((resolve) => {
+    const { spawn } = require('node:child_process');
+    let settled = false;
+    const finish = (val) => { if (!settled) { settled = true; resolve(val); } };
+    try {
+      const proc = spawn('ffmpeg', [
+        '-v', 'error', '-i', filePath,
+        '-ac', '1', '-ar', '2000', '-f', 'f32le', 'pipe:1'
+      ], { stdio: ['ignore', 'pipe', 'ignore'] });
+
+      const chunks = [];
+      let totalBytes = 0;
+      const timer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} finish(null); }, 8000);
+
+      proc.stdout.on('data', (chunk) => {
+        totalBytes += chunk.length;
+        if (totalBytes <= 48 * 1024 * 1024) chunks.push(chunk);
+      });
+      proc.on('error', () => { clearTimeout(timer); finish(null); });
+      proc.on('close', (code) => {
+        clearTimeout(timer);
+        if (code !== 0 || totalBytes < 16) return finish(null);
+        const buf = Buffer.concat(chunks);
+        const samples = Math.floor(buf.length / 4);
+        if (samples < numBars) return finish(null);
+        const step = samples / numBars;
+        const rawPeaks = new Array(numBars);
+        let maxVal = 0.001;
+        for (let i = 0; i < numBars; i++) {
+          const start = Math.floor(i * step);
+          const end = Math.min(samples, Math.floor((i + 1) * step));
+          let peak = 0;
+          for (let j = start; j < end; j++) {
+            const v = Math.abs(buf.readFloatLE(j * 4));
+            if (v > peak) peak = v;
+          }
+          rawPeaks[i] = peak;
+          if (peak > maxVal) maxVal = peak;
+        }
+        const norm = rawPeaks.map((v) => Math.round(Math.max(0.06, Math.min(1, v / maxVal)) * 1000) / 1000);
+        finish(norm);
+      });
+    } catch {
+      finish(null);
+    }
+  });
+
+  ipcMain.handle('deck:get-waveform', async (_event, filePath) => {
+    if (!filePath || typeof filePath !== 'string' || !fs.existsSync(filePath)) {
+      return { ok: false };
+    }
+    const key = getWaveformKey(filePath);
+    if (!key) return { ok: false };
+    const cache = loadWaveformCache();
+    if (Array.isArray(cache[key]) && cache[key].length) {
+      return { ok: true, peaks: cache[key], cached: true };
+    }
+    const peaks = await extractPeaksViaFfmpeg(filePath, 140);
+    if (peaks) {
+      cache[key] = peaks;
+      saveWaveformCache();
+      return { ok: true, peaks, cached: false };
+    }
+    return { ok: false, needsClientDecode: true };
+  });
+
+  ipcMain.handle('deck:save-waveform', (_event, { filePath, peaks }) => {
+    if (!filePath || !Array.isArray(peaks) || !peaks.length) return false;
+    const key = getWaveformKey(filePath);
+    if (!key) return false;
+    const cache = loadWaveformCache();
+    cache[key] = peaks.slice(0, 200).map((v) => Math.round(Math.max(0.05, Math.min(1, Number(v) || 0.05)) * 1000) / 1000);
+    saveWaveformCache();
+    return true;
+  });
+
+  // --- EQ Pack Export / Import ---
+  ipcMain.handle('deck:export-eq-pack', async (_event, pack) => {
+    const res = await dialog.showSaveDialog(getDialogParent(), {
+      title: 'Export EQ Preset Pack',
+      defaultPath: path.join(app.getPath('home'), 'bandcamp-eq-pack.json'),
+      filters: [{ name: 'EQ Preset Pack (JSON)', extensions: ['json'] }]
+    });
+    if (res.canceled || !res.filePath) return { ok: false, canceled: true };
+    try {
+      const payload = {
+        format: 'bandcamp-eq-pack',
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        customPresets: (pack && typeof pack.customPresets === 'object') ? pack.customPresets : {},
+        albumPins: (pack && typeof pack.albumPins === 'object') ? pack.albumPins : {},
+        genreOverrides: (pack && typeof pack.genreOverrides === 'object') ? pack.genreOverrides : {}
+      };
+      fs.writeFileSync(res.filePath, JSON.stringify(payload, null, 2), 'utf8');
+      return { ok: true, filePath: res.filePath };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) };
+    }
+  });
+
+  ipcMain.handle('deck:import-eq-pack', async () => {
+    const res = await dialog.showOpenDialog(getDialogParent(), {
+      title: 'Import EQ Preset Pack',
+      filters: [{ name: 'EQ Preset Pack (JSON)', extensions: ['json'] }],
+      properties: ['openFile']
+    });
+    if (res.canceled || !res.filePaths.length) return { ok: false, canceled: true };
+    try {
+      const parsed = JSON.parse(fs.readFileSync(res.filePaths[0], 'utf8'));
+      if (!parsed || typeof parsed !== 'object') {
+        return { ok: false, error: 'Invalid JSON file.' };
+      }
+      return {
+        ok: true,
+        customPresets: (parsed.customPresets && typeof parsed.customPresets === 'object') ? parsed.customPresets : {},
+        albumPins: (parsed.albumPins && typeof parsed.albumPins === 'object') ? parsed.albumPins : {},
+        genreOverrides: (parsed.genreOverrides && typeof parsed.genreOverrides === 'object') ? parsed.genreOverrides : {}
+      };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) };
+    }
+  });
+
+  // --- Browser Enhancer Nav, Dark Mode, Local Playback & ~/Downloads Watcher ---
+  ipcMain.on('bc:nav-back', (event) => {
+    const wc = event.sender;
+    if (wc && !wc.isDestroyed() && wc.navigationHistory?.canGoBack?.()) wc.navigationHistory.goBack();
+    else if (wc && !wc.isDestroyed() && wc.canGoBack?.()) wc.goBack();
+  });
+  ipcMain.on('bc:nav-forward', (event) => {
+    const wc = event.sender;
+    if (wc && !wc.isDestroyed() && wc.navigationHistory?.canGoForward?.()) wc.navigationHistory.goForward();
+    else if (wc && !wc.isDestroyed() && wc.canGoForward?.()) wc.goForward();
+  });
+  ipcMain.on('bc:nav-reload', (event) => {
+    const wc = event.sender;
+    if (wc && !wc.isDestroyed()) wc.reload();
+  });
+  ipcMain.on('bc:nav-go', (event, rawUrl) => {
+    const wc = event.sender;
+    if (!wc || wc.isDestroyed() || typeof rawUrl !== 'string') return;
+    try {
+      const u = new URL(rawUrl);
+      if (u.protocol === 'https:' || u.protocol === 'http:') wc.loadURL(u.toString());
+    } catch { /* ignore invalid URL */ }
+  });
+  ipcMain.handle('bc:nav-state', (event) => {
+    const wc = event.sender;
+    if (!wc || wc.isDestroyed()) return { canGoBack: false, canGoForward: false, url: '' };
+    return {
+      canGoBack: Boolean(wc.navigationHistory?.canGoBack?.() ?? wc.canGoBack?.()),
+      canGoForward: Boolean(wc.navigationHistory?.canGoForward?.() ?? wc.canGoForward?.()),
+      url: wc.getURL() || ''
+    };
+  });
+  ipcMain.on('bc:focus-deck', () => {
+    if (!deckWindow || deckWindow.isDestroyed()) createDeckWindow();
+    if (deckWindow && !deckWindow.isDestroyed()) {
+      if (deckWindow.isMinimized()) deckWindow.restore();
+      deckWindow.show();
+      deckWindow.focus();
+    }
+  });
+  ipcMain.handle('bc:get-browser-prefs', () => {
+    const saved = readJsonFile(SETTINGS_PATH, {});
+    const wszAccent = windowState?.deck?.wszSkin?.pledit?.current || '';
+    return {
+      darkMode: Boolean(saved?.browserDarkMode),
+      accentHex: /^#[0-9a-f]{6}$/i.test(wszAccent) ? wszAccent : '#1da0c3'
+    };
+  });
+  ipcMain.handle('bc:set-browser-dark-mode', (_event, enabled) => {
+    const saved = readJsonFile(SETTINGS_PATH, {});
+    const next = { ...(saved && typeof saved === 'object' ? saved : {}), browserDarkMode: Boolean(enabled) };
+    writeJsonAtomic(SETTINGS_PATH, next);
+    if (typeof settings === 'object' && settings) settings.browserDarkMode = Boolean(enabled);
+    return { ok: true, darkMode: Boolean(enabled) };
+  });
+  ipcMain.on('bc:play-local-paths', (_event, payload) => {
+    const paths = Array.isArray(payload?.paths) ? payload.paths : [];
+    if (!paths.length) return;
+    if (!deckWindow || deckWindow.isDestroyed()) createDeckWindow();
+    const sendCmd = () => {
+      if (deckWindow && !deckWindow.isDestroyed()) {
+        deckWindow.webContents.send('bc:command', {
+          type: 'play-local-paths',
+          paths,
+          mode: payload?.mode || 'play'
+        });
+      }
+    };
+    if (deckWindow && !deckWindow.isDestroyed()) {
+      if (deckWindow.webContents.isLoading()) deckWindow.webContents.once('did-finish-load', sendCmd);
+      else sendCmd();
+    }
+  });
+
+  // OS-only ~/Downloads .zip watcher (never touches Bandcamp servers)
+  if (!global.__bchDownloadsWatcherStarted) {
+    global.__bchDownloadsWatcherStarted = true;
+    try {
+      const downloadsDir = app.getPath('downloads');
+      if (downloadsDir && fs.existsSync(downloadsDir)) {
+        const seenZips = new Map();
+        const checkZipCandidate = (zipPath) => {
+          if (!zipPath || !/\.zip$/i.test(zipPath) || !fs.existsSync(zipPath)) return;
+          let st;
+          try { st = fs.statSync(zipPath); } catch { return; }
+          if (!st.isFile() || st.size < 1024) return;
+          const sig = `${st.size}:${Math.floor(st.mtimeMs)}`;
+          if (seenZips.get(zipPath) === sig) return;
+          seenZips.set(zipPath, sig);
+
+          const pyCheck = [
+            'import sys, json, zipfile, os',
+            'AUDIO = {".flac",".mp3",".wav",".ogg",".oga",".opus",".m4a",".aac",".aiff",".aif"}',
+            'try:',
+            '    with zipfile.ZipFile(sys.argv[1], "r") as z:',
+            '        audio = [n for n in z.namelist() if not n.endswith("/") and os.path.splitext(n)[1].lower() in AUDIO]',
+            '        print(json.dumps({"ok": True, "audioCount": len(audio)}))',
+            'except Exception:',
+            '    print(json.dumps({"ok": False, "audioCount": 0}))'
+          ].join('\n');
+          const { execFile } = require('node:child_process');
+          const pyBin = process.platform === 'win32' ? 'python' : 'python3';
+          execFile(pyBin, ['-c', pyCheck, zipPath], { timeout: 8000 }, (err, stdout) => {
+            if (err) return;
+            try {
+              const info = JSON.parse(stdout || '{}');
+              if (info.ok && info.audioCount > 0 && mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send('bc:download-zip-detected', {
+                  zipPath,
+                  fileName: path.basename(zipPath),
+                  audioCount: info.audioCount
+                });
+              }
+            } catch { /* ignore */ }
+          });
+        };
+
+        const zipTimers = new Map();
+        fs.watch(downloadsDir, (_evt, filename) => {
+          if (!filename || !/\.zip$/i.test(String(filename))) return;
+          const full = path.join(downloadsDir, String(filename));
+          clearTimeout(zipTimers.get(full));
+          zipTimers.set(full, setTimeout(() => {
+            zipTimers.delete(full);
+            checkZipCandidate(full);
+          }, 1800));
+        });
+      }
+    } catch { /* ignore watcher failure */ }
+  }
+
+  // --- Parametric AutoEQ / EqualizerAPO (.txt) Importer ---
+  ipcMain.handle('deck:import-autoeq', async () => {
+    const res = await dialog.showOpenDialog(getDialogParent(), {
+      title: 'Import AutoEQ / EqualizerAPO Profile (.txt)',
+      filters: [{ name: 'AutoEQ / EqualizerAPO Profile', extensions: ['txt'] }],
+      properties: ['openFile']
+    });
+    if (res.canceled || !res.filePaths.length) return { ok: false, canceled: true };
+    try {
+      const filePath = res.filePaths[0];
+      const raw = fs.readFileSync(filePath, 'utf8');
+      let preamp = 0;
+      const filters = [];
+      for (const line of raw.split(/\r?\n/)) {
+        const preMatch = line.match(/^\s*Preamp:\s*([+-]?\d+(?:\.\d+)?)\s*dB/i);
+        if (preMatch) {
+          preamp = Number(preMatch[1]) || 0;
+          continue;
+        }
+        const fMatch = line.match(
+          /^\s*Filter\s+\d+:\s*ON\s+(PK|LSC|HSC|LS|HS|LP|HP)\s+Fc\s+(\d+(?:\.\d+)?)\s*Hz(?:\s+Gain\s+([+-]?\d+(?:\.\d+)?)\s*dB)?(?:\s+Q\s+(\d+(?:\.\d+)?))?/i
+        );
+        if (fMatch) {
+          const code = fMatch[1].toUpperCase();
+          const typeMap = {
+            PK: 'peaking',
+            LSC: 'lowshelf',
+            LS: 'lowshelf',
+            HSC: 'highshelf',
+            HS: 'highshelf',
+            LP: 'lowpass',
+            HP: 'highpass'
+          };
+          const freq = Number(fMatch[2]);
+          const gain = fMatch[3] !== undefined ? Number(fMatch[3]) : 0;
+          const q = fMatch[4] !== undefined ? Number(fMatch[4]) : 1.41;
+          if (Number.isFinite(freq) && freq > 10 && freq < 24000) {
+            filters.push({ type: typeMap[code] || 'peaking', freq, gain, q });
+          }
+        }
+      }
+      if (!filters.length) {
+        return { ok: false, error: 'No valid EqualizerAPO Filter lines found in file.' };
+      }
+      const name = path.basename(filePath, path.extname(filePath));
+      return { ok: true, name, preamp, filters };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) };
+    }
+  });
+
   ipcMain.handle('deck:export-m3u', async (_event, { tracks, defaultName }) => {
     if (!Array.isArray(tracks) || !tracks.length) return { ok: false };
     const safeName = String(defaultName || 'bandcamp-queue').replace(/[^a-z0-9._-]+/gi, '_') + '.m3u8';
@@ -3166,6 +3804,7 @@ function registerIpc() {
   ipcMain.handle('deck:projectm-pick-bin', () => pickProjectMBinary());
   ipcMain.handle('deck:projectm-install', (_event, mode) => installProjectM(mode));
   ipcMain.handle('deck:projectm-rescan', () => emitProjectMStatus());
+  ipcMain.handle('deck:projectm-verify-audio', async () => { await verifyProjectMLoopback(true); return getProjectMStatus(); });
   ipcMain.handle('deck:projectm-open-presets', () => {
     const dir = findPresetDir();
     if (dir) {

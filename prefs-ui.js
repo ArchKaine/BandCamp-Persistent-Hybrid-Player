@@ -118,6 +118,27 @@
           </label>
         </div>
         <div class="prefs-section">
+          <div class="prefs-section-title">Forgotten Favorites &amp; Library Hygiene</div>
+          <div class="prefs-row">
+            <span>Forgotten Favorites: min plays</span>
+            <input type="number" id="p-ff-plays" min="1" max="50" value="${Number(dPrefs.forgottenMinPlays ?? 3)}" style="width:68px;" />
+            <span style="margin-left:10px;">not played in (days)</span>
+            <input type="number" id="p-ff-days" min="7" max="730" value="${Number(dPrefs.forgottenMinDays ?? 60)}" style="width:74px;" />
+          </div>
+          <label class="prefs-check">
+            <input type="checkbox" id="p-hyg-genre" ${dPrefs.hygieneCheckGenre !== false ? 'checked' : ''} />
+            <span>Hygiene scan: flag tracks missing Genre tags</span>
+          </label>
+          <label class="prefs-check">
+            <input type="checkbox" id="p-hyg-rg" ${dPrefs.hygieneCheckRg !== false ? 'checked' : ''} />
+            <span>Hygiene scan: flag tracks missing ReplayGain</span>
+          </label>
+          <label class="prefs-check">
+            <input type="checkbox" id="p-hyg-dups" ${dPrefs.hygieneCheckDupArtists !== false ? 'checked' : ''} />
+            <span>Hygiene scan: detect near-duplicate artist names (casing / "The " / accents)</span>
+          </label>
+        </div>
+        <div class="prefs-section">
           <div class="prefs-section-title">Library Index</div>
           <div class="prefs-hint">
             <b>${(libSnap.tracks || []).length}</b> indexed tracks ·
@@ -131,6 +152,21 @@
         const val = Boolean(e.target.checked);
         if (hooks.updatePrefs) hooks.updatePrefs({ rememberLibrarySelection: val });
         setStatus(val ? 'Library selection will be restored on launch.' : 'Library will open on All Tracks on launch.');
+      });
+      const saveBatch3LibPrefs = () => {
+        const patch = {
+          forgottenMinPlays: Math.max(1, parseInt(pane.querySelector('#p-ff-plays')?.value, 10) || 3),
+          forgottenMinDays: Math.max(7, parseInt(pane.querySelector('#p-ff-days')?.value, 10) || 60),
+          hygieneCheckGenre: Boolean(pane.querySelector('#p-hyg-genre')?.checked),
+          hygieneCheckRg: Boolean(pane.querySelector('#p-hyg-rg')?.checked),
+          hygieneCheckDupArtists: Boolean(pane.querySelector('#p-hyg-dups')?.checked)
+        };
+        try { localStorage.setItem('bch_batch3_prefs_v1', JSON.stringify(patch)); } catch {}
+        if (hooks.updatePrefs) hooks.updatePrefs(patch);
+        setStatus('Saved Forgotten Favorites & Hygiene preferences.');
+      };
+      ['#p-ff-plays', '#p-ff-days', '#p-hyg-genre', '#p-hyg-rg', '#p-hyg-dups'].forEach((sel) => {
+        pane.querySelector(sel)?.addEventListener('change', saveBatch3LibPrefs);
       });
       pane.querySelector('#p-add-folder').addEventListener('click', async () => {
         if (!bridge.library) return;
@@ -194,6 +230,11 @@
           <div class="prefs-row">
             <label><input type="checkbox" id="p-theme-locked" ${locked ? 'checked' : ''} /> Lock to selected theme (ignore Bandcamp page colors)</label>
           </div>
+          <div class="prefs-row" style="margin-top:8px;gap:6px;flex-wrap:wrap;">
+            <span>Winamp Skin (.wsz)</span>
+            <button class="lib-btn" id="p-wsz-load">Load .wsz Skin…</button>
+            <button class="lib-btn" id="p-wsz-reset">Reset Skin</button>
+          </div>
         </div>
         <div class="prefs-section">
           <div class="prefs-section-title">Bandcamp Browser ↔ Studio Deck Theme Sync</div>
@@ -210,6 +251,13 @@
           </div>
         </div>
       `;
+      pane.querySelector('#p-wsz-load')?.addEventListener('click', () => {
+        document.getElementById('wsz-skin-btn')?.click();
+      });
+      pane.querySelector('#p-wsz-reset')?.addEventListener('click', () => {
+        document.getElementById('wsz-skin-btn')?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+        setStatus('Reset Winamp skin to default.');
+      });
 
       const modeSel = pane.querySelector('#p-theme-mode');
       pane.querySelector('#p-theme-preset').addEventListener('change', (e) => {
@@ -297,12 +345,202 @@
             Calculates EBU R128 Track &amp; Album gain/peak via ffmpeg and writes standard ReplayGain tags to your local files.
           </div>
         </div>
+        <div class="prefs-section">
+          <div class="prefs-section-title">Smart Auto-DJ</div>
+          <div class="prefs-row">
+            <span>Active Mode</span>
+            <select class="prefs-select" id="p-dj-mode">
+              <option value="off" ${(localStorage.getItem('bch_autodj_mode_v1') || 'off') === 'off' ? 'selected' : ''}>Off</option>
+              <option value="smart" ${['smart','genre'].includes(localStorage.getItem('bch_autodj_mode_v1')) ? 'selected' : ''}>Smart (TF-IDF + Genre Graph)</option>
+              <option value="genre-any" ${localStorage.getItem('bch_autodj_mode_v1') === 'genre-any' ? 'selected' : ''}>Genre: Any in Queue</option>
+              <option value="genre-all" ${localStorage.getItem('bch_autodj_mode_v1') === 'genre-all' ? 'selected' : ''}>Genre: All (Strict Multi-Genre)</option>
+              <option value="discovery" ${localStorage.getItem('bch_autodj_mode_v1') === 'discovery' ? 'selected' : ''}>Discovery (Low Plays)</option>
+              <option value="random" ${localStorage.getItem('bch_autodj_mode_v1') === 'random' ? 'selected' : ''}>Random</option>
+            </select>
+            <span style="margin-left:10px;">Tracks / Trigger</span>
+            <input type="number" id="p-dj-batch" min="1" max="10" value="${Number(dPrefs.autoDjBatchSize ?? 3)}" style="width:58px;" />
+          </div>
+          <div class="prefs-row" title="Higher values anchor Auto-DJ to tracks YOU queued so it won't drift into its own picks">
+            <span>Seed Anchor (Anti-Drift)</span>
+            <input type="range" id="p-dj-anchor" min="0" max="1" step="0.05" value="${Number(dPrefs.autoDjSeedAnchor ?? 0.75)}" style="flex:1;max-width:190px;" />
+            <span id="p-dj-anchor-val" style="min-width:44px;text-align:right;">${Math.round(Number(dPrefs.autoDjSeedAnchor ?? 0.75) * 100)}%</span>
+          </div>
+          <div class="prefs-row" title="Penalizes repeating the same genre consecutively and rotates through other genres in your queue">
+            <span>Genre Diversity (Anti-Stuck)</span>
+            <input type="range" id="p-dj-diversity" min="0" max="1" step="0.05" value="${Number(dPrefs.autoDjDiversity ?? 0.6)}" style="flex:1;max-width:190px;" />
+            <span id="p-dj-diversity-val" style="min-width:44px;text-align:right;">${Math.round(Number(dPrefs.autoDjDiversity ?? 0.6) * 100)}%</span>
+          </div>
+          <div class="prefs-row" title="Controls sampling temperature and Top-K pool size (0% = tightest matches, 100% = adventurous)">
+            <span>Variety / Exploration</span>
+            <input type="range" id="p-dj-variety" min="0" max="1" step="0.05" value="${Number(dPrefs.autoDjVariety ?? 0.45)}" style="flex:1;max-width:190px;" />
+            <span id="p-dj-variety-val" style="min-width:44px;text-align:right;">${Math.round(Number(dPrefs.autoDjVariety ?? 0.45) * 100)}%</span>
+          </div>
+          <div class="prefs-row" title="How strongly learned 1-hop co-occurring genres from your library can bridge into adjacent styles">
+            <span>Genre Graph Neighbors</span>
+            <input type="range" id="p-dj-neighbors" min="0" max="1" step="0.05" value="${Number(dPrefs.autoDjNeighborWeight ?? 0.5)}" style="flex:1;max-width:190px;" />
+            <span id="p-dj-neighbors-val" style="min-width:44px;text-align:right;">${Math.round(Number(dPrefs.autoDjNeighborWeight ?? 0.5) * 100)}%</span>
+          </div>
+          <div class="prefs-row">
+            <span>Artist Cooldown (tracks)</span>
+            <input type="number" id="p-dj-cooldown" min="0" max="30" value="${Number(dPrefs.autoDjArtistCooldown ?? 6)}" style="width:64px;" />
+          </div>
+          <label class="prefs-check">
+            <input type="checkbox" id="p-dj-era" ${dPrefs.autoDjEraMatch !== false ? 'checked' : ''} />
+            <span>Adaptive Era Continuity (match release decade when queue is era-focused)</span>
+          </label>
+          <label class="prefs-check">
+            <input type="checkbox" id="p-dj-loudness" ${dPrefs.autoDjLoudnessMatch !== false ? 'checked' : ''} />
+            <span>ReplayGain Loudness Continuity (avoid abrupt volume jumps)</span>
+          </label>
+          <label class="prefs-check">
+            <input type="checkbox" id="p-dj-session" ${dPrefs.autoDjSessionLearning !== false ? 'checked' : ''} />
+            <span>Real-Time Session Learning (downweight skipped Auto-DJ picks)</span>
+          </label>
+          <label class="prefs-check">
+            <input type="checkbox" id="p-circadian-on" ${dPrefs.circadianDjEnabled !== false ? 'checked' : ''} />
+            <span>Time-of-Day Vibe Nudging (learn 24-hour genre patterns from your manual plays)</span>
+          </label>
+          <div class="prefs-row">
+            <span>Time-of-Day Strength</span>
+            <input type="range" id="p-circadian-str" min="0" max="1" step="0.05" value="${Number(dPrefs.circadianDjStrength ?? 0.35)}" style="flex:1;max-width:190px;" />
+            <span id="p-circadian-str-val" style="min-width:44px;text-align:right;">${Math.round(Number(dPrefs.circadianDjStrength ?? 0.35) * 100)}%</span>
+          </div>
+          <div class="prefs-row" style="margin-top:8px;gap:6px;flex-wrap:wrap;">
+            <button class="lib-btn" id="p-dj-reset-session">Reset Session Bias</button>
+            <button class="lib-btn" id="p-circadian-reset">Reset 24h Profile</button>
+          </div>
+        </div>
+        <div class="prefs-section">
+          <div class="prefs-section-title">Headphone DSP &amp; Balance</div>
+          <label class="prefs-check">
+            <input type="checkbox" id="p-dsp-crossfeed" />
+            <span>Headphone Crossfeed (BS2B-style low-pass blend for hard-panned mixes)</span>
+          </label>
+          <label class="prefs-check">
+            <input type="checkbox" id="p-dsp-mono" />
+            <span>Mono Output (sum left &amp; right channels)</span>
+          </label>
+          <div class="prefs-row">
+            <span>Stereo Balance</span>
+            <input type="range" id="p-dsp-balance" min="-1" max="1" step="0.05" value="0" style="flex:1;max-width:200px;" />
+            <span id="p-dsp-balance-val" style="min-width:48px;text-align:right;">Center</span>
+            <button class="lib-btn" id="p-dsp-balance-center">Center</button>
+          </div>
+        </div>
+        <div class="prefs-section">
+          <div class="prefs-section-title">EQ Presets &amp; AutoEQ Profiles</div>
+          <div class="prefs-row" style="gap:6px;flex-wrap:wrap;">
+            <span style="min-width:96px;">AutoEQ (.txt)</span>
+            <span id="p-autoeq-status" class="prefs-hint" style="margin:0;flex:1;">None loaded</span>
+            <button class="lib-btn" id="p-autoeq-import">Load .txt…</button>
+            <button class="lib-btn" id="p-autoeq-clear" disabled>Clear</button>
+          </div>
+          <div class="prefs-row" style="margin-top:8px;gap:6px;flex-wrap:wrap;">
+            <button class="lib-btn" id="p-eq-import-eqf">Import .eqf…</button>
+            <button class="lib-btn" id="p-eq-winamp-repo">Winamp Pack (GitHub)</button>
+            <button class="lib-btn" id="p-eq-export-pack">Export Pack…</button>
+            <button class="lib-btn" id="p-eq-import-pack">Import Pack…</button>
+          </div>
+          <div class="prefs-hint">
+            Import EqualizerAPO / AutoEQ headphone profiles, classic Winamp .eqf / JSON packs, or back up your custom EQ presets.
+          </div>
+        </div>
       `;
 
       pane.querySelector('#p-exclusive-sync').addEventListener('change', (e) => {
         const val = Boolean(e.target.checked);
         if (hooks.updatePrefs) hooks.updatePrefs({ exclusiveAudioSync: val });
         setStatus(val ? 'Exclusive audio handoff enabled.' : 'Exclusive audio handoff disabled.');
+      });
+
+      // --- Headphone DSP & EQ Presets/Imports Wiring ---
+      const getDspApi = () => window.__deckDspApi;
+      const syncDspPrefsUi = () => {
+        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
+        const st = dspApi.getState();
+        const cfEl = pane.querySelector('#p-dsp-crossfeed');
+        const moEl = pane.querySelector('#p-dsp-mono');
+        const balEl = pane.querySelector('#p-dsp-balance');
+        const balVal = pane.querySelector('#p-dsp-balance-val');
+        const aeqSt = pane.querySelector('#p-autoeq-status');
+        const aeqClr = pane.querySelector('#p-autoeq-clear');
+        if (cfEl) cfEl.checked = Boolean(st.crossfeed);
+        if (moEl) moEl.checked = Boolean(st.mono);
+        if (balEl) balEl.value = String(st.balance || 0);
+        if (balVal) {
+          const b = Number(st.balance) || 0;
+          balVal.textContent = Math.abs(b) < 0.01 ? 'Center' : (b < 0 ? `L ${Math.round(Math.abs(b) * 100)}%` : `R ${Math.round(b * 100)}%`);
+        }
+        if (aeqSt) aeqSt.textContent = st.autoEq ? `${st.autoEq.name} (${st.autoEq.count} bands)` : 'None loaded';
+        if (aeqClr) aeqClr.disabled = !st.autoEq;
+      };
+      syncDspPrefsUi();
+
+      pane.querySelector('#p-dsp-crossfeed')?.addEventListener('change', (e) => {
+        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
+        dspApi.setCrossfeed(Boolean(e.target.checked));
+        syncDspPrefsUi();
+        setStatus(e.target.checked ? 'Headphone Crossfeed enabled.' : 'Headphone Crossfeed disabled.');
+      });
+      pane.querySelector('#p-dsp-mono')?.addEventListener('change', (e) => {
+        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
+        dspApi.setMono(Boolean(e.target.checked));
+        syncDspPrefsUi();
+        setStatus(e.target.checked ? 'Mono output enabled.' : 'Stereo output enabled.');
+      });
+      pane.querySelector('#p-dsp-balance')?.addEventListener('input', (e) => {
+        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
+        dspApi.setBalance(Number(e.target.value) || 0);
+        syncDspPrefsUi();
+      });
+      pane.querySelector('#p-dsp-balance-center')?.addEventListener('click', () => {
+        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
+        dspApi.setBalance(0);
+        syncDspPrefsUi();
+        setStatus('Stereo balance centered.');
+      });
+      pane.querySelector('#p-autoeq-import')?.addEventListener('click', async () => {
+        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
+        const res = await dspApi.importAutoEq();
+        if (res?.canceled) return;
+        syncDspPrefsUi();
+        setStatus(res?.ok ? `Loaded AutoEQ: ${res.name} (${res.count} bands).` : (res?.error || 'AutoEQ import failed.'));
+      });
+      pane.querySelector('#p-autoeq-clear')?.addEventListener('click', () => {
+        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
+        dspApi.clearAutoEq();
+        syncDspPrefsUi();
+        setStatus('AutoEQ profile cleared.');
+      });
+      pane.querySelector('#p-eq-import-eqf')?.addEventListener('click', async () => {
+        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
+        await dspApi.importEqf();
+        setStatus('Processed .eqf preset import.');
+      });
+      pane.querySelector('#p-eq-winamp-repo')?.addEventListener('click', async (e) => {
+        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
+        const btn = e.currentTarget;
+        const prev = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Fetching…';
+        try {
+          const res = await dspApi.importWinampRepo();
+          setStatus(res?.ok ? `Imported ${res.count} classic Winamp EQ presets.` : (res?.error || 'Winamp Pack import failed.'));
+        } finally {
+          btn.textContent = prev;
+          btn.disabled = false;
+        }
+      });
+      pane.querySelector('#p-eq-export-pack')?.addEventListener('click', async () => {
+        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
+        const res = await dspApi.exportEqPack();
+        if (res?.ok) setStatus('Exported EQ preset pack.');
+      });
+      pane.querySelector('#p-eq-import-pack')?.addEventListener('click', async () => {
+        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
+        const res = await dspApi.importEqPack();
+        if (res?.canceled) return;
+        setStatus(res?.ok ? `Imported ${res.count} EQ preset(s) from pack.` : (res?.error || 'EQ pack import failed.'));
       });
 
       async function populateSinks() {
@@ -329,6 +567,57 @@
         setStatus(val ? 'Audio output device updated.' : 'Using system default audio output.');
       });
 
+      pane.querySelector('#p-dj-mode')?.addEventListener('change', (e) => {
+        const mode = e.target.value;
+        window.dispatchEvent(new CustomEvent('bch:autodj-mode-changed', { detail: mode }));
+        setStatus(`Auto-DJ mode set to ${mode}.`);
+      });
+      pane.querySelector('#p-dj-batch')?.addEventListener('change', (e) => {
+        const val = Math.max(1, Math.min(10, parseInt(e.target.value, 10) || 3));
+        e.target.value = val;
+        if (hooks.updatePrefs) hooks.updatePrefs({ autoDjBatchSize: val });
+        setStatus(`Auto-DJ will queue ${val} track(s) per trigger.`);
+      });
+      const bindDjSlider = (sel, valSel, prefKey) => {
+        pane.querySelector(sel)?.addEventListener('input', (e) => {
+          const val = parseFloat(e.target.value) || 0;
+          const lbl = pane.querySelector(valSel);
+          if (lbl) lbl.textContent = `${Math.round(val * 100)}%`;
+          if (hooks.updatePrefs) hooks.updatePrefs({ [prefKey]: val });
+        });
+      };
+      bindDjSlider('#p-dj-anchor', '#p-dj-anchor-val', 'autoDjSeedAnchor');
+      bindDjSlider('#p-dj-diversity', '#p-dj-diversity-val', 'autoDjDiversity');
+      bindDjSlider('#p-dj-variety', '#p-dj-variety-val', 'autoDjVariety');
+      bindDjSlider('#p-dj-neighbors', '#p-dj-neighbors-val', 'autoDjNeighborWeight');
+      bindDjSlider('#p-circadian-str', '#p-circadian-str-val', 'circadianDjStrength');
+
+      pane.querySelector('#p-dj-cooldown')?.addEventListener('change', (e) => {
+        const val = Math.max(0, Math.min(30, parseInt(e.target.value, 10) || 0));
+        e.target.value = val;
+        if (hooks.updatePrefs) hooks.updatePrefs({ autoDjArtistCooldown: val });
+        setStatus(`Auto-DJ artist cooldown set to ${val} track(s).`);
+      });
+      const bindDjCheck = (sel, prefKey, msg) => {
+        pane.querySelector(sel)?.addEventListener('change', (e) => {
+          const val = Boolean(e.target.checked);
+          if (hooks.updatePrefs) hooks.updatePrefs({ [prefKey]: val });
+          setStatus(`${msg} ${val ? 'enabled' : 'disabled'}.`);
+        });
+      };
+      bindDjCheck('#p-dj-era', 'autoDjEraMatch', 'Adaptive Era Continuity');
+      bindDjCheck('#p-dj-loudness', 'autoDjLoudnessMatch', 'ReplayGain Loudness Continuity');
+      bindDjCheck('#p-dj-session', 'autoDjSessionLearning', 'Real-Time Session Learning');
+      bindDjCheck('#p-circadian-on', 'circadianDjEnabled', 'Time-of-Day Vibe Nudging');
+
+      pane.querySelector('#p-dj-reset-session')?.addEventListener('click', () => {
+        window.dispatchEvent(new CustomEvent('bch:reset-dj-session'));
+        setStatus('Cleared Auto-DJ session skip/completion bias.');
+      });
+      pane.querySelector('#p-circadian-reset')?.addEventListener('click', () => {
+        try { localStorage.removeItem('bch_circadian_genres_v1'); } catch {}
+        setStatus('Cleared learned 24-hour genre profile.');
+      });
       pane.querySelector('#p-rg-mode').addEventListener('change', (e) => {
         const val = e.target.value;
         if (hooks.updatePrefs) hooks.updatePrefs({ replayGainMode: val });

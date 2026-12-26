@@ -5,7 +5,7 @@
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'self' bc-local: https://*.bcbits.com https://bcbits.com https://*.bandcamp.com https://bandcamp.com data: blob:; style-src 'self' 'unsafe-inline'; img-src 'self' bc-local: https: data: blob:; media-src 'self' bc-local: https: http: blob: data:; script-src 'self';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Studio Deck — Bandcamp</title>
+  <title>OmniDeck Studio</title>
   <link rel="stylesheet" href="deck.css" />
   <link rel="stylesheet" href="library-ui.css">
   <link rel="stylesheet" href="prefs-ui.css">
@@ -41,7 +41,7 @@
         <button class="tb-btn" id="tb-min-btn" title="Minimize">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg>
         </button>
-        <button class="tb-btn tb-close" id="tb-close-btn" title="Hide Studio Deck to tray (keeps audio playing)">
+        <button class="tb-btn tb-close" id="tb-close-btn" title="Hide OmniDeck Studio to tray (keeps audio playing)">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
       </div>
@@ -71,13 +71,13 @@
         <button class="icon-btn sm" id="shade-mute" title="Mute / Unmute">🔊</button>
         <input type="range" class="vol-slider shade-vol" id="shade-vol" min="0" max="1" step="0.02" value="0.85" />
         <button class="icon-btn sm" id="shade-pm" title="Launch / Close projectM"><span class="pm-dot" id="shade-pm-dot"></span>M</button>
-        <button class="tb-btn" id="shade-expand" title="Expand Studio Deck">
+        <button class="tb-btn" id="shade-expand" title="Expand OmniDeck Studio">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16"/></svg>
         </button>
         <button class="tb-btn" id="shade-pin" title="Always on top">
           <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
         </button>
-        <button class="tb-btn tb-close" id="shade-close" title="Hide Studio Deck to tray">
+        <button class="tb-btn tb-close" id="shade-close" title="Hide OmniDeck Studio to tray">
           <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
       </div>
@@ -97,7 +97,7 @@
         <div class="hero-info">
           <div class="hero-top">
             <div class="hero-titles">
-              <div class="hero-title" id="hero-title">Studio Deck Ready</div>
+              <div class="hero-title" id="hero-title">OmniDeck Studio Ready</div>
               <div class="hero-sub" id="hero-sub">Play any release from Bandcamp, or drop audio files &amp; M3U playlists here</div>
             </div>
             <div class="hero-clock mono">
@@ -109,7 +109,9 @@
 
           <div class="seek-row">
             <div class="seek-wrap">
+              <canvas class="seek-waveform" id="seek-waveform" width="420" height="26" hidden></canvas>
               <div class="seek-fill" id="seek-fill"></div>
+              <div class="seek-ab-range" id="seek-ab-range" hidden></div>
               <input type="range" class="seek-input" id="seek" min="0" max="1" step="0.25" value="0" aria-label="Seek position" />
               <div class="seek-tooltip mono" id="seek-tooltip" hidden>0:00</div>
             </div>
@@ -118,6 +120,7 @@
           <div class="hero-meta-row">
             <span class="status-line mono" id="status-line">STOPPED</span>
             <span class="queue-pos mono" id="queue-pos"></span>
+            <button class="mini-pill" id="ab-loop-btn" title="A–B Loop: Click to set A, click again to set B, click/right-click to clear">A–B</button>
           </div>
         </div>
 
@@ -125,12 +128,15 @@
           <canvas id="viz-canvas" class="viz-canvas" width="376" height="132"></canvas>
           <span class="viz-label mono" id="viz-label">SPECTRUM</span>
           <canvas id="vu-canvas" class="vu-canvas" width="376" height="22"></canvas>
+          <div class="dsp-meter-strip mono" id="dsp-meter-strip" title="Real-time Short-Term Loudness (LUFS) & Dynamic Range (DR)">LUFS — · DR —</div>
         </div>
       </section>
 
       <!-- Transport & Utility Strip -->
       <section class="transport">
         <div class="tx-left">
+          <button class="mini-pill" id="dsp-stop-after-btn" title="Stop playback after the current track finishes">⏹1</button>
+          <button class="mini-pill" id="dsp-sleep-btn" title="Fade-out Sleep Timer (click to cycle Off / 15m / 30m / 60m)">🌙</button>
           <button class="icon-btn" id="shuffle-btn" title="Shuffle / Restore Order (S)">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
           </button>
@@ -166,7 +172,8 @@
           <button class="toggle-btn active" id="queue-toggle-btn" title="Toggle Playlist Drawer (L)">QUEUE</button>
           <button class="toggle-btn" id="library-toggle-btn" title="Toggle Media Library (Ctrl+L)">LIBRARY</button>
           <button class="toggle-btn" id="lyrics-toggle-btn" title="Toggle Lyrics Drawer (Ctrl+Y)">LYRICS</button>
-          <button class="toggle-btn" id="wsz-skin-btn" title="Import Winamp .wsz Skin (Right-click to reset)">SKIN</button>
+          <button class="toggle-btn" id="theater-toggle-btn" title="Theater Mode — Distraction-free Now Playing (Shift+T)">THEATER</button>
+          <button class="toggle-btn" id="wsz-skin-btn" hidden title="Import Winamp .wsz Skin (Right-click to reset)">SKIN</button>
           <button class="toggle-btn pm-btn" id="pm-toggle-btn" title="Launch / Close projectM visualizer (Ctrl+Alt+V)">
             <span class="pm-dot" id="pm-dot"></span>
             <span>projectM</span>
@@ -187,7 +194,7 @@
           <div class="eq-right">
             <button class="mini-pill" id="eq-pin-album-btn" title="Pin current EQ curve to this album (overrides genre Auto-EQ)">Pin Album</button>
             <button class="mini-pill" id="eq-save-preset-btn">Save Preset</button>
-            <button class="mini-pill" id="eq-import-eqf-btn" title="Import Winamp .eqf EQ preset file">Import .eqf</button>
+            <button class="mini-pill" id="eq-open-dsp-prefs-btn" title="Open Audio &amp; DSP Settings (Crossfeed, Balance, AutoEQ, Preset Imports)">⚙ DSP / Imports</button>
             <button class="mini-pill" id="eq-del-preset-btn" title="Delete custom preset" hidden>Delete</button>
             <button class="mini-pill" id="eq-flat-btn">Flat</button>
             <label class="mini-pill" title="Crossfade duration between tracks (0 = gapless/cut)">XF <input id="eq-xfade-range" type="range" min="0" max="10" step="0.5" value="0" style="width:54px;vertical-align:middle;" /><span id="eq-xfade-val">0s</span></label>
@@ -201,6 +208,7 @@
 
       <!-- Collapsible Queue / Playlist Panel -->
       <section class="queue-panel" id="queue-panel">
+        <div class="queue-tabs-bar" id="queue-tabs-bar" role="tablist" aria-label="Queue Tabs"></div>
         <div class="queue-toolbar">
           <div class="q-search-wrap">
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
@@ -209,8 +217,11 @@
           <span class="q-stats mono" id="q-stats">0 tracks</span>
           <div class="q-tools">
             <button class="mini-btn" id="jump-btn" title="Jump to track (J)">Jump</button>
-            <button class="mini-btn" id="add-files-btn" title="Add local audio files (MP3, FLAC, OGG, WAV, M4A, Opus)">+ Files</button>
-            <button class="mini-btn" id="add-folder-btn" title="Add an entire music folder (recursive)">+ Folder</button>
+            <button class="mini-btn" id="queue-follow-btn" title="Keep the currently playing track visible in the queue">Follow</button>
+            <button class="mini-btn" id="queue-lock-btn" title="Lock Queue: incoming Play actions insert as Play Next instead of replacing your queue">🔓 Lock</button>
+            <button class="mini-btn" id="queue-undo-btn" title="Undo last queue replace or clear" disabled>↶ Undo</button>
+            <button class="mini-btn" id="autodj-btn" title="Local Auto-DJ — Click: cycle Off / Smart / Genre: Any / Genre: All / Discovery / Random | Right-click: queue 3 picks now">Auto-DJ: Off</button>
+            <button class="mini-btn" id="add-menu-btn" title="Add local audio files or music folders">+ Add ▾</button>
             <button class="mini-btn" id="m3u-menu-btn" title="Import or export M3U / M3U8 playlists">M3U ▾</button>
             <button class="mini-btn" id="mixes-menu-btn" title="Saved mixes (shared with Bandcamp userscript)">Mixes ▾</button>
             <button class="mini-btn" id="clear-menu-btn" title="Clear tracks">Clear ▾</button>
@@ -263,6 +274,10 @@
           <span class="kv-k">Presets</span>
           <span class="kv-v mono" id="pm-preset-label">—</span>
         </div>
+        <div class="pop-kv">
+          <span class="kv-k">Loopback</span>
+          <span class="kv-v mono" id="pm-loopback-label">Idle</span>
+        </div>
         <div class="pop-btn-row">
           <button class="primary-btn sm" id="pop-pm-toggle">Launch projectM</button>
           <button class="secondary-btn sm" id="pop-pm-pick">Select Binary…</button>
@@ -270,6 +285,7 @@
         <div class="pop-btn-row">
           <button class="secondary-btn sm" id="pop-pm-presets">Open Presets</button>
           <button class="secondary-btn sm" id="pop-qpwgraph" title="Open qpwgraph to route Bandcamp audio strictly into projectM">PipeWire Graph</button>
+          <button class="secondary-btn sm" id="pop-pm-rebind" title="Verify and rebind projectM audio loopback now">Rebind Audio</button>
         </div>
         <div class="pop-label" style="margin-top:2px;">Auto-Install (Nobara)</div>
         <div class="pop-btn-row-3">
@@ -299,7 +315,7 @@
 
       <div class="pop-section">
         <div class="pop-label">Desktop</div>
-        <label class="pop-check"><input type="checkbox" id="opt-open-on-start" /> Open Studio Deck on launch</label>
+        <label class="pop-check"><input type="checkbox" id="opt-open-on-start" /> Open OmniDeck Studio on launch</label>
         <div class="pop-row">
           <label for="opt-browser-start" class="kv-k">Browser on launch</label>
           <select id="opt-browser-start" class="compact-select">
@@ -318,6 +334,10 @@
       </div>
     </div>
 
+    <div class="popover compact-pop" id="add-popover" hidden>
+      <button class="pop-menu-item" id="add-files-btn" title="Add local audio files (MP3, FLAC, OGG, WAV, M4A, Opus)">+ Add Audio Files…</button>
+      <button class="pop-menu-item" id="add-folder-btn" title="Add an entire music folder (recursive)">+ Add Music Folder…</button>
+    </div>
     <div class="popover compact-pop" id="m3u-popover" hidden>
       <button class="pop-menu-item" id="m3u-import-btn">Import M3U / M3U8…</button>
       <button class="pop-menu-item" id="m3u-export-btn">Export Queue as M3U8…</button>
@@ -376,8 +396,57 @@
     <div class="toast mono" id="toast" hidden></div>
   </div>
 
+
+    <!-- Batch 5: Theater Mode Full-Window Now Playing Overlay -->
+    <div class="theater-overlay" id="theater-overlay" hidden>
+      <div class="theater-bg" id="theater-bg"></div>
+      <div class="theater-shell">
+        <div class="theater-top">
+          <span class="theater-badge mono">THEATER MODE</span>
+          <div class="theater-top-actions">
+            <button class="mini-pill" id="th-lyrics-btn" type="button" title="Toggle Lyrics column">Lyrics</button>
+            <button class="mini-pill" id="th-fs-btn" type="button" title="Toggle Fullscreen (F)">Fullscreen</button>
+            <button class="mini-pill" id="th-close-btn" type="button" title="Exit Theater Mode (Esc)">✕ Exit</button>
+          </div>
+        </div>
+
+        <div class="theater-main" id="theater-main">
+          <div class="theater-stage">
+            <div class="theater-art-frame">
+              <img id="th-art" class="theater-art" alt="Album Art" />
+              <div id="th-art-fallback" class="theater-art-fallback">♪</div>
+            </div>
+            <canvas id="th-viz" class="theater-viz" width="420" height="44"></canvas>
+            <div class="theater-meta">
+              <div class="theater-title" id="th-title">No track loaded</div>
+              <div class="theater-artist" id="th-artist"></div>
+              <div class="theater-album" id="th-album"></div>
+            </div>
+            <div class="theater-seek-wrap">
+              <span class="mono" id="th-cur">0:00</span>
+              <input type="range" id="th-seek" class="theater-seek" min="0" max="1" step="0.25" value="0" aria-label="Theater seek" />
+              <span class="mono" id="th-dur">0:00</span>
+            </div>
+            <div class="theater-controls">
+              <button class="th-ctrl-btn" id="th-prev" type="button" title="Previous">⏮</button>
+              <button class="th-ctrl-btn th-play" id="th-play" type="button" title="Play / Pause">▶</button>
+              <button class="th-ctrl-btn" id="th-next" type="button" title="Next">⏭</button>
+            </div>
+          </div>
+
+          <aside class="theater-lyrics" id="theater-lyrics">
+            <div class="theater-lyrics-hdr mono">LYRICS</div>
+            <div class="theater-lyrics-body" id="th-lyrics-body">
+              <div style="opacity:0.55;">No lyrics loaded for this track.</div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </div>
+
   <script src="deck.js"></script>
   <script src="library-ui.js"></script>
   <script src="prefs-ui.js"></script>
+
 </body>
 </html>

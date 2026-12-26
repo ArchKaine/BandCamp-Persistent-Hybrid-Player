@@ -601,6 +601,31 @@
         const tralbumId = tralbum.id || tralbum.current?.id || null;
         const tralbumType = tralbum.item_type === 'track' ? 't' : 'a';
 
+        // Harvest Bandcamp page tags + release year for Smart Auto-DJ & Blended Auto-EQ
+        const tagSeen = new Set();
+        const tags = [];
+        for (const el of doc.querySelectorAll('.tralbumData.tralbum-tags a.tag, a.tag[href*="/tag/"]')) {
+          const txt = cleanMetaText(el.textContent).toLowerCase();
+          if (txt && txt.length >= 2 && txt.length <= 40 && !tagSeen.has(txt)) {
+            tagSeen.add(txt);
+            tags.push(txt);
+          }
+        }
+        if (!tags.length) {
+          const kw = doc.querySelector('meta[name="keywords"]')?.getAttribute('content') || '';
+          for (const part of kw.split(',')) {
+            const txt = cleanMetaText(part).toLowerCase();
+            if (txt && txt.length >= 2 && txt.length <= 40 && txt !== artist.toLowerCase() && txt !== albumTitle.toLowerCase() && !tagSeen.has(txt)) {
+              tagSeen.add(txt);
+              tags.push(txt);
+            }
+          }
+        }
+        const genre = tags.slice(0, 8).join('; ');
+        const relDateRaw = tralbum.album_release_date || tralbum.current?.release_date || tralbum.current?.publish_date || '';
+        const yearMatch = String(relDateRaw).match(/\b(19\d{2}|20\d{2})\b/);
+        const year = yearMatch ? Number(yearMatch[1]) : 0;
+
         const tracks = (tralbum.trackinfo || [])
           .filter((t) => t && t.file && t.file['mp3-128'])
           .map((t, idx) => ({
@@ -613,6 +638,9 @@
             title: t.title || `Track ${idx + 1}`,
             artist: t.artist || artist,
             albumTitle,
+            genre,
+            tags,
+            year,
             artUrl,
             streamUrl: t.file['mp3-128'],
             duration: Number(t.duration) || 0,
@@ -621,7 +649,7 @@
           }));
 
         if (tracks.length > 0) {
-          return { artist, albumTitle, artUrl, releaseUrl: canonicalUrl, tracks };
+          return { artist, albumTitle, genre, tags, year, artUrl, releaseUrl: canonicalUrl, tracks };
         }
       }
     } catch (err) {

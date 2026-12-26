@@ -11,7 +11,7 @@ ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
 DESKTOP_FILE="$DESKTOP_DIR/${APP_ID}.desktop"
 
 if [ ! -f "$APP_DIR/package.json" ] || [ ! -f "$APP_DIR/main.js" ]; then
-  echo "Error: Run this script from inside your bandcamp-hybrid-desktop-v3.2 folder." >&2
+  echo "Error: Run this script from inside your OmniDeck Studio project folder." >&2
   exit 1
 fi
 
@@ -35,8 +35,8 @@ fi
 cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Bandcamp Studio Deck
-Comment=Clean desktop music player with 10-band EQ, analyzer, projectM support, local FLAC/MP3 playback, and Bandcamp bridge
+Name=OmniDeck Studio
+Comment=Cross-platform desktop music player with 10-band EQ & DSP, Multi-Tab Queues, Media Library, ffmpeg transcoder, Theater Mode, projectM, and Bandcamp bridge
 Exec="${ELECTRON_BIN}" "${APP_DIR}"
 Path=${APP_DIR}
 ${ICON_LINE}

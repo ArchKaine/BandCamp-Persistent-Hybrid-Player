@@ -68,6 +68,11 @@ contextBridge.exposeInMainWorld('deckBridge', {
   readLyrics: (filePath) => ipcRenderer.invoke('deck:read-lyrics', filePath),
   importWsz: (filePath) => ipcRenderer.invoke('deck:import-wsz', filePath),
   importEqf: (filePath) => ipcRenderer.invoke('deck:import-eqf', filePath),
+  importAutoEq: () => ipcRenderer.invoke('deck:import-autoeq'),
+  exportEqPack: (pack) => ipcRenderer.invoke('deck:export-eq-pack', pack),
+  importEqPack: () => ipcRenderer.invoke('deck:import-eq-pack'),
+  getWaveform: (filePath) => ipcRenderer.invoke('deck:get-waveform', filePath),
+  saveWaveform: (filePath, peaks) => ipcRenderer.invoke('deck:save-waveform', { filePath, peaks }),
 
   // Bandcamp helpers (play-count beacon + expired token refresh)
   pingPlayStat: (track) => ipcRenderer.send('deck:ping-play-stat', track),
@@ -79,6 +84,7 @@ contextBridge.exposeInMainWorld('deckBridge', {
   pickProjectMBinary: () => ipcRenderer.invoke('deck:projectm-pick-bin'),
   installProjectM: (mode) => ipcRenderer.invoke('deck:projectm-install', mode),
   rescanProjectM: () => ipcRenderer.invoke('deck:projectm-rescan'),
+  verifyProjectMAudio: () => ipcRenderer.invoke('deck:projectm-verify-audio'),
   openPresetFolder: () => ipcRenderer.invoke('deck:projectm-open-presets'),
   openQpwgraph: () => ipcRenderer.invoke('deck:open-qpwgraph'),
   onProjectMStatus: (cb) => {
@@ -113,6 +119,19 @@ contextBridge.exposeInMainWorld('deckBridge', {
     pickCoverImage: () => ipcRenderer.invoke('lib:pick-cover-image'),
     calculateReplayGain: (opts) => ipcRenderer.invoke('lib:calc-replaygain', opts),
     cancelReplayGain: () => ipcRenderer.invoke('lib:cancel-replaygain'),
+    previewOrganize: (opts) => ipcRenderer.invoke('lib:preview-organize', opts),
+    organizeFiles: (opts) => ipcRenderer.invoke('lib:organize-files', opts),
+    mbSearch: (opts) => ipcRenderer.invoke('lib:mb-search', opts),
+    mbReleaseDetails: (releaseId) => ipcRenderer.invoke('lib:mb-release-details', releaseId),
+    mbDownloadCover: (releaseId) => ipcRenderer.invoke('lib:mb-download-cover', releaseId),
+    pickOutputDir: () => ipcRenderer.invoke('lib:pick-output-dir'),
+    transcodeFiles: (opts) => ipcRenderer.invoke('lib:transcode-files', opts),
+    cancelTranscode: () => ipcRenderer.invoke('lib:cancel-transcode'),
+    onTranscodeProgress: (cb) => {
+      const handler = (_e, p) => cb(p);
+      ipcRenderer.on('lib:transcode-progress', handler);
+      return () => ipcRenderer.removeListener('lib:transcode-progress', handler);
+    },
     onReplayGainProgress: (cb) => {
       const handler = (_e, p) => cb(p);
       ipcRenderer.on('lib:rg-progress', handler);
