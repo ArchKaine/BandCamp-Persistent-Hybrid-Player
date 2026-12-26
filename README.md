@@ -1,27 +1,27 @@
-# Bandcamp Persistent Hybrid Player
+# OmniDeck Studio
 
-> **A persistent Bandcamp listening experience with a full-featured cross-platform Studio Deck.**
+> **A full-featured cross-platform desktop music player with a persistent Bandcamp listening experience.**
 
-Bandcamp Persistent Hybrid Player (BCH Player) started life as a userscript to keep music playing while browsing Bandcamp. It has since grown into a complete desktop listening environment for Linux, Windows, and macOS that pairs seamlessly with Bandcamp while also supporting local music libraries.
+**OmniDeck Studio** *(formerly Bandcamp Persistent Hybrid Player / BCH Player)* started life as a userscript to keep music playing while browsing Bandcamp. It has since grown into a complete desktop listening environment for Linux, Windows, and macOS that pairs seamlessly with Bandcamp while also supporting local music libraries.
 
 Use it as:
 
-- **A browser userscript** for persistent Bandcamp playback.
-- **A desktop application** with Studio Deck, Media Library, 10-band EQ & DSP, Multi-Tab Queues, ReplayGain, Theater Mode, local playback, transcoding, tagging, and more.
+- **A browser userscript** (`BCH_Player.js`) for persistent Bandcamp playback.
+- **A desktop application** with OmniDeck Studio, Media Library, 10-band EQ & DSP, Multi-Tab Queues, ReplayGain, Theater Mode, local playback, transcoding, tagging, and more.
 
 **Current versions**
 
-- **Desktop Studio Deck:** `3.5.0`
+- **OmniDeck Studio (Desktop):** `3.5.0`
 - **Bundled userscript:** `1.6.1`
 
 ## What it does
 
-BCH Player keeps your music playing while you browse Bandcamp, maintains a shared playback state across tabs and the desktop app, and adds the kind of features normally found in dedicated desktop music players.
+OmniDeck Studio keeps your music playing while you browse Bandcamp, maintains a shared playback state across tabs and the desktop app, and adds the kind of features normally found in dedicated desktop music players.
 
 Highlights include:
 
 - Persistent Bandcamp playback
-- Frameless Studio Deck with Windowshade & Theater Mode
+- Frameless desktop deck with Windowshade & Theater Mode
 - Multi-Tab Queues with auto-follow, A–B looping, and long-track bookmarks
 - 10-band Equalizer with Genre Auto-EQ, Crossfeed, Mono, and Balance DSP
 - Winamp skin (`.wsz`) and preset (`.eqf`) support
@@ -40,13 +40,13 @@ Highlights include:
 
 ## Features
 
-Whether you're listening through Bandcamp, your own music library, or both, BCH Player is designed to keep playback uninterrupted while adding the kinds of features normally found in dedicated desktop music players.
+Whether you're listening through Bandcamp, your own music library, or both, OmniDeck Studio is designed to keep playback uninterrupted while adding the kinds of features normally found in dedicated desktop music players.
 
 ---
 
 ## Persistent Playback
 
-Bandcamp was never designed to keep playing while you browse. BCH Player fixes that.
+Bandcamp was never designed to keep playing while you browse. OmniDeck Studio fixes that.
 
 It maintains a single playback session while you move between artists, albums, tracks, Discover, Collection, Fan Feed, and player pages, allowing you to keep exploring music without constantly restarting playback.
 
@@ -57,17 +57,17 @@ Features include:
 - Intelligent preloading of upcoming tracks before the current track finishes.
 - Automatic refresh of expired Bandcamp streaming URLs.
 - Standard Bandcamp play statistics are preserved by sending the normal play request after 12 seconds of playback.
-- Queue, shuffle, repeat, saved mixes, and playback state remain synchronized across compatible browser tabs and the desktop Studio Deck.
+- Queue, shuffle, repeat, saved mixes, and playback state remain synchronized across compatible browser tabs and the desktop application.
 
 ---
 
-# Studio Deck (Desktop)
+# OmniDeck Studio (Desktop)
 
-The desktop application includes a frameless Studio Deck designed for everyday listening. While Bandcamp remains the source for discovery and streaming, Studio Deck provides the controls, playback features, and desktop integration expected from a modern music player.
+The desktop application includes a frameless Studio Deck designed for everyday listening. While Bandcamp remains a source for discovery and streaming, OmniDeck Studio provides the controls, playback features, and desktop integration expected from a modern music player.
 
 ## Window Modes & Theater Mode
 
-Studio Deck adapts to however you like to work.
+OmniDeck Studio adapts to however you like to work.
 
 Available window modes include:
 
@@ -81,7 +81,7 @@ Available window modes include:
 
 ## Multi-Tab Queues, Follow Mode, A–B Loop & Bookmarks
 
-Studio Deck goes beyond a single linear playlist:
+OmniDeck Studio goes beyond a single linear playlist:
 
 - **Multi-Tab Queues:** Click **`+`** in the queue tab strip to create independent queues (for example, keeping an album queue separate from a work mix). Double-click any tab title to rename it inline, and switch tabs freely without interrupting active playback. All tabs persist automatically across restarts.
 - **Queue Follow (`◎ Follow`):** Toggle **Follow** in the queue toolbar to automatically keep the currently playing track centered and visible as playback advances.
@@ -92,15 +92,15 @@ Studio Deck goes beyond a single linear playlist:
 
 ## Winamp Skin Support
 
-Studio Deck supports classic Winamp skins.
+OmniDeck Studio supports classic Winamp skins.
 
-Drag and drop any compatible `.wsz` skin directly onto the deck, or manage and restore skins from **Deck Preferences** (`Ctrl+P` / `Cmd+P`). BCH Player imports the skin's `pledit.txt` color palette into Studio Deck's CSS theme and applies its 24-color `viscolor.txt` gradient directly to the built-in Spectrum, Mirror, and Oscilloscope visualizers.
+Drag and drop any compatible `.wsz` skin directly onto the deck, or manage and restore skins from **Deck Preferences** (`Ctrl+P` / `Cmd+P`). OmniDeck Studio imports the skin's `pledit.txt` color palette into its CSS theme and applies its 24-color `viscolor.txt` gradient directly to the built-in Spectrum, Mirror, and Oscilloscope visualizers.
 
 ---
 
 ## 10-Band Equalizer, Auto-EQ & DSP
 
-Studio Deck includes a full 10-band equalizer with a built-in soft peak limiter and stereo DSP controls right in the EQ toolbar.
+OmniDeck Studio includes a full 10-band equalizer with a built-in soft peak limiter and stereo DSP controls right in the EQ toolbar.
 
 Features include:
 
@@ -119,7 +119,7 @@ Features include:
 
 Press `Ctrl+Y` (`Cmd+Y` on macOS) or click **LYRICS** beside **LIBRARY** to open the Lyrics Drawer (or view them full-height inside **Theater Mode**).
 
-Studio Deck reads lyrics from embedded tags including:
+OmniDeck Studio reads lyrics from embedded tags including:
 
 - `USLT`
 - `LYRICS`
@@ -148,7 +148,7 @@ Generated peak data is cached in `waveform-cache.json` so future playback appear
 
 ## ReplayGain, Gapless Playback & Crossfade
 
-Studio Deck supports both Track and Album ReplayGain playback modes, allowing your music to play at a consistent perceived loudness without modifying the source files.
+OmniDeck Studio supports both Track and Album ReplayGain playback modes, allowing your music to play at a consistent perceived loudness without modifying the source files.
 
 Additional playback features include:
 
@@ -168,7 +168,7 @@ Choose between several built-in visualizers, including:
 - Oscilloscope
 - Optional Butterchurn
 
-For users who prefer the classic MilkDrop experience, Studio Deck also supports native projectM integration.
+For users who prefer the classic MilkDrop experience, OmniDeck Studio also supports native projectM integration.
 
 On Linux, `install-projectm.sh` automatically detects and installs projectM when available, then routes the active PipeWire output monitor using `SDL_AUDIODRIVER=pulseaudio` together with `PULSE_SOURCE`.
 
@@ -176,7 +176,7 @@ On Linux, `install-projectm.sh` automatically detects and installs projectM when
 
 ## Local Audio & Playlists
 
-Studio Deck is not limited to Bandcamp.
+OmniDeck Studio is not limited to Bandcamp.
 
 In addition to streaming from Bandcamp, it provides native playback for local music files, including:
 
@@ -198,7 +198,7 @@ Playlists can also be exported for use with other players.
 
 # Media Library & Management
 
-Studio Deck includes a built-in Winamp-inspired Media Library for managing local music alongside Bandcamp playback.
+OmniDeck Studio includes a built-in Winamp-inspired Media Library for managing local music alongside Bandcamp playback.
 
 Open the library by clicking **LIBRARY** beside **QUEUE**, or press `Ctrl+L` (`Cmd+L` on macOS).
 
@@ -206,7 +206,7 @@ Open the library by clicking **LIBRARY** beside **QUEUE**, or press `Ctrl+L` (`C
 
 ## Automatic Library Management
 
-Point BCH Player at one or more music folders and it keeps the library up to date automatically.
+Point OmniDeck Studio at one or more music folders and it keeps the library up to date automatically.
 
 Features include:
 
@@ -215,7 +215,7 @@ Features include:
 - Live filesystem monitoring through `fs.watch`.
 - Metadata stored in `library-index.json` for fast startup and efficient rescanning.
 
-Instead of rebuilding the entire library every launch, BCH Player updates only what has changed.
+Instead of rebuilding the entire library every launch, OmniDeck Studio updates only what has changed.
 
 ---
 
@@ -273,7 +273,7 @@ Features include:
 
 ## Tag Editing, Cover Art & Regex Batch Tag Cleanup
 
-Studio Deck includes individual editing, batch editing, and regex-powered cleanup for supported audio formats using **Python 3** and **mutagen** (`MP3`, `FLAC`, `Ogg`, `Opus`, `M4A`).
+OmniDeck Studio includes individual editing, batch editing, and regex-powered cleanup for supported audio formats using **Python 3** and **mutagen** (`MP3`, `FLAC`, `Ogg`, `Opus`, `M4A`).
 
 - **Standard & Batch Tag Editor:** Edit Artist, Album, Album Artist, Title, Genre, Track/Disc numbers, Year, and embedded cover art on a single track, an album, an artist, or any multi-track selection.
 - **Regex Batch Tag Cleanup (`✨ Regex Tag Cleanup...`):** Right-click any Artist, Album, or track selection to bulk-clean messy tags with a live before/after diff preview before writing a single byte. Includes one-click presets (**Strip `[FLAC]` / `(24-bit)`**, **Strip leading `01 - ` track numbers**, **Strip `(Remastered)`**, **`_` → Spaces**, **Smart Title Case**, and **Swap Artist ↔ Title**) alongside custom Regex Find/Replace across Title, Artist, Album, Genre, or All fields.
@@ -290,7 +290,7 @@ Right-click any album or track selection and choose:
 
 **🔎 Auto-Tag via MusicBrainz...**
 
-Studio Deck searches MusicBrainz, displays matching releases, previews tracklists and cover art, then lets you choose exactly which information should be written back to your files. Artwork is retrieved through the Cover Art Archive when available.
+OmniDeck Studio searches MusicBrainz, displays matching releases, previews tracklists and cover art, then lets you choose exactly which information should be written back to your files. Artwork is retrieved through the Cover Art Archive when available.
 
 ---
 
@@ -310,7 +310,7 @@ Features include preview before committing, automatic conflict detection, move/r
 
 ## ReplayGain Analysis, Smart Playlists, M3U & Duplicate Scanner
 
-- **ReplayGain Analysis:** Calculate Track or Album ReplayGain directly from Studio Deck and write values back to supported files.
+- **ReplayGain Analysis:** Calculate Track or Album ReplayGain directly from OmniDeck Studio and write values back to supported files.
 - **Smart Playlists:** Create rule-based dynamic playlists that update automatically as your library grows.
 - **M3U & M3U8 Management:** Automatically discover playlists inside watched folders, prune missing entries, and import or export playlists.
 - **Duplicate Scanner:** Find redundant copies using either exact file hashes or matching metadata.
@@ -319,11 +319,11 @@ Features include preview before committing, automatic conflict detection, move/r
 
 # System Integration
 
-Studio Deck integrates directly with your operating system so playback behaves like a native media player instead of just another browser window.
+OmniDeck Studio integrates directly with your operating system so playback behaves like a native media player instead of just another browser window.
 
 ## Native Media Controls
 
-BCH Player exposes playback controls and metadata through your platform's native media APIs:
+OmniDeck Studio exposes playback controls and metadata through your platform's native media APIs:
 
 - **Linux:** MPRIS2
 - **Windows:** SMTC (System Media Transport Controls)
@@ -335,7 +335,7 @@ This includes track metadata, album artwork (including `data:`-encoded artwork f
 
 ## Desktop Integration
 
-Studio Deck also provides:
+OmniDeck Studio also provides:
 
 - Dynamic browser tab titles while music is playing.
 - System tray (or menu bar) integration.
@@ -346,7 +346,7 @@ Studio Deck also provides:
 
 # Desktop Application
 
-Studio Deck is available for Linux, Windows, and macOS.
+OmniDeck Studio is available for Linux, Windows, and macOS.
 
 ## Requirements
 
@@ -446,7 +446,7 @@ Generated packages include:
 
 # Keyboard Shortcuts
 
-Studio Deck is designed to be driven from the keyboard just as easily as the mouse.
+OmniDeck Studio is designed to be driven from the keyboard just as easily as the mouse.
 
 | Shortcut | Action |
 |----------|--------|
@@ -474,7 +474,7 @@ Studio Deck is designed to be driven from the keyboard just as easily as the mou
 
 # Configuration
 
-Studio Deck stores its configuration inside Electron's standard `userData` directory.
+OmniDeck Studio stores its configuration inside Electron's standard `userData` directory. *(The internal directory name `bandcamp-hybrid-desktop` is preserved so existing installs keep their library, queues, and settings seamlessly.)*
 
 ## Configuration Locations
 
@@ -499,7 +499,7 @@ Most users will never need to edit these files manually, but they're stored in p
 
 # Browser Userscript
 
-Don't need the desktop application? BCH Player is also available as a standalone userscript that provides persistent playback directly inside your browser.
+Don't need the desktop application? The bundled `BCH_Player.js` userscript is also available standalone to provide persistent Bandcamp playback directly inside your browser.
 
 ## Installation
 
@@ -521,7 +521,7 @@ Default playback shortcuts include:
 
 # Privacy
 
-BCH Player is designed to work locally. It does **not** collect analytics, telemetry, usage statistics, or any other tracking data.
+OmniDeck Studio is designed to work locally. It does **not** collect analytics, telemetry, usage statistics, or any other tracking data.
 
 ## Network Access
 
@@ -535,7 +535,7 @@ Network requests are limited to the services required for normal operation.
 
 ### Only When You Request It
 
-When using **Auto-Tag via MusicBrainz**, BCH Player also communicates with:
+When using **Auto-Tag via MusicBrainz**, OmniDeck Studio also communicates with:
 
 - `musicbrainz.org`
 - `coverartarchive.org`
