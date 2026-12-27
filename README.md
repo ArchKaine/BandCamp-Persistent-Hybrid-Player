@@ -1,8 +1,3 @@
-Yes—this is easily **4.0.0** worthy. Going from 3.5.0 to a full local **Audio Analysis & Studio Metering** engine (TT-DR, BPM/Camelot Key, Fake-FLAC spectral detection, Vectorscope/Phase Correlation), a **Harmonic & Tempo-aware Smart Auto-DJ** with time-based repeat cooldowns, and a **Hardware-Adaptive Parallel Engine** (lifting the 500-tracklist cap and scaling `ffmpeg` workers to your CPU/RAM) is a textbook major-version milestone.
-
-Here is the updated **`README.md`** with all of the 4.0 features integrated in the same style and structure—ready to drop in (don't forget to bump `"version": "4.0.0"` in `package.json` as well):
-
-```markdown
 # OmniDeck Studio
 
 > **A full-featured cross-platform desktop music player with a persistent Bandcamp listening experience.**
