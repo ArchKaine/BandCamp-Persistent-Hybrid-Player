@@ -1,3 +1,8 @@
+Yes—this is easily **4.0.0** worthy. Going from 3.5.0 to a full local **Audio Analysis & Studio Metering** engine (TT-DR, BPM/Camelot Key, Fake-FLAC spectral detection, Vectorscope/Phase Correlation), a **Harmonic & Tempo-aware Smart Auto-DJ** with time-based repeat cooldowns, and a **Hardware-Adaptive Parallel Engine** (lifting the 500-tracklist cap and scaling `ffmpeg` workers to your CPU/RAM) is a textbook major-version milestone.
+
+Here is the updated **`README.md`** with all of the 4.0 features integrated in the same style and structure—ready to drop in (don't forget to bump `"version": "4.0.0"` in `package.json` as well):
+
+```markdown
 # OmniDeck Studio
 
 > **A full-featured cross-platform desktop music player with a persistent Bandcamp listening experience.**
@@ -7,22 +12,26 @@
 Use it as:
 
 - **A browser userscript** (`BCH_Player.js`) for persistent Bandcamp playback.
-- **A desktop application** with OmniDeck Studio, Media Library, 10-band EQ & DSP, Multi-Tab Queues, ReplayGain, Theater Mode, local playback, transcoding, tagging, and more.
+- **A desktop application** with OmniDeck Studio, Media Library, Audio Analysis & Studio Meters, Smart Auto-DJ, 10-band EQ & DSP, Multi-Tab Queues, ReplayGain, Theater Mode, local playback, transcoding, tagging, and more.
 
 **Current versions**
 
-- **OmniDeck Studio (Desktop):** `3.5.0`
+- **OmniDeck Studio (Desktop):** `4.0.0`
 - **Bundled userscript:** `1.6.1`
 
 ## What it does
 
-OmniDeck Studio keeps your music playing while you browse Bandcamp, maintains a shared playback state across tabs and the desktop app, and adds the kind of features normally found in dedicated desktop music players.
+OmniDeck Studio keeps your music playing while you browse Bandcamp, maintains a shared playback state across tabs and the desktop app, and adds the kind of features normally found in dedicated desktop music players and audio analysis suites.
 
 Highlights include:
 
 - Persistent Bandcamp playback
 - Frameless desktop deck with Windowshade & Theater Mode
 - Multi-Tab Queues with auto-follow, A–B looping, and long-track bookmarks
+- **Smart Auto-DJ** with TF-IDF genre graph, BPM & Camelot harmonic matching, time-based repeat cooldowns, session learning, and 24-hour circadian vibe nudging
+- **Local Audio Analysis Suite** (`ffmpeg`): Dynamic Range (TT-DR), BPM & Musical Key (Camelot), and Spectral / Fake-FLAC shelf detection with on-play lazy scanning and parallel batch queues
+- **Studio Meters (Analysis Mode):** Real-time RTA with Peak Hold, Lissajous Vectorscope, and Phase Correlation meter
+- **Hardware-Adaptive Performance Engine:** Automatically scales parallel `ffmpeg` workers and unlimited progressive tracklist rendering to your CPU and RAM
 - 10-band Equalizer with Genre Auto-EQ, Crossfeed, Mono, and Balance DSP
 - Winamp skin (`.wsz`) and preset (`.eqf`) support
 - ReplayGain, gapless playback, and crossfade
@@ -30,7 +39,7 @@ Highlights include:
 - Cached waveform scrubber
 - Built-in visualizers and native projectM support
 - Local music playback and M3U/M3U8 playlists
-- Winamp-style Media Library with Offline Listening Stats
+- Winamp-style Media Library with Smart Search operators and Offline Listening Stats
 - Right-click `ffmpeg` Format Transcoder (Opus, MP3, AAC, FLAC)
 - Regex Batch Tag Cleanup, MusicBrainz auto-tagging, and auto file organization
 - Native system media controls, tray integration, notifications, and global shortcuts
@@ -87,6 +96,18 @@ OmniDeck Studio goes beyond a single linear playlist:
 - **Queue Follow (`◎ Follow`):** Toggle **Follow** in the queue toolbar to automatically keep the currently playing track centered and visible as playback advances.
 - **A–B Looping (`A–B`):** Click **`A–B`** in the metadata bar to mark Loop Point A, click again to mark Point B and loop the highlighted section on the waveform scrubber, and click a third time (or right-click) to clear.
 - **Long-Track Auto-Bookmarks:** Any track 15 minutes or longer (DJ sets, podcasts, live concerts, doom epics) automatically saves your timestamp every 5 seconds and resumes right where you left off the next time you load it, clearing the bookmark once the track finishes.
+
+---
+
+## Smart Auto-DJ
+
+Keep the music flowing with an adaptive local recommendation engine tuned right from **Deck Preferences (`Ctrl+P`)**:
+
+- **Multiple Modes:** Smart (TF-IDF + learned 1-hop Genre Graph), Genre: Any, Genre: All (Strict Multi-Genre), Discovery (low-play tracks), and Random.
+- **Tempo & Harmonic Continuity:** Scores candidates by BPM compatibility (including half-time and double-time matches) and Camelot Wheel harmonic compatibility.
+- **Anti-Drift & Anti-Stuck Controls:** Adjust **Seed Anchor** (stays rooted to tracks *you* queued), **Genre Diversity**, **Genre Graph Neighbors**, and **Variety / Exploration**.
+- **Time-Based Track Repeat Cooldown:** Prevents replaying the same track—or alternate remasters/live versions via normalized `artist::title` matching—within a configurable cooldown window (default 24 hours), followed by a gentle recency decay.
+- **Continuity & Learning:** Optional Adaptive Era Continuity, ReplayGain Loudness Continuity, Real-Time Session Learning (downweights skipped Auto-DJ picks), and 24-hour Time-of-Day Vibe Nudging.
 
 ---
 
@@ -159,14 +180,12 @@ Additional playback features include:
 
 ---
 
-## Visualizers & projectM
+## Visualizers, Studio Meters & projectM
 
-Choose between several built-in visualizers, including:
+Choose between several built-in visualizers and real-time analysis meters, including:
 
-- Spectrum
-- Mirror
-- Oscilloscope
-- Optional Butterchurn
+- **Spectrum**, **Mirror**, **Oscilloscope**, and optional **Butterchurn**
+- **Analysis Mode (Studio Meters):** Real-time RTA with configurable smoothing and Peak Hold trace, Lissajous **Vectorscope**, and **Phase Correlation** meter
 
 For users who prefer the classic MilkDrop experience, OmniDeck Studio also supports native projectM integration.
 
@@ -204,40 +223,43 @@ Open the library by clicking **LIBRARY** beside **QUEUE**, or press `Ctrl+L` (`C
 
 ---
 
-## Automatic Library Management
+## Automatic Library Management & Hardware-Adaptive Performance
 
 Point OmniDeck Studio at one or more music folders and it keeps the library up to date automatically.
 
 Features include:
 
-- Watch one or more root music folders.
-- Incremental indexing using modification time (`mtime`) and file size.
-- Live filesystem monitoring through `fs.watch`.
-- Metadata stored in `library-index.json` for fast startup and efficient rescanning.
-
-Instead of rebuilding the entire library every launch, OmniDeck Studio updates only what has changed.
+- Watch one or more root music folders with incremental `mtime`/size indexing and live `fs.watch` monitoring.
+- Metadata and audio analysis results persisted in `library-index.json` (and preserved automatically across folder rescans).
+- **Hardware-Adaptive Performance Profile (`Ctrl+P` → Library):** Automatically detects CPU thread count and system RAM (`Auto`, `Power Saver`, `Balanced`, or `High Performance`) to scale parallel `ffmpeg` batch workers and progressive tracklist rendering—browsing thousands of tracks smoothly with no artificial 500-track cap.
 
 ---
 
-## Library Browser
+## Library Browser & Smart Search
 
-Browse your collection using a familiar three-pane layout:
+Browse your collection using a familiar three-pane layout (**Artists**, **Albums**, **Tracks**) with desktop selection (`Click`, `Ctrl+Click`, `Shift+Click`).
 
-- **Artists**
-- **Albums**
-- **Tracks**
+The built-in diacritic-insensitive **Smart Search** supports power-user operators, including:
 
-A built-in full-text search filters the library instantly, while standard desktop selection behavior makes working with large collections feel natural.
+- `unplayed`, `played`, `lossless`
+- `year:1995-2005`, `format:flac`, `dur:>10m`, `plays:>5`
+- `rg:missing`, `genre:missing`, `spec:fake`, `spec:clean`, `spec:missing`
+- `artist:`, `album:`, `title:`, and `-exclude` terms
 
-Supported selection methods include:
+Click **☷ View** to customize row density (`Compact`, `Normal`, or `Comfortable`) and toggle individual columns:
 
-- Single click
-- `Ctrl+Click`
-- `Shift+Click`
+- Artist, Genre, Year, Bitrate, Duration, Format, Plays, ReplayGain dB, **DR**, **BPM**, **Key**, and **Spec**
 
-Click **☷ View** to customize the display (`Compact`, `Normal`, or `Comfortable`) and toggle individual columns:
+---
 
-- Artist, Genre, Year, Bitrate, Duration, Format, Plays, ReplayGain dB
+## Local Audio Analysis Suite (DR, BPM/Key & Fake-FLAC)
+
+Powered locally by `ffmpeg` with zero cloud uploads:
+
+- **Dynamic Range (TT-DR) & Clipping Detection:** Computes per-track DR scores (color-coded in the library) and flags clipped runs.
+- **BPM & Musical Key (Camelot) Detection:** Estimates tempo and musical key with Camelot notation for harmonic mixing and Smart Auto-DJ.
+- **Spectral Inspector & Headless Fake-FLAC Scanner:** Right-click any track to inspect a full spectrogram PNG, or run the fast headless batch scanner across lossless files (`FLAC`, `WAV`, `ALAC`, `AIFF`, `APE`, `WV`) to flag 16 kHz / 19 kHz frequency cutoffs (`OK`, `~19k`, `16k!`).
+- **Flexible Scheduling (`Ctrl+P` → Library):** Enable **Lazy On-Play Analysis** (analyzes unscanned tracks quietly the first time you play them), optional **Throttled Startup Background Scanning**, right-click **`⚡ Analyze All (DR + BPM/Key + Spec)`**, or **Analyze All Missing Now** with parallel workers and instant cancellation.
 
 ---
 
@@ -372,10 +394,11 @@ Install `mutagen` using your platform's package manager or Python package instal
 - **Windows:** Install Python from **python.org** (enable **Add python.exe to PATH**), then run `py -m pip install mutagen`
 - **macOS:** `brew install python && pip3 install mutagen`
 
-### Optional: FFmpeg
+### Recommended: FFmpeg
 
-`ffmpeg` is recommended for:
+`ffmpeg` powers:
 
+- **Local Audio Analysis:** Dynamic Range (TT-DR), BPM & Musical Key (Camelot), Spectral Inspector, and Batch Fake-FLAC detection.
 - **Right-click Format Transcoding** (Opus, MP3, AAC, FLAC).
 - **Fast waveform generation**, particularly for large lossless files (automatically falls back to Chromium's `decodeAudioData()` if `ffmpeg` is unavailable).
 
@@ -487,7 +510,7 @@ OmniDeck Studio stores its configuration inside Electron's standard `userData` d
 | File | Purpose |
 |------|---------|
 | `gm-store.json` | Playback queues, saved mixes, user preferences, EQ presets, Auto-EQ rules, album pins, and update metadata. |
-| `library-index.json` | Media Library database, watched folders, indexed metadata, play statistics, Smart Playlists, and discovered playlists. |
+| `library-index.json` | Media Library database, watched folders, indexed metadata, play statistics, audio analysis results (DR, BPM/Key, Spectral), Smart Playlists, and discovered playlists. |
 | `waveform-cache.json` | Cached waveform peak data used by the Waveform Scrubber for instant redraws. |
 | `desktop-settings.json` | Desktop-specific settings including projectM paths and global shortcut assignments. |
 | `window-state.json` | Window sizes, positions, drawer state, and panel preferences. |
@@ -547,6 +570,8 @@ No MusicBrainz requests are made unless you explicitly invoke Auto-Tag.
 Everything else happens entirely on your own machine, including:
 
 - Media Library indexing & Offline Listening Stats
+- Audio Analysis (Dynamic Range, BPM/Key, Spectral Inspector & Fake-FLAC detection)
+- Smart Auto-DJ scoring, harmonic matching & session learning
 - Format transcoding (`ffmpeg`)
 - Tag editing, Regex batch tag cleanup & cover art editing
 - Lyrics reading & waveform generation
