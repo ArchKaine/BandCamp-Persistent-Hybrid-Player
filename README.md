@@ -12,7 +12,7 @@ Use it as:
 **Current versions**
 
 - **OmniDeck Studio (Desktop):** `4.0.0`
-- **Bundled userscript:** `1.6.1`
+- **Bundled userscript:** `2.0.0`
 
 ## What it does
 
