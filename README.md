@@ -27,7 +27,7 @@ Highlights include:
 - **Local Audio Analysis Suite** (`ffmpeg`): Dynamic Range (TT-DR), BPM & Musical Key (Camelot), and Spectral / Fake-FLAC shelf detection with on-play lazy scanning and parallel batch queues
 - **Studio Meters (Analysis Mode):** Real-time RTA with Peak Hold, Lissajous Vectorscope, and Phase Correlation meter
 - **Hardware-Adaptive Performance Engine:** Automatically scales parallel `ffmpeg` workers and unlimited progressive tracklist rendering to your CPU and RAM
-- 10-band Equalizer with Genre Auto-EQ, Crossfeed, Mono, and Balance DSP
+- 10-band Equalizer with Genre Auto-EQ, **Sensory De-Fizz DSP** (`OFF` / `AUTO` / `ON`), Crossfeed, Mono, and Balance
 - Winamp skin (`.wsz`) and preset (`.eqf`) support
 - ReplayGain, gapless playback, and crossfade
 - Embedded and synced lyrics
@@ -122,6 +122,7 @@ Features include:
 
 - Enable or disable the equalizer instantly.
 - **Headphone Crossfeed**, **Mono sum**, and **Stereo Balance** controls.
+- **Sensory De-Fizz DSP (`OFF` / `AUTO` / `ON`):** A 4-stage Web Audio filter chain (`3.4 kHz` & `7.8 kHz` peaking cuts, `10.5 kHz` high-shelf, and `14.5 kHz` 2-pole low-pass) designed to tame harsh sibilance, metallic vocoder shimmer, and fatiguing upper-frequency fizz. In **`AUTO`** mode, it engages automatically on tracks flagged with a ≤16.5 kHz spectral cutoff (`shelf-16k`) while staying true-bypassed on clean full-bandwidth tracks.
 - Built-in presets and unlimited custom presets.
 - Per-album EQ pinning.
 - Genre-based Auto-EQ with token-aware multi-genre matching.
@@ -253,7 +254,7 @@ Powered locally by `ffmpeg` with zero cloud uploads:
 
 - **Dynamic Range (TT-DR) & Clipping Detection:** Computes per-track DR scores (color-coded in the library) and flags clipped runs.
 - **BPM & Musical Key (Camelot) Detection:** Estimates tempo and musical key with Camelot notation for harmonic mixing and Smart Auto-DJ.
-- **Spectral Inspector & Headless Fake-FLAC Scanner:** Right-click any track to inspect a full spectrogram PNG, or run the fast headless batch scanner across lossless files (`FLAC`, `WAV`, `ALAC`, `AIFF`, `APE`, `WV`) to flag 16 kHz / 19 kHz frequency cutoffs (`OK`, `~19k`, `16k!`).
+- **Spectral Inspector & Headless Fake-FLAC Scanner:** Right-click any track to inspect a full spectrogram PNG, or run the fast headless batch scanner across lossless files (`FLAC`, `WAV`, `ALAC`, `AIFF`, `APE`, `WV`) to flag 16 kHz / 19 kHz frequency cutoffs (`OK`, `~19k`, `16k!`). Tracks flagged at ≤16.5 kHz can also automatically trigger **Sensory De-Fizz** when set to `AUTO`.
 - **Flexible Scheduling (`Ctrl+P` → Library):** Enable **Lazy On-Play Analysis** (analyzes unscanned tracks quietly the first time you play them), optional **Throttled Startup Background Scanning**, right-click **`⚡ Analyze All (DR + BPM/Key + Spec)`**, or **Analyze All Missing Now** with parallel workers and instant cancellation.
 
 ---
