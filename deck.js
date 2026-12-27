@@ -1589,6 +1589,19 @@
     } catch { /* ignore invalid state */ }
   }
 
+  function resolveTrackFallbackArtUrl(track) {
+    const s = String(track?.streamUrl || '');
+    if (s.startsWith('bc-local://track/')) {
+      return `bc-local://track-art/${s.slice('bc-local://track/'.length)}`;
+    }
+    return '';
+  }
+
+  function resolveEffectiveArtUrl(track) {
+    if (!track) return '';
+    return track.artUrl || track.artwork || track.coverUrl || track.cover || resolveTrackFallbackArtUrl(track);
+  }
+
   function resolveMediaSessionArt(artUrl, track, isPlaying) {
     if (!artUrl) return '';
     if (/^(https?|data):/i.test(artUrl)) return artUrl;
@@ -1618,7 +1631,7 @@
   function syncMediaSession(track, isPlaying) {
     if (!('mediaSession' in navigator) || !track) return;
     try {
-      const safeArt = resolveMediaSessionArt(track.artUrl, track, isPlaying);
+      const safeArt = resolveMediaSessionArt(resolveEffectiveArtUrl(track), track, isPlaying);
       const msKey = `${track.title || ''}|${track.artist || ''}|${track.albumTitle || ''}|${safeArt}`;
       if (msKey !== lastMediaSessionKey) {
         lastMediaSessionKey = msKey;
@@ -3173,17 +3186,50 @@
       $('hero-sub').textContent = `${track.artist || 'Artist'}${track.albumTitle && track.albumTitle !== track.title ? ` — ${track.albumTitle}` : ''}`;
       $('shade-title').textContent = `${track.title} — ${track.artist || 'Artist'}`;
 
-      if (track.artUrl) {
-        if ($('hero-art').src !== track.artUrl) $('hero-art').src = track.artUrl;
-        $('hero-art').hidden = false;
+      const _heroImg = $('hero-art');
+      const _shadeImg = $('shade-art');
+      const _wireArtErr = (imgEl, emptyEl) => {
+        if (!imgEl || imgEl.__artErrWired) return;
+        imgEl.__artErrWired = true;
+        imgEl.addEventListener('error', () => {
+          const fb = imgEl.dataset.fallbackArt || '';
+          if (fb && imgEl.dataset.triedFb !== '1' && imgEl.getAttribute('src') !== fb) {
+            imgEl.dataset.triedFb = '1';
+            imgEl.src = fb;
+            return;
+          }
+          imgEl.hidden = true;
+          if (emptyEl) emptyEl.hidden = false;
+        });
+        imgEl.addEventListener('load', () => {
+          imgEl.hidden = false;
+          if (emptyEl) emptyEl.hidden = true;
+        });
+      };
+      _wireArtErr(_heroImg, $('hero-art-empty'));
+      _wireArtErr(_shadeImg, $('shade-art-fallback'));
+
+      const _effArt = resolveEffectiveArtUrl(track);
+      const _fbArt = resolveTrackFallbackArtUrl(track);
+      if (_effArt) {
+        if (_heroImg.getAttribute('src') !== _effArt) {
+          _heroImg.dataset.triedFb = '0';
+          _heroImg.dataset.fallbackArt = _fbArt;
+          _heroImg.src = _effArt;
+        }
+        _heroImg.hidden = false;
         $('hero-art-empty').hidden = true;
-        if ($('shade-art').src !== track.artUrl) $('shade-art').src = track.artUrl;
-        $('shade-art').hidden = false;
+        if (_shadeImg.getAttribute('src') !== _effArt) {
+          _shadeImg.dataset.triedFb = '0';
+          _shadeImg.dataset.fallbackArt = _fbArt;
+          _shadeImg.src = _effArt;
+        }
+        _shadeImg.hidden = false;
         $('shade-art-fallback').hidden = true;
       } else {
-        $('hero-art').hidden = true;
+        _heroImg.hidden = true;
         $('hero-art-empty').hidden = false;
-        $('shade-art').hidden = true;
+        _shadeImg.hidden = true;
         $('shade-art-fallback').hidden = false;
       }
 

@@ -639,6 +639,124 @@ function toggleMainWindowVisibility() {
 // -----------------------------------------------------------------------------
 // Custom bc-local:// protocol with strict allowlist & full HTTP Range seeking
 // -----------------------------------------------------------------------------
+const missingTrackArtCache = new Set();
+const trackArtInflight = new Map();
+
+function findFolderCoverCaseInsensitive(audioPath) {
+  try {
+    const dir = path.dirname(audioPath);
+    const entries = fs.readdirSync(dir);
+    const imgExts = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp']);
+    const preferredNames = ['cover', 'folder', 'front', 'album', 'artwork', 'albumart'];
+    const images = entries.filter((name) => imgExts.has(path.extname(name).toLowerCase()));
+    if (!images.length) return null;
+    for (const pref of preferredNames) {
+      const hit = images.find((name) => path.basename(name, path.extname(name)).toLowerCase() === pref);
+      if (hit) return path.join(dir, hit);
+    }
+    const partial = images.find((name) => /cover|front|folder|album|art/i.test(name));
+    if (partial) return path.join(dir, partial);
+    if (images.length === 1) return path.join(dir, images[0]);
+  } catch {}
+  return null;
+}
+
+function extractEmbeddedArtViaMutagen(audioPath) {
+  return new Promise((resolve) => {
+    const pyCode = `
+import sys, os, base64, json
+p = sys.argv[1]
+try:
+    from mutagen import File
+    from mutagen.flac import Picture
+except Exception:
+    sys.exit(0)
+try:
+    f = File(p)
+    if not f:
+        sys.exit(0)
+    data = None
+    mime = 'image/jpeg'
+    if hasattr(f, 'pictures') and f.pictures:
+        pic = f.pictures[0]
+        data, mime = pic.data, (pic.mime or mime)
+    elif hasattr(f, 'tags') and f.tags:
+        tags = f.tags
+        for k in list(tags.keys()):
+            if k.startswith('APIC'):
+                ap = tags[k]
+                if getattr(ap, 'data', None):
+                    data, mime = ap.data, (getattr(ap, 'mime', None) or mime)
+                    break
+        if data is None and 'covr' in tags and tags['covr']:
+            c = tags['covr'][0]
+            data = bytes(c)
+            if getattr(c, 'imageformat', None) == 14:
+                mime = 'image/png'
+        if data is None and 'metadata_block_picture' in tags and tags['metadata_block_picture']:
+            raw = base64.b64decode(tags['metadata_block_picture'][0])
+            pic = Picture(raw)
+            data, mime = pic.data, (pic.mime or mime)
+    if data:
+        sys.stdout.write(json.dumps({'mime': mime, 'b64': base64.b64encode(data).decode('ascii')}))
+except Exception:
+    pass
+`;
+    const pyBin = process.platform === 'win32' ? 'py' : 'python3';
+    const pyArgs = process.platform === 'win32' ? ['-3', '-c', pyCode, audioPath] : ['-c', pyCode, audioPath];
+    const cp = require('child_process');
+    cp.execFile(pyBin, pyArgs, { maxBuffer: 18 * 1024 * 1024, timeout: 6000 }, (err, stdout) => {
+      if (err || !stdout) return resolve(null);
+      try {
+        const parsed = JSON.parse(stdout);
+        if (!parsed?.b64) return resolve(null);
+        const buf = Buffer.from(parsed.b64, 'base64');
+        const url = saveEmbeddedArtBuffer(audioPath, parsed.mime || 'image/jpeg', buf);
+        if (url && url.startsWith('bc-local://art/')) {
+          const h = url.slice('bc-local://art/'.length);
+          return resolve(localArtMap.get(h) || null);
+        }
+      } catch {}
+      resolve(null);
+    });
+  });
+}
+
+async function resolveTrackArtOnDemand(audioPath) {
+  const hash = crypto.createHash('sha1').update(audioPath).update(':cover').digest('hex').slice(0, 16);
+  const cached = localArtMap.get(hash);
+  if (cached && fs.existsSync(cached)) return cached;
+
+  const artDir = path.join(USER_DATA_DIR, 'cover-cache');
+  for (const ext of ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp']) {
+    const cand = path.join(artDir, `${hash}${ext}`);
+    if (fs.existsSync(cand)) {
+      localArtMap.set(hash, cand);
+      artPathToId.set(cand, hash);
+      return cand;
+    }
+  }
+
+  if (missingTrackArtCache.has(audioPath)) return null;
+  if (trackArtInflight.has(audioPath)) return trackArtInflight.get(audioPath);
+
+  const job = (async () => {
+    // 1. Try embedded art via mutagen (FLAC, MP3, M4A, Opus, Ogg)
+    const embedded = await extractEmbeddedArtViaMutagen(audioPath);
+    if (embedded && fs.existsSync(embedded)) return embedded;
+    // 2. Fallback to case-insensitive sibling folder cover
+    const folderArt = findFolderCoverCaseInsensitive(audioPath);
+    if (folderArt && fs.existsSync(folderArt)) return folderArt;
+    missingTrackArtCache.add(audioPath);
+    return null;
+  })().finally(() => {
+    trackArtInflight.delete(audioPath);
+  });
+
+  trackArtInflight.set(audioPath, job);
+  return job;
+}
+
 function registerLocalAudioProtocol() {
   const localProtocolHandler = async (request) => {
     try {
@@ -660,6 +778,23 @@ function registerLocalAudioProtocol() {
         filePath = localTrackMap.get(id) || null;
       } else if (parsed.hostname === 'art') {
         filePath = localArtMap.get(id) || null;
+        if (!filePath || !fs.existsSync(filePath)) {
+          const artDir = path.join(USER_DATA_DIR, 'cover-cache');
+          for (const ext of ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp']) {
+            const cand = path.join(artDir, `${id}${ext}`);
+            if (fs.existsSync(cand)) {
+              filePath = cand;
+              localArtMap.set(id, cand);
+              artPathToId.set(cand, id);
+              break;
+            }
+          }
+        }
+      } else if (parsed.hostname === 'track-art') {
+        const audioPath = localTrackMap.get(id) || null;
+        if (audioPath && fs.existsSync(audioPath)) {
+          filePath = await resolveTrackArtOnDemand(audioPath);
+        }
       }
       if (!filePath || !fs.existsSync(filePath)) {
         return new Response('Not found', { status: 404 });
@@ -668,7 +803,7 @@ function registerLocalAudioProtocol() {
       const stat = fs.statSync(filePath);
       const fileSize = stat.size;
       const ext = path.extname(filePath).toLowerCase();
-      const contentType = MIME_MAP[ext] || 'application/octet-stream';
+      const contentType = MIME_MAP[ext] || (ext === '.gif' ? 'image/gif' : ext === '.bmp' ? 'image/bmp' : 'application/octet-stream');
       const baseHeaders = {
         'Content-Type': contentType,
         'Accept-Ranges': 'bytes',
