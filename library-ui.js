@@ -17,6 +17,22 @@
   let selectedPaths = new Set();
   let lastClickedIndex = -1;
   let visibleTracksCache = [];
+  let renderedTrackCount = 0;
+  let perfProfileCfg = { tier: 'balanced', initialRows: 800, chunkRows: 500, searchDebounceMs: 100, workers: 2, cores: 4, ramGb: 16 };
+
+  async function refreshPerfProfile(reqProfile) {
+    if (!lib?.getHardwareProfile) return;
+    try {
+      const p = reqProfile || window.__deckPrefsHydrated?.performanceProfile || 'auto';
+      const hw = await lib.getHardwareProfile(p);
+      if (hw && hw.initialRows) perfProfileCfg = hw;
+    } catch {}
+  }
+  refreshPerfProfile();
+  window.addEventListener('omnideck:perf-profile-changed', async (e) => {
+    await refreshPerfProfile(e?.detail || 'auto');
+    if (typeof render === 'function') render();
+  });
   let activeCtxMenu = null;
 
   function fmtTime(sec) {
@@ -81,7 +97,11 @@
     { id: 'duration', label: 'Duration', width: '44px', def: true },
     { id: 'codec', label: 'Format', width: '44px', def: true },
     { id: 'plays', label: 'Plays', width: '38px', def: true },
-    { id: 'rg', label: 'ReplayGain dB', width: '58px', def: false }
+    { id: 'rg', label: 'ReplayGain dB', width: '58px', def: false },
+    { id: 'dr', label: 'DR', width: '46px', def: false },
+    { id: 'bpm', label: 'BPM', width: '48px', def: false },
+    { id: 'key', label: 'Key', width: '56px', def: false },
+    { id: 'spec', label: 'Spec', width: '56px', def: false }
   ];
 
   function loadLibViewPrefs() {
@@ -455,6 +475,10 @@
             <span class="lib-sort-col" data-sort="codec" data-col="codec">Fmt</span>
             <span class="lib-sort-col" data-sort="plays" data-col="plays">Plays</span>
             <span class="lib-sort-col" data-sort="rg" data-col="rg">RG dB</span>
+            <span data-col="dr" data-sort="drScore" title="Dynamic Range (TT-DR)">DR</span>
+            <span data-col="bpm" data-sort="bpm" title="Tempo (BPM)">BPM</span>
+            <span data-col="key" data-sort="musicalKey" title="Musical Key / Camelot">Key</span>
+            <span data-col="spec" data-sort="spectralStatus" title="Spectral / Fake-FLAC Status">Spec</span>
             <span data-col="actions"></span>
           </div>
           <div class="lib-list" id="lib-tracks" tabindex="0"></div>
@@ -1030,7 +1054,12 @@
             { label: `🏷 Batch Edit Artist Tags & Art (${paths.length})`, action: () => openBatchTagEditor(paths, `Artist: ${art}`) },
             { label: `📁 Auto-Organize / Rename Files (${paths.length})`, action: () => openOrganizeModal(paths, art) },
             { label: `✨ Regex Tag Cleanup (${paths.length})`, action: () => openRegexCleanupModal(paths, `Artist: ${art}`) },
-            { label: `🔄 Transcode Format (ffmpeg)… (${paths.length})`, action: () => openTranscodeModal(paths, `Artist: ${art}`) }
+            { label: `🔄 Transcode Format (ffmpeg)… (${paths.length})`, action: () => openTranscodeModal(paths, `Artist: ${art}`) },
+            { label: `📈 Scan Dynamic Range (DR) (${paths.length})`, action: () => runDRScan(paths) },
+            { label: `🎵 Analyze BPM & Key (${paths.length})`, action: () => runBpmKeyScan(paths) },
+            { label: `⚡ Analyze All (DR + BPM/Key + Spec) (${paths.length})`, action: () => runBatchAnalysis(paths) },
+            { label: `⚡ Analyze All (DR + BPM/Key + Spec) (${paths.length})`, action: () => runBatchAnalysis(paths) },
+            { label: `⚡ Analyze All (DR + BPM/Key + Spec) (${paths.length})`, action: () => runBatchAnalysis(paths) }
           ]);
         });
       }
@@ -1069,6 +1098,11 @@
             { label: `🏷 Batch Edit Album Tags & Art (${paths.length})`, action: () => openBatchTagEditor(paths, `Album: ${alb}`) },
             { label: `✨ Regex Tag Cleanup (${paths.length})`, action: () => openRegexCleanupModal(paths, `Album: ${alb}`) },
             { label: `🔄 Transcode Format (ffmpeg)… (${paths.length})`, action: () => openTranscodeModal(paths, `Album: ${alb}`) },
+            { label: `📈 Scan Dynamic Range (DR) (${paths.length})`, action: () => runDRScan(paths) },
+            { label: `🎵 Analyze BPM & Key (${paths.length})`, action: () => runBpmKeyScan(paths) },
+            { label: `⚡ Analyze All (DR + BPM/Key + Spec) (${paths.length})`, action: () => runBatchAnalysis(paths) },
+            { label: `⚡ Analyze All (DR + BPM/Key + Spec) (${paths.length})`, action: () => runBatchAnalysis(paths) },
+            { label: `⚡ Analyze All (DR + BPM/Key + Spec) (${paths.length})`, action: () => runBatchAnalysis(paths) },
             {
               label: '💾 Export Album M3U8',
               action: async () => {
@@ -1081,13 +1115,12 @@
       }
     });
 
-    // Tracks pane
+    // Tracks pane (Hardware-adaptive progressive rendering — no 500 cap)
     const filtered = getFilteredTracks();
-    visibleTracksCache = filtered.slice(0, 500);
+    visibleTracksCache = filtered;
     applyLibViewLayout();
     const vc = libViewPrefs.cols;
-    tracksEl.innerHTML = visibleTracksCache.length
-      ? visibleTracksCache.map((t, idx) => `
+    const renderTrackRowHtml = (t, idx) => `
           <div class="lib-track-row ${selectedPaths.has(t.path) ? 'selected' : ''}" data-path="${esc(t.path)}" data-idx="${idx}">
             <span class="ell" title="${esc(t.title)} — ${esc(t.album)}">${esc(t.title)}</span>
             ${vc.artist ? `<span class="ell dim">${esc(t.artist)}</span>` : ''}
@@ -1098,6 +1131,10 @@
             ${vc.codec ? `<span class="dim">${esc(t.codec)}</span>` : ''}
             ${vc.plays ? `<span class="dim" title="Play count">▶${t.playCount || 0}</span>` : ''}
             ${vc.rg ? `<span class="dim" title="ReplayGain Track Gain">${esc(fmtRgDb(t))}</span>` : ''}
+            ${vc.dr ? `<span class="dim" style="${t.drScore != null ? (t.drScore >= 10 ? 'color:#4ade80;' : t.drScore >= 7 ? 'color:#fbbf24;' : 'color:#f87171;') : ''}" title="${t.drScore != null ? `Dynamic Range: DR${Math.round(t.drScore)} (${t.drScore})${t.clippedSamples ? ` · ${t.clippedSamples} clipped runs` : ''}` : 'Not scanned yet'}">${t.drScore != null ? `DR${Math.round(t.drScore)}${t.clippedSamples ? '!' : ''}` : '—'}</span>` : ''}
+            ${vc.bpm ? `<span class="dim" title="Detected Tempo (BPM)">${t.bpm ? `${t.bpm}` : '—'}</span>` : ''}
+            ${vc.key ? `<span class="dim" title="${t.musicalKey ? `${t.musicalKey} (Camelot ${t.camelot || ''})` : 'Not analyzed yet'}">${t.musicalKey ? `${esc(t.musicalKey)}` : '—'}</span>` : ''}
+            ${vc.spec ? `<span class="dim" style="${t.spectralStatus === 'clean' ? 'color:#4ade80;' : t.spectralStatus === 'shelf-19k' ? 'color:#fbbf24;' : t.spectralStatus === 'shelf-16k' ? 'color:#f87171;' : ''}" title="${t.spectralStatus === 'clean' ? 'Full-spectrum lossless (20kHz+)' : t.spectralStatus === 'shelf-19k' ? 'Possible 19kHz shelf (320k / vocoder)' : t.spectralStatus === 'shelf-16k' ? 'Likely Fake-FLAC / 16kHz shelf' : 'Not scanned / lossy source'}">${t.spectralStatus === 'clean' ? 'OK' : t.spectralStatus === 'shelf-19k' ? '~19k' : t.spectralStatus === 'shelf-16k' ? '16k!' : '—'}</span>` : ''}
             <span class="lib-row-actions">
               <button data-act="play" title="Play Now">▶</button>
               <button data-act="next" title="Play Next">⏭</button>
@@ -1105,12 +1142,74 @@
               <button data-act="tags" title="Edit Tags & Art">🏷</button>
             </span>
           </div>
-        `).join('')
+        `;
+
+    const initCap = Math.max(200, Number(perfProfileCfg.initialRows || 800));
+    renderedTrackCount = Math.min(visibleTracksCache.length, initCap);
+
+    const updateTrackCounts = () => {
+      countsEl.textContent = renderedTrackCount < visibleTracksCache.length
+        ? `Showing ${renderedTrackCount} of ${visibleTracksCache.length} tracks (scroll for more · ${snapshot.tracks.length} total)`
+        : `Showing ${visibleTracksCache.length} tracks (${snapshot.tracks.length} total)`;
+    };
+
+    tracksEl.scrollTop = 0;
+    tracksEl.innerHTML = visibleTracksCache.length
+      ? visibleTracksCache.slice(0, renderedTrackCount).map((t, idx) => renderTrackRowHtml(t, idx)).join('')
       : `<div style="padding:14px;color:#9ca3af;">${!snapshot.watchDirs.length ? 'No watched folders configured — open <b>⚙ Settings (Ctrl+P)</b> to add your music folder.' : 'No matching tracks.'}</div>`;
+
+    if (!tracksEl.__progScrollWired) {
+      tracksEl.__progScrollWired = true;
+      tracksEl.addEventListener('scroll', () => {
+        if (renderedTrackCount >= visibleTracksCache.length) return;
+        if (tracksEl.scrollTop + tracksEl.clientHeight < tracksEl.scrollHeight - 320) return;
+        const step = Math.max(200, Number(perfProfileCfg.chunkRows || 500));
+        const start = renderedTrackCount;
+        const end = Math.min(visibleTracksCache.length, start + step);
+        if (end <= start) return;
+        const vcNow = libViewPrefs.cols;
+        const tmp = document.createElement('div');
+        tmp.innerHTML = visibleTracksCache.slice(start, end).map((t, i) => {
+          const idx = start + i;
+          const vc = vcNow;
+          return `
+          <div class="lib-track-row ${selectedPaths.has(t.path) ? 'selected' : ''}" data-path="${esc(t.path)}" data-idx="${idx}">
+            <span class="ell" title="${esc(t.title)} — ${esc(t.album)}">${esc(t.title)}</span>
+            ${vc.artist ? `<span class="ell dim">${esc(t.artist)}</span>` : ''}
+            ${vc.genre ? `<span class="ell dim" title="${esc(t.genre || '')}">${esc(t.genre || '—')}</span>` : ''}
+            ${vc.year ? `<span class="dim">${esc(t.year || '—')}</span>` : ''}
+            ${vc.bitrate ? `<span class="dim">${fmtBitrate(t)}</span>` : ''}
+            ${vc.duration ? `<span class="dim">${fmtTime(t.duration)}</span>` : ''}
+            ${vc.codec ? `<span class="dim">${esc(t.codec)}</span>` : ''}
+            ${vc.plays ? `<span class="dim" title="Play count">▶${t.playCount || 0}</span>` : ''}
+            ${vc.rg ? `<span class="dim" title="ReplayGain Track Gain">${esc(fmtRgDb(t))}</span>` : ''}
+            ${vc.dr ? `<span class="dim" style="${t.drScore != null ? (t.drScore >= 10 ? 'color:#4ade80;' : t.drScore >= 7 ? 'color:#fbbf24;' : 'color:#f87171;') : ''}" title="${t.drScore != null ? `Dynamic Range: DR${Math.round(t.drScore)} (${t.drScore})${t.clippedSamples ? ` · ${t.clippedSamples} clipped runs` : ''}` : 'Not scanned yet'}">${t.drScore != null ? `DR${Math.round(t.drScore)}${t.clippedSamples ? '!' : ''}` : '—'}</span>` : ''}
+            ${vc.bpm ? `<span class="dim" title="Detected Tempo (BPM)">${t.bpm ? `${t.bpm}` : '—'}</span>` : ''}
+            ${vc.key ? `<span class="dim" title="${t.musicalKey ? `${t.musicalKey} (Camelot ${t.camelot || ''})` : 'Not analyzed yet'}">${t.musicalKey ? `${esc(t.musicalKey)}` : '—'}</span>` : ''}
+            ${vc.spec ? `<span class="dim" style="${t.spectralStatus === 'clean' ? 'color:#4ade80;' : t.spectralStatus === 'shelf-19k' ? 'color:#fbbf24;' : t.spectralStatus === 'shelf-16k' ? 'color:#f87171;' : ''}" title="${t.spectralStatus === 'clean' ? 'Full-spectrum lossless (20kHz+)' : t.spectralStatus === 'shelf-19k' ? 'Possible 19kHz shelf (320k / vocoder)' : t.spectralStatus === 'shelf-16k' ? 'Likely Fake-FLAC / 16kHz shelf' : 'Not scanned / lossy source'}">${t.spectralStatus === 'clean' ? 'OK' : t.spectralStatus === 'shelf-19k' ? '~19k' : t.spectralStatus === 'shelf-16k' ? '16k!' : '—'}</span>` : ''}
+            <span class="lib-row-actions">
+              <button data-act="play" title="Play Now">▶</button>
+              <button data-act="next" title="Play Next">⏭</button>
+              <button data-act="queue" title="Add to Queue">+</button>
+              <button data-act="tags" title="Edit Tags & Art">🏷</button>
+            </span>
+          </div>
+        `;
+        }).join('');
+        wireTrackActions(tmp);
+        const frag = document.createDocumentFragment();
+        while (tmp.firstChild) frag.appendChild(tmp.firstChild);
+        tracksEl.appendChild(frag);
+        renderedTrackCount = end;
+        countsEl.textContent = renderedTrackCount < visibleTracksCache.length
+          ? `Showing ${renderedTrackCount} of ${visibleTracksCache.length} tracks (scroll for more · ${snapshot.tracks.length} total)`
+          : `Showing ${visibleTracksCache.length} tracks (${snapshot.tracks.length} total)`;
+      });
+    }
 
     updateSortHeaders();
     wireTrackActions(tracksEl);
-    countsEl.textContent = `Showing ${visibleTracksCache.length}${filtered.length > visibleTracksCache.length ? ` of ${filtered.length}` : ''} tracks (${snapshot.tracks.length} total)`;
+    updateTrackCounts();
     updateSelectionUi();
   }
 
@@ -1181,6 +1280,22 @@
             label: multi ? `🔄 Transcode Format (${targets.length})...` : '🔄 Transcode Format (ffmpeg)...',
             action: () => openTranscodeModal(targets, multi ? `${targets.length} selected tracks` : '')
           },
+          {
+            label: multi ? `📈 Scan Dynamic Range (DR) (${targets.length})` : '📈 Scan Dynamic Range (DR) & Clipping',
+            action: () => runDRScan(targets)
+          },
+          {
+            label: multi ? `🎵 Analyze BPM & Key (${targets.length})` : '🎵 Analyze BPM & Musical Key',
+            action: () => runBpmKeyScan(targets)
+          },
+          {
+            label: multi ? `⚡ Analyze All (DR + BPM/Key + Spec) (${targets.length})` : '⚡ Analyze All (DR + BPM/Key + Spec)',
+            action: () => runBatchAnalysis(targets)
+          },
+          ...(multi ? [] : [{
+            label: '🔬 Inspect Spectrum / Fake-FLAC...',
+            action: () => openSpectrumModal(targets[0])
+          }]),
           {
             label: '💾 Export to M3U8',
             action: async () => {
@@ -2053,6 +2168,133 @@
     statusText = p.scanning ? `Scanning ${p.scanned}/${p.total || '?'}...` : '';
     renderStatus();
   });
+
+  async function openSpectrumModal(filePath) {
+    if (!lib.inspectSpectrum || !filePath) return;
+    const trk = (typeof tracks !== 'undefined' && Array.isArray(tracks) ? tracks : []).find((t) => t.path === filePath);
+    const title = trk ? `${trk.artist || 'Unknown'} — ${trk.title || ''}` : filePath.split(/[\\/]/).pop();
+    const backdrop = document.createElement('div');
+    backdrop.className = 'lib-modal-backdrop';
+    backdrop.innerHTML = `
+      <div class="lib-modal" style="width:min(960px,94vw);max-height:90vh;overflow:auto;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <strong style="font-size:14px;">🔬 Spectral / Fake-FLAC Inspector — ${esc(title)}</strong>
+          <button class="lib-btn" id="spec-close" type="button">✕</button>
+        </div>
+        <div id="spec-body" style="min-height:220px;display:flex;align-items:center;justify-content:center;opacity:0.8;">
+          Analyzing spectrogram &amp; high-frequency shelves via ffmpeg...
+        </div>
+      </div>`;
+    document.body.appendChild(backdrop);
+    const close = () => backdrop.remove();
+    backdrop.querySelector('#spec-close')?.addEventListener('click', close);
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+
+    const res = await lib.inspectSpectrum(filePath);
+    const body = backdrop.querySelector('#spec-body');
+    if (!body) return;
+    if (!res || !res.ok) {
+      body.innerHTML = `<div style="color:#f87171;">Inspection failed: ${esc(res?.error || 'ffmpeg error')}</div>`;
+      return;
+    }
+    const badgeColor = res.severity === 'good' ? '#4ade80' : res.severity === 'warn' ? '#fbbf24' : res.severity === 'bad' ? '#f87171' : '#60a5fa';
+    body.style.display = 'block';
+    body.style.opacity = '1';
+    body.innerHTML = `
+      <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:10px;padding:8px 10px;border-radius:6px;background:rgba(255,255,255,0.05);border-left:4px solid ${badgeColor};">
+        <div>
+          <div style="font-weight:700;color:${badgeColor};">${esc(res.verdict)}</div>
+          <div style="font-size:11px;opacity:0.75;">Format: ${esc(res.ext)} · Full-band mean ${res.fullMeanDb.toFixed(1)} dB (peak ${res.fullMaxDb.toFixed(1)} dB)</div>
+        </div>
+        <div class="mono" style="font-size:11px;display:flex;gap:12px;">
+          <span>16 kHz+ peak: <b>${res.hi16MaxDb.toFixed(1)} dB</b></span>
+          <span>19 kHz+ peak: <b>${res.hi19MaxDb.toFixed(1)} dB</b></span>
+        </div>
+      </div>
+      <img src="${res.imageDataUrl}" alt="Spectrogram" style="width:100%;height:auto;border-radius:6px;border:1px solid rgba(255,255,255,0.12);display:block;" />`;
+  }
+
+  async function runBatchAnalysis(paths = [], opts = {}) {
+    if (!lib.analyzeBatch) return;
+    statusText = paths.length
+      ? `Starting full analysis for ${paths.length} track(s)...`
+      : 'Starting batch analysis for unscanned tracks...';
+    renderStatus();
+    try {
+      const res = await lib.analyzeBatch({ paths, ...opts });
+      if (res && !res.ok && res.error) {
+        statusText = `Batch analysis: ${res.error}`;
+        renderStatus();
+      }
+      if (typeof loadSnapshot === 'function') await loadSnapshot();
+    } catch (err) {
+      statusText = `Batch analysis error: ${err?.message || err}`;
+      renderStatus();
+    }
+  }
+
+  if (lib.onBatchAnalysisProgress) {
+    lib.onBatchAnalysisProgress((p) => {
+      statusText = p.running
+        ? `Analyzing ${p.done}/${p.total}${p.title ? ' — ' + p.title : ''}...`
+        : (p.message || '');
+      renderStatus();
+    });
+  }
+
+  async function runBpmKeyScan(paths) {
+    if (!lib.analyzeBpmKey || !paths || !paths.length) return;
+    statusText = `Starting BPM & Key analysis for ${paths.length} track(s)...`;
+    renderStatus();
+    let unsub = null;
+    if (typeof lib.onBpmKeyProgress === 'function') {
+      unsub = lib.onBpmKeyProgress((p) => {
+        statusText = `BPM/Key ${p.done}/${p.total}${p.title ? ' — ' + p.title : ''}...`;
+        renderStatus();
+      });
+    }
+    try {
+      const res = await lib.analyzeBpmKey({ paths });
+      statusText = res?.ok
+        ? `BPM/Key complete: ${res.updated}/${res.total} updated${res.failed ? `, ${res.failed} failed (${res.lastError || 'err'})` : ''}.`
+        : `BPM/Key failed${res?.error ? ': ' + res.error : ''}.`;
+      renderStatus();
+      if (typeof loadSnapshot === 'function') await loadSnapshot();
+      else if (typeof render === 'function') render();
+    } catch (err) {
+      statusText = `BPM/Key error: ${err?.message || err}`;
+      renderStatus();
+    } finally {
+      if (typeof unsub === 'function') unsub();
+    }
+  }
+
+  async function runDRScan(paths) {
+    if (!lib.analyzeDR || !paths || !paths.length) return;
+    statusText = `Starting Dynamic Range (DR) scan for ${paths.length} track(s)...`;
+    renderStatus();
+    let unsub = null;
+    if (typeof lib.onDRProgress === 'function') {
+      unsub = lib.onDRProgress((p) => {
+        statusText = `DR Scan ${p.done}/${p.total}${p.title ? ' — ' + p.title : ''}...`;
+        renderStatus();
+      });
+    }
+    try {
+      const res = await lib.analyzeDR({ paths });
+      statusText = res?.ok
+        ? `DR Scan complete: ${res.updated}/${res.total} updated${res.failed ? `, ${res.failed} failed (${res.lastError || 'err'})` : ''}.`
+        : `DR Scan failed${res?.error ? ': ' + res.error : ''}.`;
+      renderStatus();
+      if (typeof loadSnapshot === 'function') await loadSnapshot();
+      else if (typeof render === 'function') render();
+    } catch (err) {
+      statusText = `DR Scan error: ${err?.message || err}`;
+      renderStatus();
+    } finally {
+      if (typeof unsub === 'function') unsub();
+    }
+  }
 
   function runReplayGain(paths, force = true) {
     if (!lib.calculateReplayGain || !paths || !paths.length) return;

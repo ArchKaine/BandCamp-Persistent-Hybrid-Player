@@ -139,6 +139,45 @@
           </label>
         </div>
         <div class="prefs-section">
+          <div class="prefs-section-title">Hardware &amp; Performance Profile</div>
+          <div class="prefs-row">
+            <span>Adaptive Mode</span>
+            <select class="prefs-select" id="p-perf-profile">
+              <option value="auto" ${(dPrefs.performanceProfile || 'auto') === 'auto' ? 'selected' : ''}>Auto (Detect Hardware)</option>
+              <option value="low" ${dPrefs.performanceProfile === 'low' ? 'selected' : ''}>Power Saver (1 worker · 300 rows)</option>
+              <option value="balanced" ${dPrefs.performanceProfile === 'balanced' ? 'selected' : ''}>Balanced (2 workers · 800 rows)</option>
+              <option value="high" ${dPrefs.performanceProfile === 'high' ? 'selected' : ''}>High Performance (Parallel · 2000+ rows)</option>
+            </select>
+          </div>
+          <div class="prefs-hint" id="p-perf-hw-info">Detecting system hardware...</div>
+        </div>
+        <div class="prefs-section">
+          <div class="prefs-section-title">Audio Analysis &amp; Batch Queue</div>
+          <div class="prefs-hint">Runs locally via ffmpeg. Spectral Fake-FLAC checks only scan lossless files (FLAC/WAV/ALAC/AIFF).</div>
+          <label class="prefs-check">
+            <input type="checkbox" id="p-an-onplay" ${dPrefs.autoAnalyzeOnPlay !== false ? 'checked' : ''} />
+            <span>Auto-analyze unscanned tracks when played (lazy on-play)</span>
+          </label>
+          <div class="prefs-row">
+            <label class="prefs-check" style="margin:0;">
+              <input type="checkbox" id="p-an-onload" ${dPrefs.autoAnalyzeOnLoad ? 'checked' : ''} />
+              <span>Run throttled background batch scan on startup</span>
+            </label>
+            <span style="margin-left:10px;">Delay (sec)</span>
+            <input type="number" id="p-an-delay" min="1" max="120" value="${Number(dPrefs.autoAnalyzeDelaySec ?? 5)}" style="width:62px;" />
+          </div>
+          <div class="prefs-row" style="gap:14px;flex-wrap:wrap;margin-top:4px;">
+            <label class="prefs-check" style="margin:0;"><input type="checkbox" id="p-an-dr" ${dPrefs.autoAnalyzeDR !== false ? 'checked' : ''} /><span>Dynamic Range (DR)</span></label>
+            <label class="prefs-check" style="margin:0;"><input type="checkbox" id="p-an-bpm" ${dPrefs.autoAnalyzeBpmKey !== false ? 'checked' : ''} /><span>BPM &amp; Key</span></label>
+            <label class="prefs-check" style="margin:0;"><input type="checkbox" id="p-an-spec" ${dPrefs.autoAnalyzeSpectrum !== false ? 'checked' : ''} /><span>Fake-FLAC Spectral</span></label>
+          </div>
+          <div class="prefs-row" style="margin-top:8px;gap:8px;">
+            <button class="lib-tab active" id="p-an-run" type="button">⚡ Analyze All Missing Now</button>
+            <button class="lib-btn" id="p-an-stop" type="button">Stop Batch</button>
+            <span id="p-an-status" style="font-size:11px;opacity:0.78;"></span>
+          </div>
+        </div>
+        <div class="prefs-section">
           <div class="prefs-section-title">Library Index</div>
           <div class="prefs-hint">
             <b>${(libSnap.tracks || []).length}</b> indexed tracks ·
@@ -167,6 +206,59 @@
       };
       ['#p-ff-plays', '#p-ff-days', '#p-hyg-genre', '#p-hyg-rg', '#p-hyg-dups'].forEach((sel) => {
         pane.querySelector(sel)?.addEventListener('change', saveBatch3LibPrefs);
+      });
+      const updateHwInfo = async (prof) => {
+        const el = pane.querySelector('#p-perf-hw-info');
+        if (!el || !bridge?.library?.getHardwareProfile) return;
+        try {
+          const hw = await bridge.library.getHardwareProfile(prof || 'auto');
+          el.textContent = `Detected: ${hw.cores} CPU threads · ${hw.ramGb} GB RAM → Active tier: ${hw.tier.toUpperCase()} (${hw.workers} ffmpeg worker${hw.workers > 1 ? 's' : ''}, ${hw.initialRows} initial rows + ${hw.chunkRows}/scroll)`;
+        } catch {}
+      };
+      updateHwInfo(dPrefs.performanceProfile || 'auto');
+      pane.querySelector('#p-perf-profile')?.addEventListener('change', (e) => {
+        const val = e.target.value || 'auto';
+        if (hooks.updatePrefs) hooks.updatePrefs({ performanceProfile: val });
+        window.dispatchEvent(new CustomEvent('omnideck:perf-profile-changed', { detail: val }));
+        updateHwInfo(val);
+      });
+      pane.querySelector('#p-an-onplay')?.addEventListener('change', (e) => {
+        if (hooks.updatePrefs) hooks.updatePrefs({ autoAnalyzeOnPlay: e.target.checked });
+      });
+      pane.querySelector('#p-an-onload')?.addEventListener('change', (e) => {
+        if (hooks.updatePrefs) hooks.updatePrefs({ autoAnalyzeOnLoad: e.target.checked });
+      });
+      pane.querySelector('#p-an-delay')?.addEventListener('change', (e) => {
+        const v = Math.max(1, Math.min(120, parseInt(e.target.value, 10) || 5));
+        e.target.value = String(v);
+        if (hooks.updatePrefs) hooks.updatePrefs({ autoAnalyzeDelaySec: v });
+      });
+      pane.querySelector('#p-an-dr')?.addEventListener('change', (e) => {
+        if (hooks.updatePrefs) hooks.updatePrefs({ autoAnalyzeDR: e.target.checked });
+      });
+      pane.querySelector('#p-an-bpm')?.addEventListener('change', (e) => {
+        if (hooks.updatePrefs) hooks.updatePrefs({ autoAnalyzeBpmKey: e.target.checked });
+      });
+      pane.querySelector('#p-an-spec')?.addEventListener('change', (e) => {
+        if (hooks.updatePrefs) hooks.updatePrefs({ autoAnalyzeSpectrum: e.target.checked });
+      });
+      pane.querySelector('#p-an-run')?.addEventListener('click', async () => {
+        const st = pane.querySelector('#p-an-status');
+        if (!bridge?.library?.analyzeBatch) return;
+        if (st) st.textContent = 'Running batch analysis...';
+        const p = hooks.getPrefs ? hooks.getPrefs() : {};
+        const res = await bridge.library.analyzeBatch({
+          runDR: p.autoAnalyzeDR !== false,
+          runBpmKey: p.autoAnalyzeBpmKey !== false,
+          runSpectrum: p.autoAnalyzeSpectrum !== false,
+          performanceProfile: p.performanceProfile || 'auto'
+        });
+        if (st) st.textContent = res?.ok ? `Done: ${res.updated}/${res.total} updated${res.cancelled ? ' (stopped)' : ''}.` : (res?.error || 'Failed');
+      });
+      pane.querySelector('#p-an-stop')?.addEventListener('click', async () => {
+        if (bridge?.library?.cancelBatchAnalysis) await bridge.library.cancelBatchAnalysis();
+        const st = pane.querySelector('#p-an-status');
+        if (st) st.textContent = 'Stopping...';
       });
       pane.querySelector('#p-add-folder').addEventListener('click', async () => {
         if (!bridge.library) return;
@@ -380,9 +472,21 @@
             <input type="range" id="p-dj-neighbors" min="0" max="1" step="0.05" value="${Number(dPrefs.autoDjNeighborWeight ?? 0.5)}" style="flex:1;max-width:190px;" />
             <span id="p-dj-neighbors-val" style="min-width:44px;text-align:right;">${Math.round(Number(dPrefs.autoDjNeighborWeight ?? 0.5) * 100)}%</span>
           </div>
+          <div class="prefs-row" title="Prefer tracks with matching BPM (including half-time / double-time)">
+            <span>Tempo Continuity (BPM)</span>
+            <input type="range" id="p-dj-tempo" min="0" max="1" step="0.05" value="${Number(dPrefs.autoDjTempoMatch ?? 0.35)}" style="flex:1;max-width:190px;" />
+            <span id="p-dj-tempo-val" style="min-width:44px;text-align:right;">${Math.round(Number(dPrefs.autoDjTempoMatch ?? 0.35) * 100)}%</span>
+          </div>
+          <div class="prefs-row" title="Prefer harmonically compatible keys on the Camelot Wheel">
+            <span>Harmonic Matching (Camelot Key)</span>
+            <input type="range" id="p-dj-harmonic" min="0" max="1" step="0.05" value="${Number(dPrefs.autoDjHarmonicMatch ?? 0.35)}" style="flex:1;max-width:190px;" />
+            <span id="p-dj-harmonic-val" style="min-width:44px;text-align:right;">${Math.round(Number(dPrefs.autoDjHarmonicMatch ?? 0.35) * 100)}%</span>
+          </div>
           <div class="prefs-row">
             <span>Artist Cooldown (tracks)</span>
             <input type="number" id="p-dj-cooldown" min="0" max="30" value="${Number(dPrefs.autoDjArtistCooldown ?? 6)}" style="width:64px;" />
+            <span style="margin-left:12px;" title="Prevent Auto-DJ from replaying the same track (or alternate remasters) within this many hours. 0 = off.">Track Repeat Cooldown (hrs)</span>
+            <input type="number" id="p-dj-track-cooldown" min="0" max="720" value="${Number(dPrefs.autoDjTrackCooldownHours ?? 24)}" style="width:68px;" />
           </div>
           <label class="prefs-check">
             <input type="checkbox" id="p-dj-era" ${dPrefs.autoDjEraMatch !== false ? 'checked' : ''} />
@@ -408,6 +512,18 @@
           <div class="prefs-row" style="margin-top:8px;gap:6px;flex-wrap:wrap;">
             <button class="lib-btn" id="p-dj-reset-session">Reset Session Bias</button>
             <button class="lib-btn" id="p-circadian-reset">Reset 24h Profile</button>
+          </div>
+        </div>
+        <div class="prefs-section">
+          <div class="prefs-section-title">Analysis Mode (Studio Meters)</div>
+          <label class="prefs-check">
+            <input type="checkbox" id="p-an-peak" ${dPrefs.analysisPeakHold !== false ? 'checked' : ''} />
+            <span>Show RTA Peak Hold trace</span>
+          </label>
+          <div class="prefs-row">
+            <span>RTA Smoothing</span>
+            <input type="range" id="p-an-smooth" min="0" max="0.92" step="0.02" value="${Number(dPrefs.analysisSmoothing ?? 0.72)}" style="flex:1;max-width:190px;" />
+            <span id="p-an-smooth-val" style="min-width:44px;text-align:right;">${Math.round(Number(dPrefs.analysisSmoothing ?? 0.72) * 100)}%</span>
           </div>
         </div>
         <div class="prefs-section">
@@ -598,6 +714,11 @@
         if (hooks.updatePrefs) hooks.updatePrefs({ autoDjArtistCooldown: val });
         setStatus(`Auto-DJ artist cooldown set to ${val} track(s).`);
       });
+      pane.querySelector('#p-dj-track-cooldown')?.addEventListener('change', (e) => {
+        const v = Math.max(0, Math.min(720, parseInt(e.target.value, 10) || 0));
+        e.target.value = String(v);
+        if (hooks.updatePrefs) hooks.updatePrefs({ autoDjTrackCooldownHours: v });
+      });
       const bindDjCheck = (sel, prefKey, msg) => {
         pane.querySelector(sel)?.addEventListener('change', (e) => {
           const val = Boolean(e.target.checked);
@@ -610,6 +731,29 @@
       bindDjCheck('#p-dj-session', 'autoDjSessionLearning', 'Real-Time Session Learning');
       bindDjCheck('#p-circadian-on', 'circadianDjEnabled', 'Time-of-Day Vibe Nudging');
 
+      pane.querySelector('#p-an-peak')?.addEventListener('change', (e) => {
+        const val = Boolean(e.target.checked);
+        if (hooks.updatePrefs) hooks.updatePrefs({ analysisPeakHold: val });
+        setStatus(val ? 'RTA peak hold enabled.' : 'RTA peak hold disabled.');
+      });
+      pane.querySelector('#p-an-smooth')?.addEventListener('input', (e) => {
+        const val = parseFloat(e.target.value) || 0;
+        const lbl = pane.querySelector('#p-an-smooth-val');
+        if (lbl) lbl.textContent = `${Math.round(val * 100)}%`;
+        if (hooks.updatePrefs) hooks.updatePrefs({ analysisSmoothing: val });
+      });
+      pane.querySelector('#p-dj-tempo')?.addEventListener('input', (e) => {
+        const val = parseFloat(e.target.value) || 0;
+        const lbl = pane.querySelector('#p-dj-tempo-val');
+        if (lbl) lbl.textContent = `${Math.round(val * 100)}%`;
+        if (hooks.updatePrefs) hooks.updatePrefs({ autoDjTempoMatch: val });
+      });
+      pane.querySelector('#p-dj-harmonic')?.addEventListener('input', (e) => {
+        const val = parseFloat(e.target.value) || 0;
+        const lbl = pane.querySelector('#p-dj-harmonic-val');
+        if (lbl) lbl.textContent = `${Math.round(val * 100)}%`;
+        if (hooks.updatePrefs) hooks.updatePrefs({ autoDjHarmonicMatch: val });
+      });
       pane.querySelector('#p-dj-reset-session')?.addEventListener('click', () => {
         window.dispatchEvent(new CustomEvent('bch:reset-dj-session'));
         setStatus('Cleared Auto-DJ session skip/completion bias.');

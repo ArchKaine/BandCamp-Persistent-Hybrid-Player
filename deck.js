@@ -141,6 +141,16 @@
     autoDjArtistCooldown: 6,
     autoDjEraMatch: true,
     autoDjLoudnessMatch: true,
+    autoDjTempoMatch: 0.35,
+    autoDjHarmonicMatch: 0.35,
+    autoDjTrackCooldownHours: 24,
+    performanceProfile: 'auto',
+    autoAnalyzeOnPlay: true,
+    autoAnalyzeOnLoad: false,
+    autoAnalyzeDR: true,
+    autoAnalyzeBpmKey: true,
+    autoAnalyzeSpectrum: true,
+    autoAnalyzeDelaySec: 5,
     autoDjSessionLearning: true,
     circadianDjEnabled: true,
     circadianDjStrength: 0.35,
@@ -148,7 +158,10 @@
     forgottenMinDays: 60,
     hygieneCheckGenre: true,
     hygieneCheckRg: true,
-    hygieneCheckDupArtists: true
+    hygieneCheckDupArtists: true,
+    analysisOpen: false,
+    analysisPeakHold: true,
+    analysisSmoothing: 0.72
   };
   let desktopSettings = {
     openDeckOnStart: true,
@@ -1680,6 +1693,18 @@
       }
       if (typeof window.__refreshLyricsForTrack === 'function') window.__refreshLyricsForTrack(state?.tracks?.[index]);
       if (typeof window.__loadWaveformForTrack === 'function') window.__loadWaveformForTrack(state?.tracks?.[index]);
+      if (deckPrefs.autoAnalyzeOnPlay !== false && bridge?.library?.analyzeSingleIfMissing) {
+        const _tr = state?.tracks?.[index];
+        const _fp = _tr?.localPath || _tr?.filePath || _tr?.path || '';
+        if (_fp) {
+          bridge.library.analyzeSingleIfMissing({
+            path: _fp,
+            runDR: deckPrefs.autoAnalyzeDR !== false,
+            runBpmKey: deckPrefs.autoAnalyzeBpmKey !== false,
+            runSpectrum: deckPrefs.autoAnalyzeSpectrum !== false
+          }).catch(() => {});
+        }
+      }
     }, 0);
     if (!state || !state.tracks?.[index]) return;
     state.currentIndex = index;
@@ -2421,6 +2446,31 @@
       const artistCooldown = Math.max(0, Math.min(30, parseInt(deckPrefs.autoDjArtistCooldown ?? 6, 10) || 0));
       const eraEnabled = deckPrefs.autoDjEraMatch !== false;
       const loudnessEnabled = deckPrefs.autoDjLoudnessMatch !== false;
+      const tempoWeight = Math.max(0, Math.min(1, Number(deckPrefs.autoDjTempoMatch ?? 0.35)));
+      const harmonicWeight = Math.max(0, Math.min(1, Number(deckPrefs.autoDjHarmonicMatch ?? 0.35)));
+      const parseCamelot = (c) => {
+        const m = String(c || '').trim().toUpperCase().match(/^(\d{1,2})([AB])$/);
+        return m ? { n: parseInt(m[1], 10), mode: m[2] } : null;
+      };
+      const camelotCompat = (a, b) => {
+        const ca = parseCamelot(a), cb = parseCamelot(b);
+        if (!ca || !cb) return 0;
+        const dist = Math.min(Math.abs(ca.n - cb.n), 12 - Math.abs(ca.n - cb.n));
+        if (dist === 0 && ca.mode === cb.mode) return 1.0;
+        if (dist === 0 && ca.mode !== cb.mode) return 0.85;
+        if (dist === 1 && ca.mode === cb.mode) return 0.85;
+        if (dist === 2 && ca.mode === cb.mode) return 0.3;
+        return -0.35;
+      };
+      const tempoCompat = (a, b) => {
+        if (!a || !b) return 0;
+        const ratios = [a / b, (a * 2) / b, a / (b * 2)];
+        const bestDiff = Math.min(...ratios.map((r) => Math.abs(1 - r)));
+        if (bestDiff <= 0.06) return 1.0;
+        if (bestDiff <= 0.14) return 0.45;
+        if (bestDiff >= 0.30) return -0.35;
+        return 0;
+      };
       const sessionLearningOn = deckPrefs.autoDjSessionLearning !== false;
 
       const byPath = new Map();
@@ -2594,6 +2644,31 @@
       const circadianStrength = Math.max(0, Math.min(1, Number(deckPrefs.circadianDjStrength ?? 0.35)));
       const circadianWeights = (circadianOn && circadianStrength > 0) ? getCircadianGenreWeights() : new Map();
 
+      const _normTrackKey = (tr) => {
+        const a = String(tr?.artist || '').toLowerCase().replace(/^the\s+/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+        const ti = String(tr?.title || '').toLowerCase()
+          .replace(/\s*[\(\[][^\)\]]*(remaster|live|deluxe|edit|version|mix|mono|stereo|bonus|explicit|clean)[^\)\]]*[\)\]]/g, '')
+          .replace(/[^a-z0-9]+/g, ' ').trim();
+        return (a && ti) ? `${a}::${ti}` : '';
+      };
+      const trackCooldownHrs = Math.max(0, Math.min(720, Number(deckPrefs.autoDjTrackCooldownHours ?? 24)));
+      const trackCooldownMs = trackCooldownHrs * 3600 * 1000;
+      const nowMs = Date.now();
+      const lastPlayedByKey = new Map();
+      for (const tr of byPath.values()) {
+        const lp = Number(tr?.lastPlayedAt || 0);
+        if (lp <= 0) continue;
+        const k = _normTrackKey(tr);
+        if (k && lp > (lastPlayedByKey.get(k) || 0)) lastPlayedByKey.set(k, lp);
+      }
+      if (trackCooldownMs > 0) {
+        const freshPool = workingPool.filter((tr) => {
+          const lp = Math.max(Number(tr.lastPlayedAt || 0), lastPlayedByKey.get(_normTrackKey(tr)) || 0);
+          return !lp || (nowMs - lp) >= trackCooldownMs;
+        });
+        if (freshPool.length >= pickCount) workingPool = freshPool;
+      }
+
       const scored = workingPool.map((t) => {
         const toks = tokenizeGenres(t.genre);
         const primary = getPrimaryGenre(toks, idf);
@@ -2666,8 +2741,27 @@
           const dbDiff = Math.abs(gain - targetGain);
           loudnessScore = Math.max(-0.5, 0.55 * Math.exp(-dbDiff / 4.5));
         }
+        const _refTrack = byPath.get(queueTracks[tailIdx]?.localPath || queueTracks[tailIdx]?.path || '') || byPath.get(curRaw?.localPath || curRaw?.path || '');
+        if (tempoWeight > 0 && _refTrack?.bpm && t?.bpm) {
+          loudnessScore += tempoCompat(_refTrack.bpm, t.bpm) * 0.65 * tempoWeight;
+        }
+        if (harmonicWeight > 0 && _refTrack?.camelot && t?.camelot) {
+          loudnessScore += camelotCompat(_refTrack.camelot, t.camelot) * 0.65 * harmonicWeight;
+        }
 
         let cooldownPenalty = 0;
+        if (trackCooldownMs > 0) {
+          const _lp = Math.max(Number(t.lastPlayedAt || 0), lastPlayedByKey.get(_normTrackKey(t)) || 0);
+          if (_lp > 0) {
+            const _age = nowMs - _lp;
+            if (_age < trackCooldownMs) {
+              cooldownPenalty -= 4.5;
+            } else if (_age < trackCooldownMs * 3) {
+              const _decay = 1 - ((_age - trackCooldownMs) / (trackCooldownMs * 2));
+              cooldownPenalty -= 1.2 * _decay;
+            }
+          }
+        }
         const artDist = recentArtists.get(art);
         if (artistCooldown > 0 && artDist !== undefined && artDist <= artistCooldown) {
           const ratio = 1 - (artDist / (artistCooldown + 1));
@@ -3236,6 +3330,9 @@
     $('queue-toggle-btn').classList.toggle('active', Boolean(deckPrefs.queueOpen));
     if ($('lyrics-panel')) $('lyrics-panel').hidden = !deckPrefs.lyricsOpen;
     if ($('lyrics-toggle-btn')) $('lyrics-toggle-btn').classList.toggle('active', Boolean(deckPrefs.lyricsOpen));
+    if ($('analysis-panel')) $('analysis-panel').hidden = !deckPrefs.analysisOpen;
+    if ($('analysis-toggle-btn')) $('analysis-toggle-btn').classList.toggle('active', Boolean(deckPrefs.analysisOpen));
+    if (typeof window.__syncAnalysisLoop === 'function') window.__syncAnalysisLoop();
     if (typeof window.__syncSavedWszSkin === 'function') window.__syncSavedWszSkin();
     const mainBody = $('main-body');
     if (mainBody) mainBody.classList.toggle('queue-closed', !deckPrefs.queueOpen);
@@ -3937,6 +4034,284 @@
       renderPanelsAndChrome();
       if (deckPrefs.lyricsOpen) refreshLyricsForTrack(state?.tracks?.[state.currentIndex], false);
     });
+
+    // =========================================================================
+    // Analysis Mode — Phase 1: Real-Time Studio Meters (RTA, Vectorscope, LUFS)
+    // =========================================================================
+    const analysisState = {
+      rafId: 0,
+      floatFreq: null,
+      peakBins: null,
+      floatL: null,
+      floatR: null,
+      peakHoldDb: -Infinity,
+      shortTermBuf: [], // { t, ms }
+      momentaryBuf: [],
+      hoverX: -1
+    };
+
+    const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+    function freqToNote(hz) {
+      if (!hz || hz < 16) return '--';
+      const midi = Math.round(69 + 12 * Math.log2(hz / 440));
+      const name = NOTE_NAMES[((midi % 12) + 12) % 12];
+      const oct = Math.floor(midi / 12) - 1;
+      return `${name}${oct}`;
+    }
+
+    function resetAnalysisHolds() {
+      analysisState.peakHoldDb = -Infinity;
+      if (analysisState.peakBins) analysisState.peakBins.fill(-120);
+      analysisState.shortTermBuf.length = 0;
+      analysisState.momentaryBuf.length = 0;
+    }
+
+    function toggleAnalysisMode(force) {
+      deckPrefs.analysisOpen = typeof force === 'boolean' ? force : !deckPrefs.analysisOpen;
+      bridge.saveDeckPrefs({ analysisOpen: deckPrefs.analysisOpen });
+      renderPanelsAndChrome();
+    }
+
+    $('analysis-toggle-btn')?.addEventListener('click', () => toggleAnalysisMode());
+    $('analysis-close-btn')?.addEventListener('click', () => toggleAnalysisMode(false));
+    $('analysis-reset-btn')?.addEventListener('click', () => resetAnalysisHolds());
+    $('analysis-peak-btn')?.addEventListener('click', () => {
+      deckPrefs.analysisPeakHold = deckPrefs.analysisPeakHold === false ? true : false;
+      bridge.saveDeckPrefs({ analysisPeakHold: deckPrefs.analysisPeakHold });
+      $('analysis-peak-btn')?.classList.toggle('active', deckPrefs.analysisPeakHold !== false);
+      if (deckPrefs.analysisPeakHold === false && analysisState.peakBins) analysisState.peakBins.fill(-120);
+    });
+
+    $('analysis-rta-canvas')?.addEventListener('mousemove', (e) => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      analysisState.hoverX = rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : -1;
+    });
+    $('analysis-rta-canvas')?.addEventListener('mouseleave', () => {
+      analysisState.hoverX = -1;
+      const ro = $('analysis-cursor-readout');
+      if (ro) ro.textContent = 'Hover RTA for Hz / Note / dB';
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'A' || e.key === 'a')) {
+        const tag = (document.activeElement?.tagName || '').toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        e.preventDefault();
+        toggleAnalysisMode();
+      }
+    });
+
+    function drawAnalysisFrame() {
+      analysisState.rafId = 0;
+      if (!deckPrefs.analysisOpen) return;
+      analysisState.rafId = requestAnimationFrame(drawAnalysisFrame);
+
+      const rtaCanvas = $('analysis-rta-canvas');
+      const scopeCanvas = $('analysis-scope-canvas');
+      if (!rtaCanvas || !scopeCanvas) return;
+
+      const sr = audioCtx?.sampleRate || 48000;
+      const srLbl = $('analysis-sr-label');
+      if (srLbl) srLbl.textContent = `${(sr / 1000).toFixed(1)} kHz · dBFS`;
+
+      // Apply user smoothing preference when active
+      if (analyser) {
+        const sm = Math.max(0, Math.min(0.95, Number(deckPrefs.analysisSmoothing ?? 0.72)));
+        if (Math.abs(analyser.smoothingTimeConstant - sm) > 0.01) analyser.smoothingTimeConstant = sm;
+      }
+
+      // 1. Calibrated Logarithmic RTA (20 Hz - 20 kHz)
+      const rCtx = rtaCanvas.getContext('2d');
+      const rw = rtaCanvas.width;
+      const rh = rtaCanvas.height;
+      rCtx.clearRect(0, 0, rw, rh);
+
+      const minHz = 20;
+      const maxHz = Math.min(20000, sr / 2);
+      const logMin = Math.log10(minHz);
+      const logMax = Math.log10(maxHz);
+      const minDb = -96;
+      const maxDb = 0;
+
+      // Grid lines (Hz + dB)
+      rCtx.strokeStyle = 'rgba(255,255,255,0.08)';
+      rCtx.fillStyle = 'rgba(255,255,255,0.45)';
+      rCtx.font = '9px monospace';
+      rCtx.lineWidth = 1;
+      [50, 100, 200, 500, 1000, 2000, 5000, 10000].forEach((hz) => {
+        if (hz > maxHz) return;
+        const x = Math.round(((Math.log10(hz) - logMin) / (logMax - logMin)) * rw) + 0.5;
+        rCtx.beginPath(); rCtx.moveTo(x, 0); rCtx.lineTo(x, rh); rCtx.stroke();
+        rCtx.fillText(hz >= 1000 ? `${hz / 1000}k` : `${hz}`, x + 2, rh - 3);
+      });
+      [-72, -48, -24, -12].forEach((db) => {
+        const y = Math.round(((maxDb - db) / (maxDb - minDb)) * rh) + 0.5;
+        rCtx.beginPath(); rCtx.moveTo(0, y); rCtx.lineTo(rw, y); rCtx.stroke();
+        rCtx.fillText(`${db}`, 3, y - 2);
+      });
+
+      if (analyser) {
+        const bins = analyser.frequencyBinCount;
+        if (!analysisState.floatFreq || analysisState.floatFreq.length !== bins) {
+          analysisState.floatFreq = new Float32Array(bins);
+          analysisState.peakBins = new Float32Array(bins).fill(-120);
+        }
+        analyser.getFloatFrequencyData(analysisState.floatFreq);
+        const nyq = sr / 2;
+        const peakOn = deckPrefs.analysisPeakHold !== false;
+        $('analysis-peak-btn')?.classList.toggle('active', peakOn);
+
+        rCtx.beginPath();
+        rCtx.moveTo(0, rh);
+        for (let px = 0; px < rw; px++) {
+          const frac = px / Math.max(1, rw - 1);
+          const hz = Math.pow(10, logMin + frac * (logMax - logMin));
+          const bin = Math.max(1, Math.min(bins - 1, Math.round((hz / nyq) * (bins - 1))));
+          const db = Math.max(minDb, Math.min(maxDb, analysisState.floatFreq[bin]));
+          if (peakOn) {
+            analysisState.peakBins[bin] = Math.max(db, analysisState.peakBins[bin] - 0.18);
+          }
+          const y = ((maxDb - db) / (maxDb - minDb)) * rh;
+          rCtx.lineTo(px, y);
+        }
+        rCtx.lineTo(rw, rh);
+        rCtx.closePath();
+        const grad = rCtx.createLinearGradient(0, 0, 0, rh);
+        grad.addColorStop(0, 'rgba(90, 209, 255, 0.55)');
+        grad.addColorStop(1, 'rgba(90, 209, 255, 0.05)');
+        rCtx.fillStyle = grad;
+        rCtx.fill();
+        rCtx.strokeStyle = '#5ad1ff';
+        rCtx.lineWidth = 1.4;
+        rCtx.stroke();
+
+        if (peakOn) {
+          rCtx.beginPath();
+          for (let px = 0; px < rw; px++) {
+            const frac = px / Math.max(1, rw - 1);
+            const hz = Math.pow(10, logMin + frac * (logMax - logMin));
+            const bin = Math.max(1, Math.min(bins - 1, Math.round((hz / nyq) * (bins - 1))));
+            const pdb = Math.max(minDb, Math.min(maxDb, analysisState.peakBins[bin]));
+            const y = ((maxDb - pdb) / (maxDb - minDb)) * rh;
+            if (px === 0) rCtx.moveTo(px, y);
+            else rCtx.lineTo(px, y);
+          }
+          rCtx.strokeStyle = 'rgba(255, 196, 86, 0.75)';
+          rCtx.lineWidth = 1;
+          rCtx.stroke();
+        }
+
+        if (analysisState.hoverX >= 0) {
+          const hx = analysisState.hoverX * rw;
+          const hz = Math.pow(10, logMin + analysisState.hoverX * (logMax - logMin));
+          const bin = Math.max(1, Math.min(bins - 1, Math.round((hz / nyq) * (bins - 1))));
+          const db = analysisState.floatFreq[bin];
+          rCtx.strokeStyle = 'rgba(255,255,255,0.45)';
+          rCtx.beginPath(); rCtx.moveTo(hx, 0); rCtx.lineTo(hx, rh); rCtx.stroke();
+          const ro = $('analysis-cursor-readout');
+          if (ro) ro.textContent = `${hz >= 1000 ? (hz / 1000).toFixed(2) + ' kHz' : Math.round(hz) + ' Hz'} (${freqToNote(hz)}) · ${Number.isFinite(db) ? db.toFixed(1) : '--'} dBFS`;
+        }
+      }
+
+      // 2. Stereo Vectorscope + Phase Correlation + Live Loudness / Dynamics
+      const sCtx = scopeCanvas.getContext('2d');
+      const sw = scopeCanvas.width;
+      const sh = scopeCanvas.height;
+      sCtx.fillStyle = 'rgba(6, 8, 12, 0.35)';
+      sCtx.fillRect(0, 0, sw, sh);
+
+      // Crosshairs (M = vertical, S = horizontal)
+      sCtx.strokeStyle = 'rgba(255,255,255,0.09)';
+      sCtx.lineWidth = 1;
+      sCtx.beginPath();
+      sCtx.moveTo(sw / 2, 0); sCtx.lineTo(sw / 2, sh);
+      sCtx.moveTo(0, sh / 2); sCtx.lineTo(sw, sh / 2);
+      sCtx.stroke();
+
+      if (analyserL && analyserR) {
+        const n = analyserL.fftSize;
+        if (!analysisState.floatL || analysisState.floatL.length !== n) {
+          analysisState.floatL = new Float32Array(n);
+          analysisState.floatR = new Float32Array(n);
+        }
+        analyserL.getFloatTimeDomainData(analysisState.floatL);
+        analyserR.getFloatTimeDomainData(analysisState.floatR);
+
+        let sumLR = 0, sumL2 = 0, sumR2 = 0, peak = 0;
+        const cx = sw / 2;
+        const cy = sh / 2;
+        const scale = Math.min(sw, sh) * 0.44;
+
+        sCtx.fillStyle = 'rgba(90, 224, 168, 0.78)';
+        for (let i = 0; i < n; i++) {
+          const l = analysisState.floatL[i];
+          const r = analysisState.floatR[i];
+          sumLR += l * r;
+          sumL2 += l * l;
+          sumR2 += r * r;
+          const a = Math.max(Math.abs(l), Math.abs(r));
+          if (a > peak) peak = a;
+
+          // Rotate 45 deg: X = (L - R) / sqrt(2), Y = (L + R) / sqrt(2)
+          const x = cx + (l - r) * 0.7071 * scale;
+          const y = cy - (l + r) * 0.7071 * scale;
+          sCtx.fillRect(x, y, 1.5, 1.5);
+        }
+
+        const denom = Math.sqrt(sumL2 * sumR2);
+        const corr = denom > 1e-9 ? Math.max(-1, Math.min(1, sumLR / denom)) : 0;
+        const corrVal = $('analysis-corr-val');
+        if (corrVal) corrVal.textContent = `Corr ${corr >= 0 ? '+' : ''}${corr.toFixed(2)}`;
+        const corrFill = $('analysis-corr-fill');
+        if (corrFill) {
+          if (corr >= 0) {
+            corrFill.style.left = '50%';
+            corrFill.style.width = `${corr * 50}%`;
+            corrFill.style.background = '#4ade80';
+          } else {
+            corrFill.style.left = `${(1 + corr) * 50}%`;
+            corrFill.style.width = `${Math.abs(corr) * 50}%`;
+            corrFill.style.background = '#ff5566';
+          }
+        }
+
+        const now = performance.now();
+        const meanSq = (sumL2 + sumR2) / (2 * n);
+        analysisState.momentaryBuf.push({ t: now, ms: meanSq });
+        analysisState.shortTermBuf.push({ t: now, ms: meanSq });
+        while (analysisState.momentaryBuf.length && now - analysisState.momentaryBuf[0].t > 400) analysisState.momentaryBuf.shift();
+        while (analysisState.shortTermBuf.length && now - analysisState.shortTermBuf[0].t > 3000) analysisState.shortTermBuf.shift();
+
+        const avgMs = (buf) => buf.length ? buf.reduce((a, b) => a + b.ms, 0) / buf.length : 0;
+        const msM = avgMs(analysisState.momentaryBuf);
+        const msS = avgMs(analysisState.shortTermBuf);
+        const lufsM = msM > 1e-10 ? (-0.691 + 10 * Math.log10(msM)) : -Infinity;
+        const lufsS = msS > 1e-10 ? (-0.691 + 10 * Math.log10(msS)) : -Infinity;
+        const peakDb = peak > 1e-10 ? 20 * Math.log10(peak) : -Infinity;
+        const rmsDb = meanSq > 1e-10 ? 10 * Math.log10(meanSq) : -Infinity;
+        if (peakDb > analysisState.peakHoldDb) analysisState.peakHoldDb = peakDb;
+        const crest = (Number.isFinite(peakDb) && Number.isFinite(rmsDb)) ? Math.max(0, peakDb - rmsDb) : null;
+
+        const fmtDb = (v, unit) => Number.isFinite(v) ? `${v.toFixed(1)} ${unit}` : `--.- ${unit}`;
+        const elM = $('am-lufs-m'); if (elM) elM.textContent = fmtDb(lufsM, 'LUFS');
+        const elS = $('am-lufs-s'); if (elS) elS.textContent = fmtDb(lufsS, 'LUFS');
+        const elP = $('am-peak');
+        if (elP) { elP.textContent = fmtDb(peakDb, 'dBFS'); elP.classList.toggle('clip', peakDb >= -0.3); }
+        const elPH = $('am-peak-hold');
+        if (elPH) { elPH.textContent = fmtDb(analysisState.peakHoldDb, 'dBFS'); elPH.classList.toggle('clip', analysisState.peakHoldDb >= -0.3); }
+        const elC = $('am-crest'); if (elC) elC.textContent = crest !== null ? `${crest.toFixed(1)} dB` : '--.- dB';
+      }
+    }
+
+    window.__syncAnalysisLoop = () => {
+      if (deckPrefs.analysisOpen) {
+        if (!analysisState.rafId) drawAnalysisFrame();
+      } else if (analysisState.rafId) {
+        cancelAnimationFrame(analysisState.rafId);
+        analysisState.rafId = 0;
+      }
+    };
+    if (deckPrefs.analysisOpen) window.__syncAnalysisLoop();
     $('lyrics-close-btn')?.addEventListener('click', () => {
       deckPrefs.lyricsOpen = false;
       bridge.saveDeckPrefs({ lyricsOpen: false });
@@ -5440,6 +5815,19 @@
     if (initData.settings) desktopSettings = Object.assign(desktopSettings, initData.settings);
     if (initData.deckPrefs) deckPrefs = Object.assign(deckPrefs, initData.deckPrefs);
     window.__deckPrefsHydrated = deckPrefs;
+    if (!window.__startupAutoAnalyzeScheduled && deckPrefs.autoAnalyzeOnLoad && bridge?.library?.analyzeBatch) {
+      window.__startupAutoAnalyzeScheduled = true;
+      const delayMs = Math.max(1000, Number(deckPrefs.autoAnalyzeDelaySec ?? 5) * 1000);
+      setTimeout(() => {
+        if (!deckPrefs.autoAnalyzeOnLoad) return;
+        bridge.library.analyzeBatch({
+          runDR: deckPrefs.autoAnalyzeDR !== false,
+          runBpmKey: deckPrefs.autoAnalyzeBpmKey !== false,
+          runSpectrum: deckPrefs.autoAnalyzeSpectrum !== false,
+          performanceProfile: deckPrefs.performanceProfile || 'auto'
+        }).catch(() => {});
+      }, delayMs);
+    }
     if (deckPrefs.audioSinkId) applyAudioSink(deckPrefs.audioSinkId);
     if (typeof window.__syncLibraryFromPrefs === 'function') window.__syncLibraryFromPrefs(deckPrefs);
     if (initData.projectm) projectmStatus = initData.projectm;

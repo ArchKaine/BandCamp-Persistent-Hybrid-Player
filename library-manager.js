@@ -597,6 +597,348 @@ function resolveFfmpegCommand() {
   return 'ffmpeg';
 }
 
+
+function _broadcastLibChannel(channel, payload) {
+  try {
+    const { BrowserWindow } = require('electron');
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (w && !w.isDestroyed() && w.webContents) w.webContents.send(channel, payload);
+    }
+  } catch {}
+}
+
+function _resolveAnalysisFfmpeg() {
+  if (process.platform === 'darwin') {
+    for (const p of ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg']) {
+      try { if (fs.existsSync(p)) return p; } catch {}
+    }
+  }
+  return 'ffmpeg';
+}
+
+function runFfmpegVolumedetect(ffmpegBin, filePath, filterChain) {
+  return new Promise((resolve) => {
+    const args = ['-v', 'info', '-nostdin', '-i', filePath];
+    if (filterChain) args.push('-af', filterChain);
+    args.push('-f', 'null', '-');
+    const proc = spawn(ffmpegBin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = '';
+    proc.stderr.on('data', (d) => { err += d.toString(); });
+    proc.on('error', (e) => resolve({ ok: false, error: e.message }));
+    proc.on('close', () => {
+      const meanM = err.match(/mean_volume:\s*(-?[0-9.]+)\s*dB/i);
+      const maxM = err.match(/max_volume:\s*(-?[0-9.]+)\s*dB/i);
+      resolve({
+        ok: true,
+        meanDb: meanM ? parseFloat(meanM[1]) : -91,
+        maxDb: maxM ? parseFloat(maxM[1]) : -91
+      });
+    });
+  });
+}
+
+
+function getHardwareProfile(requestedProfile = 'auto') {
+  const os = require('os');
+  const cores = Math.max(1, (os.cpus() || []).length || 4);
+  const ramGb = Math.max(1, Math.round((os.totalmem() || 0) / (1024 ** 3)));
+  let detectedTier = 'balanced';
+  if (cores >= 12 || ramGb >= 32 || (cores >= 8 && ramGb >= 24)) detectedTier = 'high';
+  else if (cores <= 4 || ramGb <= 8) detectedTier = 'low';
+
+  const tier = ['low', 'balanced', 'high'].includes(requestedProfile) ? requestedProfile : detectedTier;
+  const presets = {
+    low:      { workers: 1, throttleMs: 200, initialRows: 300,  chunkRows: 250,  searchDebounceMs: 180, startupDelaySec: 10 },
+    balanced: { workers: 2, throttleMs: 60,  initialRows: 800,  chunkRows: 500,  searchDebounceMs: 100, startupDelaySec: 5 },
+    high:     { workers: Math.max(2, Math.min(6, Math.floor(cores / 3))), throttleMs: 0, initialRows: 2000, chunkRows: 1000, searchDebounceMs: 40, startupDelaySec: 2 }
+  };
+  return { cores, ramGb, detectedTier, profile: requestedProfile, tier, ...presets[tier] };
+}
+
+const LOSSLESS_EXTS = new Set(['.flac', '.wav', '.alac', '.aiff', '.aif', '.ape', '.wv']);
+
+async function analyzeTrackSpectrumHeadless(filePath) {
+  const ext = path.extname(filePath || '').toLowerCase();
+  if (!LOSSLESS_EXTS.has(ext)) {
+    return { ok: true, skipped: true, spectralStatus: 'lossy-src', spectralCutoffKhz: null };
+  }
+  const full = await runFfmpegVolumedetect(filePath, '');
+  if (!full.ok) return { ok: false, error: full.error || 'volumedetect failed' };
+  const hi16 = await runFfmpegVolumedetect(filePath, 'highpass=f=16000,highpass=f=16000');
+  const hi19 = await runFfmpegVolumedetect(filePath, 'highpass=f=19000,highpass=f=19000');
+  const drop16 = (full.meanDb ?? -91) - (hi16.meanDb ?? -91);
+  const drop19 = (full.meanDb ?? -91) - (hi19.meanDb ?? -91);
+
+  let spectralStatus = 'clean';
+  let spectralCutoffKhz = 22;
+  if ((hi16.meanDb ?? -91) < -74 || drop16 > 52) {
+    spectralStatus = 'shelf-16k';
+    spectralCutoffKhz = 16;
+  } else if ((hi19.meanDb ?? -91) < -78 || drop19 > 56) {
+    spectralStatus = 'shelf-19k';
+    spectralCutoffKhz = 19;
+  }
+  return { ok: true, spectralStatus, spectralCutoffKhz };
+}
+
+async function inspectTrackSpectrum(filePath) {
+  const ffmpegBin = _resolveAnalysisFfmpeg();
+  const os = require('os');
+  const tmpPng = path.join(os.tmpdir(), `omnideck-spec-${Date.now()}-${Math.random().toString(36).slice(2)}.png`);
+  try {
+    // 1. Render spectrogram PNG
+    await new Promise((resolve, reject) => {
+      const proc = spawn(ffmpegBin, [
+        '-y', '-v', 'error', '-nostdin', '-i', filePath,
+        '-lavfi', 'showspectrumpic=s=920x340:mode=combined:color=magma:scale=log:fscale=lin:legend=1',
+        tmpPng
+      ], { stdio: ['ignore', 'ignore', 'pipe'] });
+      let stderr = '';
+      proc.stderr.on('data', (d) => { stderr += d.toString(); });
+      proc.on('error', reject);
+      proc.on('close', (code) => code === 0 ? resolve() : reject(new Error(stderr.trim() || `ffmpeg exited ${code}`)));
+    });
+    const pngBase64 = fs.readFileSync(tmpPng).toString('base64');
+    try { fs.unlinkSync(tmpPng); } catch {}
+
+    // 2. Measure full-band vs 16 kHz+ and 19 kHz+ shelves
+    const [full, hi16, hi19] = await Promise.all([
+      runFfmpegVolumedetect(ffmpegBin, filePath, null),
+      runFfmpegVolumedetect(ffmpegBin, filePath, 'highpass=f=16000,highpass=f=16000'),
+      runFfmpegVolumedetect(ffmpegBin, filePath, 'highpass=f=19000,highpass=f=19000')
+    ]);
+
+    const ext = path.extname(filePath).toLowerCase().replace('.', '');
+    const isLossless = ['flac', 'wav', 'aiff', 'aif', 'alac', 'wv'].includes(ext);
+    const drop16 = (full.meanDb - hi16.meanDb);
+    const drop19 = (full.meanDb - hi19.meanDb);
+
+    let verdict = 'Authentic Lossless';
+    let severity = 'good';
+    if (!isLossless) {
+      verdict = `Lossy Source (${ext.toUpperCase()})`;
+      severity = 'info';
+    } else if (hi16.maxDb < -62 || drop16 > 56) {
+      verdict = 'Suspect Low-Bitrate Transcode (~16 kHz cutoff)';
+      severity = 'bad';
+    } else if (hi19.maxDb < -66 || drop19 > 62) {
+      verdict = 'Possible 320k MP3 Transcode (~19–20 kHz shelf)';
+      severity = 'warn';
+    }
+
+    return {
+      ok: true,
+      imageDataUrl: `data:image/png;base64,${pngBase64}`,
+      ext: ext.toUpperCase(),
+      isLossless,
+      fullMeanDb: full.meanDb,
+      fullMaxDb: full.maxDb,
+      hi16MeanDb: hi16.meanDb,
+      hi16MaxDb: hi16.maxDb,
+      hi19MeanDb: hi19.meanDb,
+      hi19MaxDb: hi19.maxDb,
+      verdict,
+      severity
+    };
+  } catch (err) {
+    try { if (fs.existsSync(tmpPng)) fs.unlinkSync(tmpPng); } catch {}
+    return { ok: false, error: err.message || String(err) };
+  }
+}
+
+
+const KS_MAJOR = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+const KS_MINOR = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+const PITCH_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+const CAMELOT_MAJOR = ['8B', '3B', '10B', '5B', '12B', '7B', '2B', '9B', '4B', '11B', '6B', '1B'];
+const CAMELOT_MINOR = ['5A', '12A', '7A', '2A', '9A', '4A', '11A', '6A', '1A', '8A', '3A', '10A'];
+
+function pearsonCorr(a, b) {
+  const n = a.length;
+  let ma = 0, mb = 0;
+  for (let i = 0; i < n; i++) { ma += a[i]; mb += b[i]; }
+  ma /= n; mb /= n;
+  let num = 0, da = 0, db = 0;
+  for (let i = 0; i < n; i++) {
+    const xa = a[i] - ma, xb = b[i] - mb;
+    num += xa * xb; da += xa * xa; db += xb * xb;
+  }
+  const den = Math.sqrt(da * db);
+  return den > 1e-12 ? num / den : 0;
+}
+
+function analyzeTrackBpmKey(filePath) {
+  return new Promise((resolve) => {
+    const ffmpegBin = _resolveAnalysisFfmpeg();
+    const sr = 11025;
+    const proc = spawn(ffmpegBin, [
+      '-v', 'error', '-nostdin', '-i', filePath,
+      '-t', '75', '-ac', '1', '-ar', String(sr), '-f', 'f32le', 'pipe:1'
+    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+
+    const chunks = [];
+    let stderr = '';
+    proc.stdout.on('data', (d) => chunks.push(d));
+    proc.stderr.on('data', (d) => { stderr += d.toString(); });
+    proc.on('error', (e) => resolve({ ok: false, error: e.message }));
+    proc.on('close', (code) => {
+      if (code !== 0) return resolve({ ok: false, error: stderr.trim() || `ffmpeg exited ${code}` });
+      const raw = Buffer.concat(chunks);
+      const totalSamples = Math.floor(raw.length / 4);
+      if (totalSamples < sr * 4) return resolve({ ok: false, error: 'Audio too short for analysis' });
+
+      const samples = new Float32Array(totalSamples);
+      for (let i = 0; i < totalSamples; i++) samples[i] = raw.readFloatLE(i * 4);
+
+      // 1. BPM via onset-strength autocorrelation (60 - 180 BPM)
+      const hop = 256;
+      const nFrames = Math.floor(totalSamples / hop);
+      const env = new Float32Array(nFrames);
+      let prevE = 0;
+      for (let f = 0; f < nFrames; f++) {
+        let sum = 0;
+        const base = f * hop;
+        for (let i = 0; i < hop; i++) { const s = samples[base + i]; sum += s * s; }
+        const e = Math.sqrt(sum / hop);
+        env[f] = Math.max(0, e - prevE);
+        prevE = e;
+      }
+
+      const fps = sr / hop;
+      const minLag = Math.max(1, Math.floor((fps * 60) / 180));
+      const maxLag = Math.min(nFrames - 2, Math.ceil((fps * 60) / 60));
+      let bestLag = minLag;
+      let bestScore = -1;
+      for (let lag = minLag; lag <= maxLag; lag++) {
+        let acc = 0;
+        const limit = nFrames - lag;
+        for (let i = 0; i < limit; i++) acc += env[i] * env[i + lag];
+        // Slight Gaussian prior around 118 BPM to reduce octave-folding
+        const candBpm = (fps * 60) / lag;
+        const prior = 1 + 0.12 * Math.exp(-Math.pow((candBpm - 118) / 45, 2));
+        const sc = (acc / Math.max(1, limit)) * prior;
+        if (sc > bestScore) { bestScore = sc; bestLag = lag; }
+      }
+      const bpm = Math.round((fps * 60) / bestLag);
+
+      // 2. Musical Key via 12-bin Goertzel Chromagram (C3..B5)
+      const chroma = new Float64Array(12);
+      const winSize = 2048;
+      const step = 4096;
+      const coeffs = [];
+      for (let midi = 48; midi < 84; midi++) {
+        const hz = 440 * Math.pow(2, (midi - 69) / 12);
+        coeffs.push({ pc: midi % 12, c: 2 * Math.cos((2 * Math.PI * hz) / sr) });
+      }
+      for (let start = 0; start + winSize <= totalSamples; start += step) {
+        for (let k = 0; k < coeffs.length; k++) {
+          const { pc, c } = coeffs[k];
+          let s1 = 0, s2 = 0;
+          for (let i = 0; i < winSize; i++) {
+            const s0 = samples[start + i] + c * s1 - s2;
+            s2 = s1; s1 = s0;
+          }
+          const power = s1 * s1 + s2 * s2 - c * s1 * s2;
+          if (power > 0) chroma[pc] += Math.sqrt(power);
+        }
+      }
+
+      let bestKey = 'C', bestCamelot = '8B', bestCorr = -2;
+      for (let root = 0; root < 12; root++) {
+        const rot = new Array(12);
+        for (let i = 0; i < 12; i++) rot[i] = chroma[(i + root) % 12];
+        const cMaj = pearsonCorr(rot, KS_MAJOR);
+        if (cMaj > bestCorr) { bestCorr = cMaj; bestKey = PITCH_NAMES[root]; bestCamelot = CAMELOT_MAJOR[root]; }
+        const cMin = pearsonCorr(rot, KS_MINOR);
+        if (cMin > bestCorr) { bestCorr = cMin; bestKey = `${PITCH_NAMES[root]}m`; bestCamelot = CAMELOT_MINOR[root]; }
+      }
+
+      resolve({ ok: true, bpm, musicalKey: bestKey, camelot: bestCamelot });
+    });
+  });
+}
+
+function analyzeTrackDR(filePath) {
+  return new Promise((resolve) => {
+    const ffmpegBin = _resolveAnalysisFfmpeg();
+    const sr = 44100;
+    const blockSamples = sr * 3; // 3-second TT-DR blocks
+    const proc = spawn(ffmpegBin, [
+      '-v', 'error', '-nostdin', '-i', filePath,
+      '-f', 'f32le', '-ac', '2', '-ar', String(sr), 'pipe:1'
+    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+
+    const rmsBlocksL = [], rmsBlocksR = [];
+    const peakBlocksL = [], peakBlocksR = [];
+    let sumL = 0, sumR = 0, pkL = 0, pkR = 0, count = 0;
+    let clipRunL = 0, clipRunR = 0, clippedSamples = 0;
+    let leftover = Buffer.alloc(0);
+
+    proc.stdout.on('data', (chunk) => {
+      const buf = leftover.length ? Buffer.concat([leftover, chunk]) : chunk;
+      const frameBytes = 8; // 2 channels * 4 bytes float32
+      const usable = buf.length - (buf.length % frameBytes);
+      leftover = usable < buf.length ? buf.subarray(usable) : Buffer.alloc(0);
+
+      for (let off = 0; off < usable; off += frameBytes) {
+        const l = buf.readFloatLE(off);
+        const r = buf.readFloatLE(off + 4);
+        const al = Math.abs(l);
+        const ar = Math.abs(r);
+        sumL += l * l;
+        sumR += r * r;
+        if (al > pkL) pkL = al;
+        if (ar > pkR) pkR = ar;
+
+        if (al >= 0.9999) { clipRunL++; if (clipRunL === 3) clippedSamples++; } else clipRunL = 0;
+        if (ar >= 0.9999) { clipRunR++; if (clipRunR === 3) clippedSamples++; } else clipRunR = 0;
+
+        count++;
+        if (count >= blockSamples) {
+          rmsBlocksL.push(Math.sqrt((2 * sumL) / count));
+          rmsBlocksR.push(Math.sqrt((2 * sumR) / count));
+          peakBlocksL.push(pkL);
+          peakBlocksR.push(pkR);
+          sumL = sumR = pkL = pkR = count = 0;
+        }
+      }
+    });
+
+    let stderr = '';
+    proc.stderr.on('data', (d) => { stderr += d.toString(); });
+    proc.on('error', (e) => resolve({ ok: false, error: e.message }));
+    proc.on('close', (code) => {
+      if (code !== 0) return resolve({ ok: false, error: stderr.trim() || `ffmpeg exited ${code}` });
+      if (count > sr * 0.5) {
+        rmsBlocksL.push(Math.sqrt((2 * sumL) / count));
+        rmsBlocksR.push(Math.sqrt((2 * sumR) / count));
+        peakBlocksL.push(pkL);
+        peakBlocksR.push(pkR);
+      }
+      if (!rmsBlocksL.length) return resolve({ ok: false, error: 'No audio samples decoded' });
+
+      const calcChannelDR = (rmsArr, pkArr) => {
+        const sortedRms = rmsArr.slice().sort((a, b) => b - a);
+        const topN = Math.max(1, Math.ceil(sortedRms.length * 0.2));
+        let sq = 0;
+        for (let i = 0; i < topN; i++) sq += sortedRms[i] * sortedRms[i];
+        const rms20 = Math.sqrt(sq / topN);
+        const sortedPk = pkArr.slice().sort((a, b) => b - a);
+        const peak2 = sortedPk.length >= 2 ? sortedPk[1] : sortedPk[0];
+        if (rms20 <= 1e-9 || peak2 <= 1e-9) return 0;
+        return 20 * Math.log10(peak2 / rms20);
+      };
+
+      const drL = calcChannelDR(rmsBlocksL, peakBlocksL);
+      const drR = calcChannelDR(rmsBlocksR, peakBlocksR);
+      const drScore = Math.round(((drL + drR) / 2) * 10) / 10;
+      const maxPeak = Math.max(...peakBlocksL, ...peakBlocksR, 1e-9);
+      const peakDb = Math.round(20 * Math.log10(maxPeak) * 10) / 10;
+      resolve({ ok: true, drScore, peakDb, clippedSamples });
+    });
+  });
+}
+
 function analyzeTrackReplayGain(filePath, registerProc) {
   return new Promise((resolve) => {
     const cmd = resolveFfmpegCommand();
@@ -877,7 +1219,15 @@ class LibraryManager {
             mtimeMs: st ? st.mtimeMs : 0,
             addedAt: prev ? prev.addedAt : now,
             playCount: prev ? (prev.playCount || 0) : 0,
-            lastPlayedAt: prev ? (prev.lastPlayedAt || 0) : 0
+            lastPlayedAt: prev ? (prev.lastPlayedAt || 0) : 0,
+            drScore: prev ? (prev.drScore ?? null) : null,
+            clippedSamples: prev ? (prev.clippedSamples ?? 0) : 0,
+            drPeakDb: prev ? (prev.drPeakDb ?? null) : null,
+            bpm: prev ? (prev.bpm ?? null) : null,
+            musicalKey: prev ? (prev.musicalKey || '') : '',
+            camelot: prev ? (prev.camelot || '') : '',
+            spectralStatus: prev ? (prev.spectralStatus || '') : '',
+            spectralCutoffKhz: prev ? (prev.spectralCutoffKhz ?? null) : null
           };
         }
         done += batch.length;
@@ -923,7 +1273,15 @@ class LibraryManager {
         mtimeMs: st.mtimeMs,
         addedAt: prev ? prev.addedAt : Date.now(),
         playCount: prev ? (prev.playCount || 0) : 0,
-        lastPlayedAt: prev ? (prev.lastPlayedAt || 0) : 0
+        lastPlayedAt: prev ? (prev.lastPlayedAt || 0) : 0,
+            drScore: prev ? (prev.drScore ?? null) : null,
+            clippedSamples: prev ? (prev.clippedSamples ?? 0) : 0,
+            drPeakDb: prev ? (prev.drPeakDb ?? null) : null,
+            bpm: prev ? (prev.bpm ?? null) : null,
+            musicalKey: prev ? (prev.musicalKey || '') : '',
+            camelot: prev ? (prev.camelot || '') : '',
+            spectralStatus: prev ? (prev.spectralStatus || '') : '',
+            spectralCutoffKhz: prev ? (prev.spectralCutoffKhz ?? null) : null
       };
     }
     this._save();
@@ -1106,6 +1464,211 @@ class LibraryManager {
       try { this._rgActiveProc.kill(); } catch {}
     }
     return { ok: true };
+  }
+
+  _getTrackStore() {
+    const store = this.data?.tracks || this.index?.tracks || this.tracks || {};
+    const isArr = Array.isArray(store);
+    const allTracks = isArr ? store : Object.values(store);
+    const byPath = new Map(allTracks.filter((t) => t && t.path).map((t) => [t.path, t]));
+    return { store, isArr, allTracks, byPath };
+  }
+
+  _saveAndBroadcastAnalysis() {
+    if (typeof this._save === 'function') this._save();
+    else if (typeof this.saveIndex === 'function') this.saveIndex();
+    else if (typeof this.save === 'function') this.save();
+    const snap = typeof this.getSnapshot === 'function' ? this.getSnapshot() : {};
+    if (typeof this._broadcast === 'function') this._broadcast('lib:updated', snap);
+    else _broadcastLibChannel('lib:updated', snap);
+  }
+
+  cancelBatchAnalysis() {
+    this._batchAnalysisCancelled = true;
+    return { ok: true };
+  }
+
+  async analyzeSingleIfMissing(filePath, opts = {}) {
+    if (!filePath) return { ok: false, error: 'Missing filePath' };
+    const { byPath } = this._getTrackStore();
+    const t = byPath.get(filePath);
+    if (!t) return { ok: false, error: 'Track not in library' };
+
+    const runDR = opts.runDR !== false;
+    const runBpmKey = opts.runBpmKey !== false;
+    const runSpectrum = opts.runSpectrum !== false;
+    const isLossless = LOSSLESS_EXTS.has(path.extname(t.path || '').toLowerCase());
+
+    let changed = false;
+    if (runDR && t.drScore == null) {
+      const r = await analyzeTrackDR(t.path);
+      if (r.ok) { t.drScore = r.drScore; t.clippedSamples = r.clippedSamples; t.drPeakDb = r.peakDb; changed = true; }
+    }
+    if (runBpmKey && (t.bpm == null || !t.camelot)) {
+      const r = await analyzeTrackBpmKey(t.path);
+      if (r.ok) { t.bpm = r.bpm; t.musicalKey = r.musicalKey; t.camelot = r.camelot; changed = true; }
+    }
+    if (runSpectrum && isLossless && !t.spectralStatus) {
+      const r = await analyzeTrackSpectrumHeadless(t.path);
+      if (r.ok && !r.skipped) { t.spectralStatus = r.spectralStatus; t.spectralCutoffKhz = r.spectralCutoffKhz; changed = true; }
+    }
+    if (changed) this._saveAndBroadcastAnalysis();
+    return { ok: true, changed };
+  }
+
+  async analyzeBatch(opts = {}) {
+    if (this._batchAnalysisRunning) {
+      return { ok: false, error: 'Batch analysis already running' };
+    }
+    this._batchAnalysisRunning = true;
+    this._batchAnalysisCancelled = false;
+
+    const hw = getHardwareProfile(opts.performanceProfile || 'auto');
+    const concurrency = Math.max(1, Math.min(8, Number(opts.concurrency ?? hw.workers)));
+    const throttleMs = Math.max(0, Math.min(2000, Number(opts.throttleMs ?? hw.throttleMs)));
+    const runDR = opts.runDR !== false;
+    const runBpmKey = opts.runBpmKey !== false;
+    const runSpectrum = opts.runSpectrum !== false;
+    const force = Boolean(opts.force);
+    const paths = Array.isArray(opts.paths) ? opts.paths : [];
+
+    const { allTracks, byPath } = this._getTrackStore();
+    const candidates = paths.length
+      ? paths.map((p) => byPath.get(p)).filter(Boolean)
+      : allTracks.filter((t) => t && t.path);
+
+    const targets = candidates.filter((t) => {
+      if (force) return true;
+      const isLossless = LOSSLESS_EXTS.has(path.extname(t.path || '').toLowerCase());
+      const needDR = runDR && t.drScore == null;
+      const needBpm = runBpmKey && (t.bpm == null || !t.camelot);
+      const needSpec = runSpectrum && isLossless && !t.spectralStatus;
+      return needDR || needBpm || needSpec;
+    });
+
+    if (!targets.length) {
+      this._batchAnalysisRunning = false;
+      _broadcastLibChannel('lib:batch-analysis-progress', { running: false, done: 0, total: 0, updated: 0, failed: 0, message: 'All tracks already analyzed.' });
+      return { ok: true, total: 0, updated: 0, failed: 0 };
+    }
+
+    let cursor = 0, done = 0, updated = 0, failed = 0, dirtySinceSave = 0;
+    const workerCount = Math.min(concurrency, targets.length);
+    const saveInterval = Math.max(5, workerCount * 3);
+
+    const runWorker = async () => {
+      while (!this._batchAnalysisCancelled) {
+        const idx = cursor++;
+        if (idx >= targets.length) break;
+        const t = targets[idx];
+        const isLossless = LOSSLESS_EXTS.has(path.extname(t.path || '').toLowerCase());
+        let trackChanged = false;
+        let trackFailed = false;
+
+        if (runDR && (force || t.drScore == null)) {
+          const r = await analyzeTrackDR(t.path);
+          if (r.ok) { t.drScore = r.drScore; t.clippedSamples = r.clippedSamples; t.drPeakDb = r.peakDb; trackChanged = true; }
+          else trackFailed = true;
+        }
+        if (!this._batchAnalysisCancelled && runBpmKey && (force || t.bpm == null || !t.camelot)) {
+          const r = await analyzeTrackBpmKey(t.path);
+          if (r.ok) { t.bpm = r.bpm; t.musicalKey = r.musicalKey; t.camelot = r.camelot; trackChanged = true; }
+          else trackFailed = true;
+        }
+        if (!this._batchAnalysisCancelled && runSpectrum && isLossless && (force || !t.spectralStatus)) {
+          const r = await analyzeTrackSpectrumHeadless(t.path);
+          if (r.ok && !r.skipped) { t.spectralStatus = r.spectralStatus; t.spectralCutoffKhz = r.spectralCutoffKhz; trackChanged = true; }
+          else if (!r.ok) trackFailed = true;
+        }
+
+        done++;
+        if (trackChanged) { updated++; dirtySinceSave++; }
+        if (trackFailed) failed++;
+
+        _broadcastLibChannel('lib:batch-analysis-progress', {
+          running: true, done, total: targets.length, updated, failed, workers: workerCount,
+          title: t.title || path.basename(t.path)
+        });
+
+        if (dirtySinceSave >= saveInterval) {
+          dirtySinceSave = 0;
+          this._saveAndBroadcastAnalysis();
+        }
+        if (throttleMs > 0 && !this._batchAnalysisCancelled) {
+          await new Promise((r) => setTimeout(r, throttleMs));
+        }
+      }
+    };
+
+    try {
+      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+      if (dirtySinceSave > 0) this._saveAndBroadcastAnalysis();
+      const cancelled = this._batchAnalysisCancelled;
+      _broadcastLibChannel('lib:batch-analysis-progress', {
+        running: false, done, total: targets.length, updated, failed, cancelled, workers: workerCount,
+        message: cancelled
+          ? `Batch analysis stopped (${done}/${targets.length}, ${updated} updated).`
+          : `Batch analysis complete (${workerCount} workers): ${updated}/${targets.length} updated${failed ? `, ${failed} failed` : ''}.`
+      });
+      return { ok: true, total: targets.length, done, updated, failed, cancelled, workers: workerCount };
+    } finally {
+      this._batchAnalysisRunning = false;
+      this._batchAnalysisCancelled = false;
+    }
+  }
+
+  async analyzeBpmKey(opts = {}) {
+    const paths = Array.isArray(opts.paths) ? opts.paths : [];
+    const { allTracks, byPath } = this._getTrackStore();
+    const targets = paths.length
+      ? paths.map((p) => byPath.get(p)).filter(Boolean)
+      : allTracks.filter((t) => t && t.path && (t.bpm == null || !t.camelot));
+    let done = 0, updated = 0, failed = 0, lastError = '';
+    for (const t of targets) {
+      const res = await analyzeTrackBpmKey(t.path);
+      done++;
+      if (res.ok) {
+        t.bpm = res.bpm;
+        t.musicalKey = res.musicalKey;
+        t.camelot = res.camelot;
+        updated++;
+      } else {
+        failed++;
+        lastError = res.error || 'unknown error';
+      }
+      _broadcastLibChannel('lib:bpmkey-progress', {
+        done, total: targets.length, title: t.title || path.basename(t.path), updated, failed
+      });
+    }
+    if (updated > 0) this._saveAndBroadcastAnalysis();
+    return { ok: true, total: targets.length, updated, failed, lastError };
+  }
+
+  async analyzeDynamicRange(opts = {}) {
+    const paths = Array.isArray(opts.paths) ? opts.paths : [];
+    const { allTracks, byPath } = this._getTrackStore();
+    const targets = paths.length
+      ? paths.map((p) => byPath.get(p)).filter(Boolean)
+      : allTracks.filter((t) => t && t.path && t.drScore == null);
+    let done = 0, updated = 0, failed = 0, lastError = '';
+    for (const t of targets) {
+      const res = await analyzeTrackDR(t.path);
+      done++;
+      if (res.ok) {
+        t.drScore = res.drScore;
+        t.clippedSamples = res.clippedSamples;
+        t.drPeakDb = res.peakDb;
+        updated++;
+      } else {
+        failed++;
+        lastError = res.error || 'unknown error';
+      }
+      _broadcastLibChannel('lib:dr-progress', {
+        done, total: targets.length, title: t.title || path.basename(t.path), updated, failed
+      });
+    }
+    if (updated > 0) this._saveAndBroadcastAnalysis();
+    return { ok: true, total: targets.length, updated, failed, lastError };
   }
 
   async calculateReplayGain(opts = {}) {
@@ -1301,6 +1864,13 @@ class LibraryManager {
     ipcMain.handle('lib:write-tags', (_e, payload) => this.writeTags(payload));
     ipcMain.handle('lib:write-tags-batch', (_e, payload) => this.writeTagsBatch(payload));
     ipcMain.handle('lib:calc-replaygain', (_e, opts) => this.calculateReplayGain(opts || {}));
+    ipcMain.handle('lib:inspect-spectrum', async (_e, filePath) => inspectTrackSpectrum(filePath));
+    ipcMain.handle('lib:analyze-dr', async (_e, opts) => this.analyzeDynamicRange(opts || {}));
+    ipcMain.handle('lib:analyze-bpm-key', async (_e, opts) => this.analyzeBpmKey(opts || {}));
+    ipcMain.handle('lib:analyze-batch', async (_e, opts) => this.analyzeBatch(opts || {}));
+    ipcMain.handle('lib:get-hw-profile', (_e, profile) => getHardwareProfile(profile || 'auto'));
+    ipcMain.handle('lib:cancel-batch-analysis', () => this.cancelBatchAnalysis());
+    ipcMain.handle('lib:analyze-single-missing', async (_e, payload) => this.analyzeSingleIfMissing(payload?.path, payload || {}));
     ipcMain.handle('lib:cancel-replaygain', () => this.cancelReplayGain());
     // --- Auto-Organize / Batch Rename Files ---
     const sanitizeSegment = (val, fallback = 'Unknown') => {

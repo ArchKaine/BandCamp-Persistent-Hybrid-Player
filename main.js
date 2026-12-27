@@ -105,6 +105,19 @@ const DEFAULT_WINDOW_STATE = {
     alwaysOnTop: false,
     eqOpen: false,
     queueOpen: true,
+    analysisOpen: false,
+    analysisPeakHold: true,
+    analysisSmoothing: 0.72,
+    autoDjTempoMatch: 0.35,
+    autoDjHarmonicMatch: 0.35,
+    autoDjTrackCooldownHours: 24,
+    performanceProfile: 'auto',
+    autoAnalyzeOnPlay: true,
+    autoAnalyzeOnLoad: false,
+    autoAnalyzeDR: true,
+    autoAnalyzeBpmKey: true,
+    autoAnalyzeSpectrum: true,
+    autoAnalyzeDelaySec: 5,
     vizMode: 'spectrum',
     peakHold: true,
     adaptiveAccent: true,
@@ -355,6 +368,29 @@ function loadWindowState() {
       base.deck.alwaysOnTop = Boolean(parsed.deck.alwaysOnTop);
       base.deck.eqOpen = Boolean(parsed.deck.eqOpen);
       base.deck.queueOpen = typeof parsed.deck.queueOpen === 'boolean' ? parsed.deck.queueOpen : true;
+      if (typeof parsed.deck.analysisOpen === 'boolean') base.deck.analysisOpen = parsed.deck.analysisOpen;
+      if (typeof parsed.deck.analysisPeakHold === 'boolean') base.deck.analysisPeakHold = parsed.deck.analysisPeakHold;
+      if (typeof parsed.deck.analysisSmoothing === 'number' && Number.isFinite(parsed.deck.analysisSmoothing)) {
+        base.deck.analysisSmoothing = Math.max(0, Math.min(0.95, parsed.deck.analysisSmoothing));
+      }
+      if (typeof parsed.deck.autoDjTempoMatch === 'number' && Number.isFinite(parsed.deck.autoDjTempoMatch)) {
+        base.deck.autoDjTempoMatch = Math.max(0, Math.min(1, parsed.deck.autoDjTempoMatch));
+      }
+      if (typeof parsed.deck.autoDjHarmonicMatch === 'number' && Number.isFinite(parsed.deck.autoDjHarmonicMatch)) {
+        base.deck.autoDjHarmonicMatch = Math.max(0, Math.min(1, parsed.deck.autoDjHarmonicMatch));
+      }
+      if (typeof parsed.deck.autoAnalyzeOnPlay === 'boolean') base.deck.autoAnalyzeOnPlay = parsed.deck.autoAnalyzeOnPlay;
+      if (['auto', 'low', 'balanced', 'high'].includes(parsed.deck.performanceProfile)) base.deck.performanceProfile = parsed.deck.performanceProfile;
+      if (typeof parsed.deck.autoDjTrackCooldownHours === 'number' && Number.isFinite(parsed.deck.autoDjTrackCooldownHours)) {
+        base.deck.autoDjTrackCooldownHours = Math.max(0, Math.min(720, Math.round(parsed.deck.autoDjTrackCooldownHours)));
+      }
+      if (typeof parsed.deck.autoAnalyzeOnLoad === 'boolean') base.deck.autoAnalyzeOnLoad = parsed.deck.autoAnalyzeOnLoad;
+      if (typeof parsed.deck.autoAnalyzeDR === 'boolean') base.deck.autoAnalyzeDR = parsed.deck.autoAnalyzeDR;
+      if (typeof parsed.deck.autoAnalyzeBpmKey === 'boolean') base.deck.autoAnalyzeBpmKey = parsed.deck.autoAnalyzeBpmKey;
+      if (typeof parsed.deck.autoAnalyzeSpectrum === 'boolean') base.deck.autoAnalyzeSpectrum = parsed.deck.autoAnalyzeSpectrum;
+      if (typeof parsed.deck.autoAnalyzeDelaySec === 'number' && Number.isFinite(parsed.deck.autoAnalyzeDelaySec)) {
+        base.deck.autoAnalyzeDelaySec = Math.max(1, Math.min(120, Math.round(parsed.deck.autoAnalyzeDelaySec)));
+      }
       if (['spectrum', 'mirror', 'scope', 'butterchurn', 'off'].includes(parsed.deck.vizMode)) {
         base.deck.vizMode = parsed.deck.vizMode;
       }
@@ -3120,6 +3156,29 @@ function registerIpc() {
     if (!patch || typeof patch !== 'object') return;
     if (typeof patch.eqOpen === 'boolean') windowState.deck.eqOpen = patch.eqOpen;
     if (typeof patch.queueOpen === 'boolean') windowState.deck.queueOpen = patch.queueOpen;
+    if (typeof patch.analysisOpen === 'boolean') windowState.deck.analysisOpen = patch.analysisOpen;
+    if (typeof patch.analysisPeakHold === 'boolean') windowState.deck.analysisPeakHold = patch.analysisPeakHold;
+    if (typeof patch.analysisSmoothing === 'number' && Number.isFinite(patch.analysisSmoothing)) {
+      windowState.deck.analysisSmoothing = Math.max(0, Math.min(0.95, patch.analysisSmoothing));
+    }
+    if (typeof patch.autoDjTempoMatch === 'number' && Number.isFinite(patch.autoDjTempoMatch)) {
+      windowState.deck.autoDjTempoMatch = Math.max(0, Math.min(1, patch.autoDjTempoMatch));
+    }
+    if (typeof patch.autoDjHarmonicMatch === 'number' && Number.isFinite(patch.autoDjHarmonicMatch)) {
+      windowState.deck.autoDjHarmonicMatch = Math.max(0, Math.min(1, patch.autoDjHarmonicMatch));
+    }
+    if (typeof patch.autoAnalyzeOnPlay === 'boolean') windowState.deck.autoAnalyzeOnPlay = patch.autoAnalyzeOnPlay;
+    if (['auto', 'low', 'balanced', 'high'].includes(patch.performanceProfile)) windowState.deck.performanceProfile = patch.performanceProfile;
+    if (typeof patch.autoDjTrackCooldownHours === 'number' && Number.isFinite(patch.autoDjTrackCooldownHours)) {
+      windowState.deck.autoDjTrackCooldownHours = Math.max(0, Math.min(720, Math.round(patch.autoDjTrackCooldownHours)));
+    }
+    if (typeof patch.autoAnalyzeOnLoad === 'boolean') windowState.deck.autoAnalyzeOnLoad = patch.autoAnalyzeOnLoad;
+    if (typeof patch.autoAnalyzeDR === 'boolean') windowState.deck.autoAnalyzeDR = patch.autoAnalyzeDR;
+    if (typeof patch.autoAnalyzeBpmKey === 'boolean') windowState.deck.autoAnalyzeBpmKey = patch.autoAnalyzeBpmKey;
+    if (typeof patch.autoAnalyzeSpectrum === 'boolean') windowState.deck.autoAnalyzeSpectrum = patch.autoAnalyzeSpectrum;
+    if (typeof patch.autoAnalyzeDelaySec === 'number' && Number.isFinite(patch.autoAnalyzeDelaySec)) {
+      windowState.deck.autoAnalyzeDelaySec = Math.max(1, Math.min(120, Math.round(patch.autoAnalyzeDelaySec)));
+    }
     if (['spectrum', 'mirror', 'scope', 'butterchurn', 'off'].includes(patch.vizMode)) {
       windowState.deck.vizMode = patch.vizMode;
     }

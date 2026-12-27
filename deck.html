@@ -173,6 +173,7 @@
           <button class="toggle-btn" id="library-toggle-btn" title="Toggle Media Library (Ctrl+L)">LIBRARY</button>
           <button class="toggle-btn" id="lyrics-toggle-btn" title="Toggle Lyrics Drawer (Ctrl+Y)">LYRICS</button>
           <button class="toggle-btn" id="theater-toggle-btn" title="Theater Mode — Distraction-free Now Playing (Shift+T)">THEATER</button>
+          <button class="toggle-btn" id="analysis-toggle-btn" title="Analysis Mode — Live RTA, Vectorscope &amp; Loudness Meters (Shift+A)">ANALYSIS</button>
           <button class="toggle-btn" id="wsz-skin-btn" hidden title="Import Winamp .wsz Skin (Right-click to reset)">SKIN</button>
           <button class="toggle-btn pm-btn" id="pm-toggle-btn" title="Launch / Close projectM visualizer (Ctrl+Alt+V)">
             <span class="pm-dot" id="pm-dot"></span>
@@ -255,6 +256,50 @@
             </div>
             <div class="lyrics-body" id="lyrics-body">
               <div class="lyrics-empty">No embedded lyrics or .lrc file found for this track.</div>
+            </div>
+          </section>
+          <section class="analysis-panel" id="analysis-panel" hidden>
+            <div class="analysis-header">
+              <div class="analysis-title-wrap">
+                <span class="analysis-title">ANALYSIS MODE</span>
+                <span class="analysis-readout mono" id="analysis-cursor-readout">Hover RTA for Hz / Note / dB</span>
+              </div>
+              <div class="analysis-actions">
+                <button class="mini-pill" id="analysis-peak-btn" title="Toggle RTA peak hold">Peak Hold</button>
+                <button class="mini-pill" id="analysis-reset-btn" title="Reset peak &amp; loudness holds">Reset</button>
+                <button class="mini-pill" id="analysis-close-btn" title="Close Analysis Mode (Shift+A)">✕</button>
+              </div>
+            </div>
+            <div class="analysis-grid">
+              <div class="analysis-card analysis-rta-card">
+                <div class="analysis-card-head">
+                  <span>CALIBRATED RTA (20 Hz – 20 kHz)</span>
+                  <span class="mono" id="analysis-sr-label">dBFS</span>
+                </div>
+                <canvas id="analysis-rta-canvas" class="analysis-canvas" width="520" height="150"></canvas>
+              </div>
+              <div class="analysis-card analysis-scope-card">
+                <div class="analysis-card-head">
+                  <span>STEREO VECTORSCOPE</span>
+                  <span class="mono" id="analysis-corr-val">Corr +0.00</span>
+                </div>
+                <canvas id="analysis-scope-canvas" class="analysis-canvas" width="160" height="130"></canvas>
+                <div class="analysis-corr-wrap" title="Phase Correlation (-1 out of phase, 0 wide stereo, +1 mono)">
+                  <span class="mono">-1</span>
+                  <div class="analysis-corr-bar"><div class="analysis-corr-fill" id="analysis-corr-fill"></div></div>
+                  <span class="mono">+1</span>
+                </div>
+              </div>
+              <div class="analysis-card analysis-meters-card">
+                <div class="analysis-card-head"><span>LOUDNESS &amp; DYNAMICS</span></div>
+                <div class="analysis-metrics mono">
+                  <div class="analysis-metric"><span>Momentary</span><b id="am-lufs-m">--.- LUFS</b></div>
+                  <div class="analysis-metric"><span>Short-Term</span><b id="am-lufs-s">--.- LUFS</b></div>
+                  <div class="analysis-metric"><span>True Peak</span><b id="am-peak">--.- dBFS</b></div>
+                  <div class="analysis-metric"><span>Peak Hold</span><b id="am-peak-hold">--.- dBFS</b></div>
+                  <div class="analysis-metric"><span>Crest Factor</span><b id="am-crest">--.- dB</b></div>
+                </div>
+              </div>
             </div>
           </section>
     </main>
