@@ -2,6 +2,7 @@
 // @name         Bandcamp Persistent Hybrid Player
 // @namespace    https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player
 // @version      1.9.0
+// @license      MIT
 // @description  Single-stream persistent Bandcamp player with shuffle, repeat, queue editing/rearrangement, saved mixes, 16:9 detachable mini-window, discography queuing, adaptive page colors, and silent update checks.
 // @updateURL    https://raw.githubusercontent.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/main/BCH_Player.js
 // @downloadURL  https://raw.githubusercontent.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/main/BCH_Player.js

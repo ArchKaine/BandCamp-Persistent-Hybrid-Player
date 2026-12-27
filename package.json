@@ -83,5 +83,6 @@
   "author": {
     "name": "ArchKaine",
     "email": "archkaine@users.noreply.github.com"
-  }
+  },
+  "license": "MIT"
 }
