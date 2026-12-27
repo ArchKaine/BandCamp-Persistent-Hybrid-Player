@@ -5915,4 +5915,35 @@
   }
 
   init();
+
+  // --- Lightweight GitHub App Update Badge ---
+  (function initAppUpdateBadge() {
+    const btn = $('tb-update-btn');
+    if (!btn || !bridge?.getAppUpdate) return;
+    let latestInfo = null;
+
+    const renderUpdateBadge = (info) => {
+      latestInfo = info || null;
+      if (info && info.available && info.latestVersion) {
+        btn.textContent = `⬆ v${info.latestVersion}`;
+        btn.title = `OmniDeck Studio v${info.latestVersion} available (current v${info.currentVersion}) — Click to open · Shift+Click to dismiss`;
+        btn.hidden = false;
+      } else {
+        btn.hidden = true;
+      }
+    };
+
+    btn.addEventListener('click', (e) => {
+      if (e.shiftKey) {
+        bridge.dismissAppUpdate?.(latestInfo?.latestVersion);
+        btn.hidden = true;
+        return;
+      }
+      bridge.openAppUpdate?.();
+    });
+
+    bridge.onAppUpdate?.(renderUpdateBadge);
+    bridge.getAppUpdate().then(renderUpdateBadge).catch(() => {});
+  })();
+
 })();

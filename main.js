@@ -196,6 +196,102 @@ let artPathToId = new Map();   // normalized image path -> id
 let saveTimer = null;
 let winStateTimer = null;
 let isCheckingUpdate = false;
+let isCheckingAppUpdate = false;
+const APP_UPDATE_RELEASES_API = 'https://api.github.com/repos/ArchKaine/BandCamp-Persistent-Hybrid-Player/releases/latest';
+const APP_UPDATE_PKG_FALLBACK = 'https://raw.githubusercontent.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/main/package.json';
+const APP_RELEASES_PAGE = 'https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/releases';
+const APP_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+let appUpdateTimer = null;
+let appUpdateState = {
+  available: false,
+  currentVersion: app.getVersion(),
+  latestVersion: app.getVersion(),
+  releaseUrl: APP_RELEASES_PAGE,
+  checkedAt: 0,
+  dismissedVersion: ''
+};
+
+function compareAppSemver(a, b) {
+  const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+    if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+  }
+  return 0;
+}
+
+function broadcastAppUpdateState() {
+  if (deckWindow && !deckWindow.isDestroyed()) {
+    try { deckWindow.webContents.send('deck:app-update', appUpdateState); } catch {}
+  }
+}
+
+async function checkAppUpdate(force = false) {
+  const now = Date.now();
+  if (isCheckingAppUpdate) return appUpdateState;
+  if (!force && appUpdateState.checkedAt && (now - appUpdateState.checkedAt) < APP_UPDATE_INTERVAL_MS) {
+    return appUpdateState;
+  }
+  isCheckingAppUpdate = true;
+  const currentVersion = app.getVersion();
+  const dismissedVersion = String(settings?.dismissedAppUpdateVersion || '');
+  try {
+    const ses = session.fromPartition(PARTITION);
+    let latestVersion = '';
+    let releaseUrl = APP_RELEASES_PAGE;
+
+    try {
+      const res = await ses.fetch(APP_UPDATE_RELEASES_API, {
+        headers: {
+          'Accept': 'application/vnd.github+json',
+          'User-Agent': `OmniDeck-Studio/${currentVersion}`
+        }
+      });
+      if (res && res.ok) {
+        const data = await res.json();
+        if (data && data.tag_name) {
+          latestVersion = String(data.tag_name).replace(/^v/i, '').trim();
+          if (data.html_url && String(data.html_url).startsWith('https://github.com/ArchKaine/')) {
+            releaseUrl = String(data.html_url);
+          }
+        }
+      }
+    } catch {}
+
+    if (!latestVersion) {
+      const resPkg = await ses.fetch(APP_UPDATE_PKG_FALLBACK, {
+        headers: { 'User-Agent': `OmniDeck-Studio/${currentVersion}` }
+      });
+      if (resPkg && resPkg.ok) {
+        const pkg = await resPkg.json();
+        if (pkg && pkg.version) latestVersion = String(pkg.version).trim();
+      }
+    }
+
+    const isNewer = Boolean(latestVersion && compareAppSemver(latestVersion, currentVersion) > 0);
+    appUpdateState = {
+      available: isNewer && latestVersion !== dismissedVersion,
+      currentVersion,
+      latestVersion: latestVersion || currentVersion,
+      releaseUrl,
+      checkedAt: Date.now(),
+      dismissedVersion
+    };
+    broadcastAppUpdateState();
+  } catch (err) {
+    console.warn('[AppUpdate] Check failed:', err?.message || err);
+  } finally {
+    isCheckingAppUpdate = false;
+  }
+  return appUpdateState;
+}
+
+function scheduleAppUpdateChecks() {
+  if (appUpdateTimer) return;
+  setTimeout(() => { checkAppUpdate(false); }, 8000);
+  appUpdateTimer = setInterval(() => { checkAppUpdate(false); }, APP_UPDATE_INTERVAL_MS);
+}
 let powerBlockerId = null;
 let projectmProc = null;
 let projectmBinaryInUse = '';
@@ -2674,6 +2770,7 @@ function createDeckWindow() {
 
 function showDeckWindow() {
   const win = createDeckWindow();
+  scheduleAppUpdateChecks();
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
@@ -3345,6 +3442,33 @@ function registerIpc() {
   });
 
   ipcMain.handle('deck:get-settings', () => settings);
+  ipcMain.handle('deck:get-app-update', () => {
+    appUpdateState.dismissedVersion = String(settings?.dismissedAppUpdateVersion || '');
+    if (appUpdateState.latestVersion && appUpdateState.latestVersion === appUpdateState.dismissedVersion) {
+      appUpdateState.available = false;
+    }
+    return appUpdateState;
+  });
+  ipcMain.handle('deck:check-app-update', () => checkAppUpdate(true));
+  ipcMain.handle('deck:dismiss-app-update', (_event, ver) => {
+    const v = String(ver || appUpdateState.latestVersion || '').trim();
+    if (v) {
+      settings.dismissedAppUpdateVersion = v;
+      try { writeJsonAtomic(SETTINGS_PATH, settings); } catch {}
+      appUpdateState.dismissedVersion = v;
+      appUpdateState.available = false;
+      broadcastAppUpdateState();
+    }
+    return appUpdateState;
+  });
+  ipcMain.handle('deck:open-app-update', () => {
+    const target = String(appUpdateState.releaseUrl || APP_RELEASES_PAGE);
+    if (target.startsWith('https://github.com/ArchKaine/')) {
+      shell.openExternal(target);
+      return true;
+    }
+    return false;
+  });
 
   ipcMain.handle('deck:update-settings', (_event, patch) => {
     if (patch && typeof patch === 'object') {

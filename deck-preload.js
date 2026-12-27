@@ -161,5 +161,14 @@ contextBridge.exposeInMainWorld('deckBridge', {
 
   // Updates
   installUpdate: (url) => ipcRenderer.invoke('bc:install-update', url),
-  checkUpdates: () => ipcRenderer.send('deck:check-updates')
+  checkUpdates: () => ipcRenderer.send('deck:check-updates'),
+  getAppUpdate: () => ipcRenderer.invoke('deck:get-app-update'),
+  checkAppUpdate: () => ipcRenderer.invoke('deck:check-app-update'),
+  dismissAppUpdate: (ver) => ipcRenderer.invoke('deck:dismiss-app-update', ver),
+  openAppUpdate: () => ipcRenderer.invoke('deck:open-app-update'),
+  onAppUpdate: (cb) => {
+    const handler = (_e, info) => cb(info);
+    ipcRenderer.on('deck:app-update', handler);
+    return () => ipcRenderer.removeListener('deck:app-update', handler);
+  }
 });
