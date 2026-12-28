@@ -122,6 +122,7 @@ contextBridge.exposeInMainWorld('deckBridge', {
     calculateReplayGain: (opts) => ipcRenderer.invoke('lib:calc-replaygain', opts),
     inspectSpectrum: (filePath) => ipcRenderer.invoke('lib:inspect-spectrum', filePath),
     analyzeDR: (opts) => ipcRenderer.invoke('lib:analyze-dr', opts),
+    analyzeAudiophile: (payload) => ipcRenderer.invoke('lib:analyze-audiophile', payload),
     analyzeBpmKey: (opts) => ipcRenderer.invoke('lib:analyze-bpm-key', opts),
     analyzeBatch: (opts) => ipcRenderer.invoke('lib:analyze-batch', opts),
     getHardwareProfile: (profile) => ipcRenderer.invoke('lib:get-hw-profile', profile),

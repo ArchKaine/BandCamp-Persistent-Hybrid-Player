@@ -282,8 +282,9 @@ body.ws-bsp-active .ws-root {
   position: relative;
 }
 
-/* Reparented OmniDeck panels fill their BSP leaf cleanly */
-.ws-leaf-body > section {
+/* Reparented OmniDeck & Plugin panels fill their BSP leaf cleanly with scrollbars on overflow */
+.ws-leaf-body > section,
+.ws-leaf-body > .ws-plugin-panel {
   display: flex !important;
   flex-direction: column !important;
   flex: 1 1 auto !important;
@@ -296,7 +297,23 @@ body.ws-bsp-active .ws-root {
   border: none !important;
   border-radius: 0 !important;
   box-shadow: none !important;
-  overflow: auto;
+  overflow: auto !important;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+.ws-leaf-body > section::-webkit-scrollbar,
+.ws-leaf-body > .ws-plugin-panel::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+.ws-leaf-body > section::-webkit-scrollbar-thumb,
+.ws-leaf-body > .ws-plugin-panel::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.32);
+  border-radius: 4px;
+}
+.ws-leaf-body > section::-webkit-scrollbar-thumb:hover,
+.ws-leaf-body > .ws-plugin-panel::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.55);
 }
 .ws-leaf-body > #library-panel,
 .ws-leaf-body > #queue-panel {

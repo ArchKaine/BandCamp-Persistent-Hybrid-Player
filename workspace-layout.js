@@ -8,13 +8,46 @@
   const PREV_STORAGE_KEY = 'omnideck.v5.workspaces.v1';
 
   const VIEWS = [
-    { id: 'eq',       label: '10-Band EQ',        elId: 'eq-panel',       btnId: 'eq-toggle-btn',       pref: 'compact' },
-    { id: 'queue',    label: 'Queue',             elId: 'queue-panel',    btnId: 'queue-toggle-btn',    pref: 'compact' },
-    { id: 'library',  label: 'Media Library',     elId: 'library-panel',  btnId: 'library-toggle-btn',  pref: 'wide' },
-    { id: 'analysis', label: 'Analysis & Meters', elId: 'analysis-panel', btnId: 'analysis-toggle-btn', pref: 'wide' },
-    { id: 'lyrics',   label: 'Lyrics',            elId: 'lyrics-panel',   btnId: 'lyrics-toggle-btn',   pref: 'tall' }
+    { id: 'eq',       label: '10-Band EQ',        elId: 'eq-panel',       btnId: 'eq-toggle-btn',       pref: 'compact', builtin: true },
+    { id: 'queue',    label: 'Queue',             elId: 'queue-panel',    btnId: 'queue-toggle-btn',    pref: 'compact', builtin: true },
+    { id: 'library',  label: 'Media Library',     elId: 'library-panel',  btnId: 'library-toggle-btn',  pref: 'wide',    builtin: true },
+    { id: 'analysis', label: 'Analysis & Meters', elId: 'analysis-panel', btnId: 'analysis-toggle-btn', pref: 'wide',    builtin: true },
+    { id: 'lyrics',   label: 'Lyrics',            elId: 'lyrics-panel',   btnId: 'lyrics-toggle-btn',   pref: 'tall',    builtin: true }
   ];
   const VIEW_MAP = new Map(VIEWS.map((v) => [v.id, v]));
+  const pendingPanels = [];
+  let panelApiBridge = null;
+
+  window.OmniDeckPanels = {
+    registerPanel(def) {
+      if (!def || !def.id || !def.label) {
+        throw new Error('registerPanel requires { id, label }');
+      }
+      if (panelApiBridge) return panelApiBridge.registerPanel(def);
+      pendingPanels.push(def);
+      return () => window.OmniDeckPanels.unregisterPanel(def.id);
+    },
+    unregisterPanel(id) {
+      if (panelApiBridge) return panelApiBridge.unregisterPanel(id);
+      const idx = pendingPanels.findIndex((p) => p.id === id);
+      if (idx >= 0) pendingPanels.splice(idx, 1);
+      return true;
+    },
+    openPanel(id) {
+      return panelApiBridge ? panelApiBridge.openPanel(id) : false;
+    },
+    closePanel(id) {
+      return panelApiBridge ? panelApiBridge.closePanel(id) : false;
+    },
+    listPanels() {
+      return VIEWS.map((v) => ({
+        id: v.id,
+        label: v.label,
+        pref: v.pref || 'wide',
+        builtin: Boolean(v.builtin)
+      }));
+    }
+  };
 
   let uidCounter = 1;
   const uid = () => `ws_${Date.now().toString(36)}_${uidCounter++}`;
@@ -694,10 +727,12 @@
       }
       wsRoot.innerHTML = '';
       if (ws && ws.mode === 'bandcamp') {
+        syncPluginPanelLifecycles([], 'bandcamp');
         renderBandcampWorkspace();
         return;
       }
       if (!ws || ws.mode === 'classic' || !ws.tree) {
+        syncPluginPanelLifecycles([], 'classic');
         restoreClassicDom();
         return;
       }
@@ -710,6 +745,7 @@
       } else if (typeof syncLyricsPopoutMount === 'function' && syncLyricsPopoutMount(mountedViews)) {
         mountedViews.push('lyrics');
       }
+      syncPluginPanelLifecycles(mountedViews, ws.id);
       requestAnimationFrame(() => {
         window.dispatchEvent(new Event('resize'));
         emitWorkspaceViews('bsp', mountedViews);
@@ -1104,6 +1140,157 @@
         shadeVol.value = next.toFixed(2);
         shadeVol.dispatchEvent(new Event('input', { bubbles: true }));
       }, { passive: false });
+    }
+
+    const mountedPlugins = new Map(); // id -> { el, ro }
+
+    function syncPluginPanelLifecycles(mountedViews, workspaceId) {
+      const activeSet = new Set(mountedViews || []);
+      // Unmount panels no longer visible
+      for (const [id, entry] of [...mountedPlugins.entries()]) {
+        if (!activeSet.has(id)) {
+          if (entry.ro) { try { entry.ro.disconnect(); } catch {} }
+          const def = VIEW_MAP.get(id);
+          if (def && typeof def.unmount === 'function') {
+            try { def.unmount(entry.el); } catch (err) { console.warn('[Panels] unmount error:', id, err); }
+          }
+          mountedPlugins.delete(id);
+        }
+      }
+      // Mount newly visible plugin panels
+      for (const id of activeSet) {
+        const def = VIEW_MAP.get(id);
+        if (!def || def.builtin || mountedPlugins.has(id)) continue;
+        const el = panelElements.get(id);
+        if (!el) continue;
+        if (typeof def.mount === 'function') {
+          try { def.mount(el, { id, workspaceId }); } catch (err) { console.warn('[Panels] mount error:', id, err); }
+        }
+        let ro = null;
+        if (typeof def.onResize === 'function') {
+          ro = new ResizeObserver((entries) => {
+            for (const ent of entries) {
+              try { def.onResize(ent.contentRect, el); } catch {}
+            }
+          });
+          ro.observe(el);
+        }
+        mountedPlugins.set(id, { el, ro });
+      }
+    }
+
+    function registerPanelImpl(def) {
+      const id = String(def.id).trim();
+      const label = String(def.label).trim();
+      const existing = VIEW_MAP.get(id);
+      if (existing && existing.builtin) {
+        console.warn('[Panels] Cannot overwrite builtin panel:', id);
+        return () => {};
+      }
+      if (existing) unregisterPanelImpl(id);
+
+      let el = def.el || (def.elId ? document.getElementById(def.elId) : null);
+      let createdEl = false;
+      if (!el) {
+        el = document.createElement('div');
+        el.id = `plugin-panel-${id}`;
+        el.className = 'panel ws-plugin-panel';
+        el.dataset.panelId = id;
+        el.hidden = true;
+        parking.appendChild(el);
+        createdEl = true;
+      }
+
+      const entry = {
+        id,
+        label,
+        elId: el.id,
+        btnId: def.btnId || null,
+        pref: def.pref || 'wide',
+        builtin: false,
+        createdEl,
+        mount: typeof def.mount === 'function' ? def.mount : null,
+        unmount: typeof def.unmount === 'function' ? def.unmount : null,
+        onResize: typeof def.onResize === 'function' ? def.onResize : null
+      };
+
+      VIEWS.push(entry);
+      VIEW_MAP.set(id, entry);
+      panelElements.set(id, el);
+
+      const active = state.workspaces.find((w) => w.id === state.activeId);
+      if (active && active.mode === 'bsp') {
+        renderWorkspaceTree(active);
+      }
+      window.dispatchEvent(new CustomEvent('omnideck:panel-registered', { detail: { id, label } }));
+      return () => unregisterPanelImpl(id);
+    }
+
+    function unregisterPanelImpl(id) {
+      const def = VIEW_MAP.get(id);
+      if (!def || def.builtin) return false;
+      if (mountedPlugins.has(id)) {
+        const m = mountedPlugins.get(id);
+        if (m.ro) { try { m.ro.disconnect(); } catch {} }
+        if (def.unmount) { try { def.unmount(m.el); } catch {} }
+        mountedPlugins.delete(id);
+      }
+      const el = panelElements.get(id);
+      if (el && def.createdEl && el.parentNode) el.parentNode.removeChild(el);
+      panelElements.delete(id);
+      VIEW_MAP.delete(id);
+      const idx = VIEWS.findIndex((v) => v.id === id);
+      if (idx >= 0) VIEWS.splice(idx, 1);
+
+      let changed = false;
+      for (const ws of state.workspaces) {
+        if (!ws.tree) continue;
+        for (const l of collectLeaves(ws.tree)) {
+          if (l.view === id) { l.view = null; changed = true; }
+        }
+      }
+      if (changed) saveState(state);
+      const active = state.workspaces.find((w) => w.id === state.activeId);
+      if (active && active.mode === 'bsp') renderWorkspaceTree(active);
+      return true;
+    }
+
+    function openPanelImpl(id) {
+      if (!VIEW_MAP.has(id)) return false;
+      let active = state.workspaces.find((w) => w.id === state.activeId);
+      if (!active || active.mode !== 'bsp') {
+        const studio = state.workspaces.find((w) => w.id === 'studio') || state.workspaces.find((w) => w.mode === 'bsp');
+        if (!studio) return false;
+        state.activeId = studio.id;
+        saveState(state);
+        renderTabs();
+        renderWorkspaceTree(studio);
+        active = studio;
+      }
+      const leaves = collectLeaves(active.tree);
+      if (leaves.some((l) => l.view === id)) return true;
+      toggleViewInWorkspace(id);
+      return true;
+    }
+
+    function closePanelImpl(id) {
+      const active = state.workspaces.find((w) => w.id === state.activeId);
+      if (!active || active.mode !== 'bsp' || !active.tree) return false;
+      const leaves = collectLeaves(active.tree);
+      if (!leaves.some((l) => l.view === id)) return false;
+      toggleViewInWorkspace(id);
+      return true;
+    }
+
+    panelApiBridge = {
+      registerPanel: registerPanelImpl,
+      unregisterPanel: unregisterPanelImpl,
+      openPanel: openPanelImpl,
+      closePanel: closePanelImpl
+    };
+
+    while (pendingPanels.length) {
+      registerPanelImpl(pendingPanels.shift());
     }
 
     renderAll();

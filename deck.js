@@ -426,6 +426,56 @@
   let autoEqFilterNodes = [];
   let deFizzFilterNodes = [];
   let deFizzActive = false;
+  let convolverInputNode = null;
+  let convolverOutputNode = null;
+  let convolverNode = null;
+  let convolverDryGain = null;
+  let convolverWetGain = null;
+  let convolverBuffer = null;
+  let convolverPendingBytes = null;
+  let convolverIrName = '';
+
+  const DEFAULT_DSP_ORDER = ['autoeq', 'defizz', 'convolver'];
+  if (!Array.isArray(dspPrefs.dspOrder) || !dspPrefs.dspOrder.length) {
+    dspPrefs.dspOrder = [...DEFAULT_DSP_ORDER];
+  }
+  if (typeof dspPrefs.convolverEnabled !== 'boolean') dspPrefs.convolverEnabled = false;
+  if (!Number.isFinite(Number(dspPrefs.convolverMix))) dspPrefs.convolverMix = 1.0;
+
+  function saveDspPrefs() {
+    try { localStorage.setItem(DSP_PREFS_KEY, JSON.stringify(dspPrefs)); } catch {}
+  }
+
+  function emitDspUpdated() {
+    window.dispatchEvent(new CustomEvent('omnideck:dsp-updated'));
+  }
+
+  function ensureConvolverNodes() {
+    if (!audioCtx) return null;
+    if (!convolverInputNode) {
+      convolverInputNode = audioCtx.createGain();
+      convolverOutputNode = audioCtx.createGain();
+      convolverNode = audioCtx.createConvolver();
+      convolverNode.normalize = true;
+      convolverDryGain = audioCtx.createGain();
+      convolverWetGain = audioCtx.createGain();
+
+      convolverInputNode.connect(convolverDryGain);
+      convolverDryGain.connect(convolverOutputNode);
+
+      convolverInputNode.connect(convolverNode);
+      convolverNode.connect(convolverWetGain);
+      convolverWetGain.connect(convolverOutputNode);
+    }
+    const mix = Math.max(0, Math.min(1, Number(dspPrefs.convolverMix ?? 1)));
+    const active = Boolean(dspPrefs.convolverEnabled && convolverBuffer);
+    convolverDryGain.gain.value = active ? (1 - mix) : 1;
+    convolverWetGain.gain.value = active ? mix : 0;
+    if (convolverBuffer && convolverNode.buffer !== convolverBuffer) {
+      convolverNode.buffer = convolverBuffer;
+    }
+    return { input: convolverInputNode, output: convolverOutputNode };
+  }
 
   const DEFIZZ_FILTERS = [
     { type: 'peaking', freq: 3400, q: 1.8, gain: -2.5 },
@@ -517,41 +567,152 @@
     autoEqFilterNodes = [];
     for (const n of deFizzFilterNodes) { try { n.disconnect(); } catch {} }
     deFizzFilterNodes = [];
+    try { convolverOutputNode?.disconnect(); } catch {}
+
+    const order = Array.isArray(dspPrefs.dspOrder) && dspPrefs.dspOrder.length
+      ? dspPrefs.dspOrder
+      : DEFAULT_DSP_ORDER;
 
     let prev = dspInputNode;
-    const prof = dspPrefs.autoEq;
-    if (prof && Array.isArray(prof.filters) && prof.filters.length) {
-      if (!autoEqPreampNode) autoEqPreampNode = audioCtx.createGain();
-      autoEqPreampNode.gain.value = Math.pow(10, (Number(prof.preamp) || 0) / 20);
-      prev.connect(autoEqPreampNode);
-      prev = autoEqPreampNode;
-      for (const spec of prof.filters) {
-        const f = audioCtx.createBiquadFilter();
-        f.type = spec.type || 'peaking';
-        f.frequency.value = Math.max(20, Math.min(20000, Number(spec.freq) || 1000));
-        f.Q.value = Math.max(0.1, Math.min(18, Number(spec.q) || 1.41));
-        if (f.gain) f.gain.value = Math.max(-24, Math.min(24, Number(spec.gain) || 0));
-        prev.connect(f);
-        autoEqFilterNodes.push(f);
-        prev = f;
-      }
-    }
 
-    if (deFizzActive) {
-      for (const spec of DEFIZZ_FILTERS) {
-        const f = audioCtx.createBiquadFilter();
-        f.type = spec.type;
-        f.frequency.value = spec.freq;
-        f.Q.value = spec.q;
-        if (f.gain && spec.type !== 'lowpass') f.gain.value = spec.gain;
-        prev.connect(f);
-        deFizzFilterNodes.push(f);
-        prev = f;
+    for (const slot of order) {
+      if (slot === 'autoeq') {
+        const prof = dspPrefs.autoEq;
+        if (prof && Array.isArray(prof.filters) && prof.filters.length) {
+          if (!autoEqPreampNode) autoEqPreampNode = audioCtx.createGain();
+          autoEqPreampNode.gain.value = Math.pow(10, (Number(prof.preamp) || 0) / 20);
+          prev.connect(autoEqPreampNode);
+          prev = autoEqPreampNode;
+          for (const spec of prof.filters) {
+            const f = audioCtx.createBiquadFilter();
+            f.type = spec.type || 'peaking';
+            f.frequency.value = Math.max(20, Math.min(20000, Number(spec.freq) || 1000));
+            f.Q.value = Math.max(0.1, Math.min(18, Number(spec.q) || 1.41));
+            if (f.gain) f.gain.value = Math.max(-24, Math.min(24, Number(spec.gain) || 0));
+            prev.connect(f);
+            autoEqFilterNodes.push(f);
+            prev = f;
+          }
+        }
+      } else if (slot === 'defizz') {
+        if (deFizzActive) {
+          for (const spec of DEFIZZ_FILTERS) {
+            const f = audioCtx.createBiquadFilter();
+            f.type = spec.type;
+            f.frequency.value = spec.freq;
+            f.Q.value = spec.q;
+            if (f.gain && spec.type !== 'lowpass') f.gain.value = spec.gain;
+            prev.connect(f);
+            deFizzFilterNodes.push(f);
+            prev = f;
+          }
+        }
+      } else if (slot === 'convolver') {
+        if (dspPrefs.convolverEnabled && convolverBuffer) {
+          const conv = ensureConvolverNodes();
+          if (conv) {
+            prev.connect(conv.input);
+            prev = conv.output;
+          }
+        }
       }
     }
 
     prev.connect(dspSplitNode);
   }
+
+  window.OmniDeckDSP = {
+    getState() {
+      return {
+        order: [...(dspPrefs.dspOrder || DEFAULT_DSP_ORDER)],
+        autoEqName: dspPrefs.autoEq?.name || (dspPrefs.autoEq?.filters?.length ? `${dspPrefs.autoEq.filters.length} bands` : null),
+        deFizzMode: dspPrefs.deFizzMode || 'off',
+        deFizzActive: Boolean(deFizzActive),
+        crossfeed: Boolean(dspPrefs.crossfeed),
+        mono: Boolean(dspPrefs.mono),
+        balance: Number(dspPrefs.balance || 0),
+        convolver: {
+          enabled: Boolean(dspPrefs.convolverEnabled),
+          mix: Number(dspPrefs.convolverMix ?? 1),
+          irName: convolverIrName || '',
+          loaded: Boolean(convolverBuffer || convolverPendingBytes)
+        }
+      };
+    },
+    setOrder(newOrder) {
+      if (!Array.isArray(newOrder)) return false;
+      const valid = newOrder.filter((id) => DEFAULT_DSP_ORDER.includes(id));
+      for (const id of DEFAULT_DSP_ORDER) {
+        if (!valid.includes(id)) valid.push(id);
+      }
+      dspPrefs.dspOrder = valid;
+      saveDspPrefs();
+      rebuildAutoEqChain();
+      emitDspUpdated();
+      return true;
+    },
+    setModule(key, value) {
+      if (key === 'crossfeed') {
+        dspPrefs.crossfeed = Boolean(value);
+        applyDspNodes();
+      } else if (key === 'mono') {
+        dspPrefs.mono = Boolean(value);
+        applyDspNodes();
+      } else if (key === 'balance') {
+        dspPrefs.balance = Math.max(-1, Math.min(1, Number(value) || 0));
+        applyDspNodes();
+      } else if (key === 'deFizzMode' && ['off', 'auto', 'on'].includes(value)) {
+        dspPrefs.deFizzMode = value;
+        deFizzActive = isDeFizzEngagedForTrack(state?.tracks?.[state.currentIndex]);
+        updateDeFizzUI();
+        rebuildAutoEqChain();
+      } else if (key === 'convolverEnabled') {
+        dspPrefs.convolverEnabled = Boolean(value);
+        ensureConvolverNodes();
+        rebuildAutoEqChain();
+      } else if (key === 'convolverMix') {
+        dspPrefs.convolverMix = Math.max(0, Math.min(1, Number(value) || 0));
+        ensureConvolverNodes();
+      }
+      saveDspPrefs();
+      emitDspUpdated();
+      return true;
+    },
+    async loadImpulseResponse(arrayBuffer, fileName) {
+      if (!arrayBuffer) return { ok: false, error: 'Empty impulse response.' };
+      convolverIrName = String(fileName || 'Custom IR');
+      if (!audioCtx) {
+        convolverPendingBytes = arrayBuffer.slice(0);
+        dspPrefs.convolverEnabled = true;
+        saveDspPrefs();
+        emitDspUpdated();
+        return { ok: true, pending: true, irName: convolverIrName };
+      }
+      try {
+        convolverBuffer = await audioCtx.decodeAudioData(arrayBuffer.slice(0));
+        convolverPendingBytes = null;
+        dspPrefs.convolverEnabled = true;
+        ensureConvolverNodes();
+        rebuildAutoEqChain();
+        saveDspPrefs();
+        emitDspUpdated();
+        return { ok: true, irName: convolverIrName, duration: convolverBuffer.duration, sampleRate: convolverBuffer.sampleRate };
+      } catch (err) {
+        return { ok: false, error: `Could not decode IR: ${err?.message || err}` };
+      }
+    },
+    clearImpulseResponse() {
+      convolverBuffer = null;
+      convolverPendingBytes = null;
+      convolverIrName = '';
+      dspPrefs.convolverEnabled = false;
+      if (convolverNode) { try { convolverNode.buffer = null; } catch {} }
+      rebuildAutoEqChain();
+      saveDspPrefs();
+      emitDspUpdated();
+      return true;
+    }
+  };
 
   function applyDspNodes() {
     if (cfDirectL && cfDirectR && cfCrossLtoR && cfCrossRtoL && audioCtx) {
@@ -762,6 +923,15 @@
     applyReplayGainNode();
     applyEqNodes();
     applyAudioSink(deckPrefs.audioSinkId);
+    if (convolverPendingBytes && audioCtx) {
+      audioCtx.decodeAudioData(convolverPendingBytes.slice(0)).then((buf) => {
+        convolverBuffer = buf;
+        convolverPendingBytes = null;
+        ensureConvolverNodes();
+        rebuildAutoEqChain();
+        emitDspUpdated();
+      }).catch(() => {});
+    }
   }
 
   async function applyAudioSink(sinkId) {

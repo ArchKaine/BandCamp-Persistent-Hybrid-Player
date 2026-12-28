@@ -20,6 +20,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
+const { getDbManager, closeAllDbs } = require('./db-manager');
 
 const PARTITION = 'persist:bandcamp';
 const BANDCAMP_HOME = 'https://bandcamp.com/';
@@ -4421,14 +4422,14 @@ ipcMain.handle('deck:get-app-update', () => {
     }
     const key = getWaveformKey(filePath);
     if (!key) return { ok: false };
-    const cache = loadWaveformCache();
-    if (Array.isArray(cache[key]) && cache[key].length) {
-      return { ok: true, peaks: cache[key], cached: true };
+    const db = getDbManager(USER_DATA_DIR);
+    const cachedPeaks = db.getWaveform(key);
+    if (cachedPeaks) {
+      return { ok: true, peaks: cachedPeaks, cached: true };
     }
     const peaks = await extractPeaksViaFfmpeg(filePath, 140);
     if (peaks) {
-      cache[key] = peaks;
-      saveWaveformCache();
+      db.saveWaveform(key, peaks);
       return { ok: true, peaks, cached: false };
     }
     return { ok: false, needsClientDecode: true };
@@ -4438,10 +4439,9 @@ ipcMain.handle('deck:get-app-update', () => {
     if (!filePath || !Array.isArray(peaks) || !peaks.length) return false;
     const key = getWaveformKey(filePath);
     if (!key) return false;
-    const cache = loadWaveformCache();
-    cache[key] = peaks.slice(0, 200).map((v) => Math.round(Math.max(0.05, Math.min(1, Number(v) || 0.05)) * 1000) / 1000);
-    saveWaveformCache();
-    return true;
+    const db = getDbManager(USER_DATA_DIR);
+    const norm = peaks.slice(0, 200).map((v) => Math.round(Math.max(0.05, Math.min(1, Number(v) || 0.05)) * 1000) / 1000);
+    return db.saveWaveform(key, norm);
   });
 
   // --- EQ Pack Export / Import ---
@@ -4884,3 +4884,5 @@ app.on('will-quit', () => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
+
+app.on('will-quit', () => { closeAllDbs(); });
