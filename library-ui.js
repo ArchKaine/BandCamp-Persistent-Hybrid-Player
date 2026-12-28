@@ -982,6 +982,14 @@
     panel.querySelectorAll('.lib-track-row').forEach((row) => {
       row.classList.toggle('selected', selectedPaths.has(row.dataset.path));
     });
+    const paths = [...selectedPaths];
+    const activePath = paths.length ? paths[paths.length - 1] : null;
+    const track = activePath && Array.isArray(snapshot?.tracks)
+      ? snapshot.tracks.find((t) => t.path === activePath) || null
+      : null;
+    const detail = { path: activePath, paths, track };
+    window.__omniDeckSelection = detail;
+    window.dispatchEvent(new CustomEvent('omnideck:track-selected', { detail }));
   }
 
   function render() {

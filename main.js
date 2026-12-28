@@ -4020,6 +4020,13 @@ ipcMain.handle('deck:get-app-update', () => {
         settings.globalShortcutsEnabled = patch.globalShortcutsEnabled;
         registerGlobalShortcuts();
       }
+      if (patch.shortcuts && typeof patch.shortcuts === 'object') {
+        settings.shortcuts = { ...(settings.shortcuts || {}) };
+        for (const [act, acc] of Object.entries(patch.shortcuts)) {
+          if (typeof acc === 'string') settings.shortcuts[act] = acc.trim();
+        }
+        registerGlobalShortcuts();
+      }
       saveSettings();
       updateTrayMenu();
     }
@@ -4035,6 +4042,14 @@ ipcMain.handle('deck:get-app-update', () => {
     isShaded: () => Boolean(windowState && windowState.deck && windowState.deck.shaded)
   });
   libraryManager.registerIpc();
+
+  const { PluginManager } = require('./plugin-manager');
+  const pluginManager = new PluginManager({
+    configDir: app.getPath('userData'),
+    getDb: () => getDbManager(app.getPath('userData')),
+    getDialogParent
+  });
+  pluginManager.registerIpc();
 
   ipcMain.handle('deck:pick-audio-files', async () => {
     const res = await dialog.showOpenDialog(getDialogParent(), {

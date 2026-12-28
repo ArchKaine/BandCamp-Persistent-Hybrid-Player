@@ -7,7 +7,7 @@
   "scripts": {
     "start": "electron .",
     "start:x11": "electron . --ozone-platform=x11",
-    "check": "node --check main.js && node --check db-manager.js && node --check preload.js && node --check deck-preload.js && node --check gm-shim.js && node --check deck.js && node --check library-manager.js && node --check library-ui.js && node --check BCH_Player.js && node --check browser-enhancer.js && node --check prefs-ui.js && node --check audio-lab.js && node --check dsp-rack.js",
+    "check": "node --check main.js && node --check db-manager.js && node --check preload.js && node --check deck-preload.js && node --check gm-shim.js && node --check deck.js && node --check library-manager.js && node --check library-ui.js && node --check BCH_Player.js && node --check browser-enhancer.js && node --check prefs-ui.js && node --check audio-lab.js && node --check dsp-rack.js && node --check plugin-manager.js && node --check plugin-loader.js && node --check keybinds.js && node --check slider-controls.js",
     "install-launcher": "bash ./install-launcher.sh",
     "install-projectm": "bash ./install-projectm.sh",
     "dist": "electron-builder",

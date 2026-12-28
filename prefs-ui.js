@@ -7,6 +7,8 @@
   let libSnap = { watchDirs: [], tracks: [], playlists: [], lastScanAt: 0 };
   let desktopSettings = {};
   let pmStatus = {};
+  let pluginList = [];
+  let pluginDir = '';
   let statusMsg = '';
 
   function esc(str) {
@@ -31,7 +33,10 @@
             <button class="prefs-nav-btn" data-tab="library">Media Library</button>
             <button class="prefs-nav-btn" data-tab="theme">Appearance &amp; Theme</button>
             <button class="prefs-nav-btn" data-tab="audio">Audio &amp; Sync</button>
+            <button class="prefs-nav-btn" data-tab="dsp">DSP &amp; Convolver</button>
             <button class="prefs-nav-btn" data-tab="visualizer">Visualizer &amp; projectM</button>
+            <button class="prefs-nav-btn" data-tab="plugins">Plugins &amp; Panels</button>
+            <button class="prefs-nav-btn" data-tab="controls">Controls &amp; Keybinds</button>
             <button class="prefs-nav-btn" data-tab="desktop">Desktop &amp; Updates</button>
           </nav>
           <div class="prefs-pane" id="prefs-pane"></div>
@@ -62,6 +67,13 @@
   async function refreshData() {
     try {
       if (bridge.library) libSnap = await bridge.library.getSnapshot();
+      if (bridge.plugins?.list) {
+        const pr = await bridge.plugins.list();
+        if (pr?.ok) {
+          pluginList = Array.isArray(pr.plugins) ? pr.plugins : [];
+          pluginDir = pr.dir || '';
+        }
+      }
     } catch {}
     try {
       if (bridge.getSettings) desktopSettings = (await bridge.getSettings()) || {};
@@ -975,6 +987,410 @@
       pane.querySelector('#p-check-upd').addEventListener('click', () => {
         bridge.checkUpdates();
         setStatus('Checking GitHub for updates...');
+      });
+    } else if (activeTab === 'dsp') {
+      const dspApi = window.OmniDeckDSP;
+      if (!dspApi) {
+        pane.innerHTML = `<div class="prefs-section"><h4>DSP &amp; Convolver</h4><p class="prefs-hint">DSP engine is not initialized yet.</p></div>`;
+      } else {
+        const st = dspApi.getState();
+        const labels = { autoeq: 'AutoEQ', defizz: 'Sensory De-Fizz', convolver: 'IR Convolver' };
+        const chainStr = st.order.map((k) => labels[k] || k).join(' → ');
+        const conv = st.convolver;
+
+        pane.innerHTML = `
+          <div class="prefs-section">
+            <h4>Pedalboard Insert Chain</h4>
+            <p class="prefs-hint" style="margin-bottom:8px;">Current order: <strong>${esc(chainStr)}</strong></p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="lib-btn" id="p-open-dsprack">Open DSP Rack Tile</button>
+              <button class="lib-btn" id="p-open-audiolab">Open Live Inspector</button>
+              <button class="lib-btn" id="p-reset-dsp-order">Reset Insert Order</button>
+            </div>
+          </div>
+
+          <div class="prefs-section">
+            <h4>Sensory De-Fizz &amp; Output Stage</h4>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+              <span>De-Fizz Mode:</span>
+              <select id="p-defizz-mode" class="lib-select">
+                <option value="off" ${st.deFizzMode === 'off' ? 'selected' : ''}>OFF (Bypassed)</option>
+                <option value="auto" ${st.deFizzMode === 'auto' ? 'selected' : ''}>AUTO (Engage on ≤16.5 kHz shelf)</option>
+                <option value="on" ${st.deFizzMode === 'on' ? 'selected' : ''}>ON (Always Engaged)</option>
+              </select>
+            </div>
+            <label class="prefs-check"><input type="checkbox" id="p-dsp-cf" ${st.crossfeed ? 'checked' : ''} /> Headphone Crossfeed</label>
+            <label class="prefs-check"><input type="checkbox" id="p-dsp-mono" ${st.mono ? 'checked' : ''} /> Mono Sum</label>
+            <div style="display:flex;align-items:center;gap:10px;margin-top:8px;">
+              <span>Stereo Balance:</span>
+              <input type="range" id="p-dsp-bal" min="-100" max="100" step="1" value="${Math.round(st.balance * 100)}" style="flex:1;max-width:220px;" />
+              <span id="p-dsp-bal-val" style="min-width:36px;">${st.balance === 0 ? 'C' : st.balance < 0 ? 'L' + Math.abs(Math.round(st.balance * 100)) : 'R' + Math.round(st.balance * 100)}</span>
+              <button class="lib-btn" id="p-dsp-bal-reset">Center</button>
+            </div>
+          </div>
+
+          <div class="prefs-section">
+            <h4>Impulse Response (IR) Convolver</h4>
+            <p class="prefs-hint" style="margin-bottom:8px;">Loaded IR: <strong>${esc(conv.irName || 'None')}</strong></p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+              <button class="lib-btn" id="p-conv-load">Load IR (.wav / .flac)…</button>
+              <button class="lib-btn" id="p-conv-clear" ${conv.loaded ? '' : 'disabled'}>Clear IR</button>
+              <label class="prefs-check" style="margin:0 0 0 6px;">
+                <input type="checkbox" id="p-conv-en" ${conv.enabled ? 'checked' : ''} ${conv.loaded ? '' : 'disabled'} /> Enabled
+              </label>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span>Dry / Wet Mix:</span>
+              <input type="range" id="p-conv-mix" min="0" max="100" step="1" value="${Math.round(conv.mix * 100)}" ${conv.loaded ? '' : 'disabled'} style="flex:1;max-width:220px;" />
+              <span id="p-conv-mix-val">${Math.round(conv.mix * 100)}%</span>
+            </div>
+            <input type="file" id="p-conv-file" accept=".wav,.flac,.ogg,.mp3,.m4a,.aiff" hidden />
+          </div>
+        `;
+
+        pane.querySelector('#p-open-dsprack').addEventListener('click', () => {
+          window.OmniDeckPanels?.openPanel('dsp-rack');
+          backdrop.hidden = true;
+        });
+        pane.querySelector('#p-open-audiolab').addEventListener('click', () => {
+          window.OmniDeckPanels?.openPanel('audio-lab');
+          backdrop.hidden = true;
+        });
+        pane.querySelector('#p-reset-dsp-order').addEventListener('click', () => {
+          dspApi.setOrder(['autoeq', 'defizz', 'convolver']);
+          setStatus('DSP insert order reset to default.');
+          renderPane();
+        });
+        pane.querySelector('#p-defizz-mode').addEventListener('change', (e) => {
+          dspApi.setModule('deFizzMode', e.target.value);
+          setStatus(`Sensory De-Fizz set to ${e.target.value.toUpperCase()}.`);
+        });
+        pane.querySelector('#p-dsp-cf').addEventListener('change', (e) => {
+          dspApi.setModule('crossfeed', e.target.checked);
+          setStatus('Crossfeed updated.');
+        });
+        pane.querySelector('#p-dsp-mono').addEventListener('change', (e) => {
+          dspApi.setModule('mono', e.target.checked);
+          setStatus('Mono sum updated.');
+        });
+        const balSlider = pane.querySelector('#p-dsp-bal');
+        const balVal = pane.querySelector('#p-dsp-bal-val');
+        balSlider.addEventListener('input', () => {
+          const v = Number(balSlider.value) / 100;
+          balVal.textContent = v === 0 ? 'C' : v < 0 ? 'L' + Math.abs(Math.round(v * 100)) : 'R' + Math.round(v * 100);
+          dspApi.setModule('balance', v);
+        });
+        pane.querySelector('#p-dsp-bal-reset').addEventListener('click', () => {
+          balSlider.value = '0';
+          balVal.textContent = 'C';
+          dspApi.setModule('balance', 0);
+          setStatus('Balance centered.');
+        });
+        const fileIn = pane.querySelector('#p-conv-file');
+        pane.querySelector('#p-conv-load').addEventListener('click', () => fileIn.click());
+        fileIn.addEventListener('change', async () => {
+          const f = fileIn.files?.[0];
+          fileIn.value = '';
+          if (!f) return;
+          setStatus(`Loading IR "${f.name}"…`);
+          const res = await dspApi.loadImpulseResponse(await f.arrayBuffer(), f.name);
+          setStatus(res?.ok ? `Loaded IR "${f.name}".` : (res?.error || 'Failed to load IR.'));
+          renderPane();
+        });
+        pane.querySelector('#p-conv-clear').addEventListener('click', () => {
+          dspApi.clearImpulseResponse();
+          setStatus('Impulse Response cleared.');
+          renderPane();
+        });
+        pane.querySelector('#p-conv-en').addEventListener('change', (e) => {
+          dspApi.setModule('convolverEnabled', e.target.checked);
+          setStatus(e.target.checked ? 'IR Convolver enabled.' : 'IR Convolver bypassed.');
+        });
+        const mixSlider = pane.querySelector('#p-conv-mix');
+        const mixVal = pane.querySelector('#p-conv-mix-val');
+        mixSlider.addEventListener('input', () => {
+          mixVal.textContent = `${mixSlider.value}%`;
+          dspApi.setModule('convolverMix', Number(mixSlider.value) / 100);
+        });
+      }
+    } else if (activeTab === 'plugins') {
+      const host = window.OmniDeckPluginHost;
+      const runtimeErrors = host?.getErrors?.() || {};
+      const panels = window.OmniDeckPanels?.listPanels?.() || [];
+
+      const pluginRows = pluginList.length
+        ? pluginList.map((pl) => {
+            const errText = pl.error || runtimeErrors[pl.id] || '';
+            return `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border:1px solid rgba(255,255,255,0.1);border-radius:6px;margin-bottom:6px;background:rgba(0,0,0,0.2);">
+                <div style="min-width:0;flex:1;">
+                  <div style="font-weight:700;">${esc(pl.name)} <span style="opacity:0.6;font-weight:400;">v${esc(pl.version)}</span></div>
+                  <div style="font-size:11px;opacity:0.75;">${esc(pl.description || pl.id)}${pl.author ? ' • by ' + esc(pl.author) : ''}</div>
+                  ${errText ? `<div style="font-size:11px;color:#f87171;margin-top:3px;">⚠ ${esc(errText)}</div>` : ''}
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                  <label class="prefs-check" style="margin:0;">
+                    <input type="checkbox" data-pl-toggle="${esc(pl.id)}" ${pl.enabled ? 'checked' : ''} ${pl.valid ? '' : 'disabled'} /> Enabled
+                  </label>
+                  <button class="lib-btn" data-pl-del="${esc(pl.id)}" title="Delete plugin folder">Uninstall</button>
+                </div>
+              </div>
+            `;
+          }).join('')
+        : `<p class="prefs-hint">No external plugins installed yet. Drop plugin folders into <code>${esc(pluginDir || 'plugins/')}</code> or install a <code>.odplugin</code> / <code>.zip</code> archive.</p>`;
+
+      const panelBtns = panels.map((pn) =>
+        `<button class="lib-btn" data-open-panel="${esc(pn.id)}">${esc(pn.label)}${pn.builtin ? '' : ' ★'}</button>`
+      ).join('');
+
+      pane.innerHTML = `
+        <div class="prefs-section">
+          <h4>Installed Plugins</h4>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <button class="lib-btn" id="p-pl-install">Install Plugin (.odplugin / .zip)…</button>
+            <button class="lib-btn" id="p-pl-open-dir">Open Plugins Folder</button>
+            <button class="lib-btn" id="p-pl-reload">↻ Reload Plugins</button>
+          </div>
+          ${pluginRows}
+        </div>
+
+        <div class="prefs-section">
+          <h4>Registered Workspace Panels</h4>
+          <p class="prefs-hint" style="margin-bottom:8px;">Click any panel to open it in the active BSP workspace (★ = modular/plugin panel):</p>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">${panelBtns}</div>
+        </div>
+      `;
+
+      pane.querySelector('#p-pl-install').addEventListener('click', async () => {
+        if (!host?.installPlugin) return;
+        setStatus('Installing plugin…');
+        const res = await host.installPlugin();
+        if (res?.canceled) { setStatus(''); return; }
+        if (res?.ok) {
+          await refreshData();
+          setStatus(`Installed plugin "${res.id || 'archive'}".`);
+          renderPane();
+        } else {
+          setStatus(res?.error || 'Plugin install failed.');
+        }
+      });
+
+      pane.querySelector('#p-pl-open-dir').addEventListener('click', async () => {
+        await host?.openPluginsDir?.();
+        setStatus('Opened plugins folder.');
+      });
+
+      pane.querySelector('#p-pl-reload').addEventListener('click', async () => {
+        await host?.reload?.();
+        await refreshData();
+        setStatus('Plugins reloaded.');
+        renderPane();
+      });
+
+      pane.querySelectorAll('[data-pl-toggle]').forEach((cb) => {
+        cb.addEventListener('change', async () => {
+          const id = cb.dataset.plToggle;
+          await host?.setEnabled?.(id, cb.checked);
+          await refreshData();
+          setStatus(`Plugin "${id}" ${cb.checked ? 'enabled' : 'disabled'}.`);
+          renderPane();
+        });
+      });
+
+      pane.querySelectorAll('[data-pl-del]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const id = btn.dataset.plDel;
+          if (!confirm(`Uninstall plugin "${id}" and remove its folder?`)) return;
+          const res = await host?.uninstallPlugin?.(id);
+          await refreshData();
+          setStatus(res?.ok ? `Uninstalled "${id}".` : (res?.error || 'Uninstall failed.'));
+          renderPane();
+        });
+      });
+
+      pane.querySelectorAll('[data-open-panel]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          window.OmniDeckPanels?.openPanel?.(btn.dataset.openPanel);
+          backdrop.hidden = true;
+        });
+      });
+    } else if (activeTab === 'controls') {
+      const ctrl = window.OmniDeckControls;
+      const mcfg = ctrl?.getMouseSettings?.() || { wheelEnabled: true, wheelInvert: false, wheelFineMod: 'shift', dblRightClickReset: true };
+      const actions = ctrl?.getActions?.() || [];
+      const globalShorts = desktopSettings?.shortcuts || {};
+      const globalLabels = {
+        'play-pause': 'Global Play / Pause',
+        prev: 'Global Previous Track',
+        next: 'Global Next Track',
+        mute: 'Global Mute',
+        stop: 'Global Stop',
+        'toggle-detach': 'Global Detach / Dock',
+        'show-hide': 'Global Show / Hide Deck',
+        'toggle-projectm': 'Global Toggle projectM'
+      };
+
+      const appRows = actions.map((a) => `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.06);">
+          <div><span style="opacity:0.55;font-size:10px;text-transform:uppercase;margin-right:6px;">${esc(a.group)}</span>${esc(a.label)}</div>
+          <div style="display:flex;gap:5px;align-items:center;">
+            <button class="lib-btn" data-bind-app="${esc(a.id)}" style="min-width:110px;font-family:monospace;">${esc(a.current || 'Unbound')}</button>
+            <button class="lib-btn" data-clear-app="${esc(a.id)}" title="Unbind">✕</button>
+          </div>
+        </div>
+      `).join('');
+
+      const globalRows = Object.keys(globalLabels).map((k) => `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.06);">
+          <div>${esc(globalLabels[k])}</div>
+          <div style="display:flex;gap:5px;align-items:center;">
+            <button class="lib-btn" data-bind-global="${esc(k)}" style="min-width:170px;font-family:monospace;">${esc(globalShorts[k] || 'Unbound')}</button>
+            <button class="lib-btn" data-clear-global="${esc(k)}" title="Unbind">✕</button>
+          </div>
+        </div>
+      `).join('');
+
+      pane.innerHTML = `
+        <div class="prefs-section">
+          <h4>Mouse &amp; Slider Ergonomics</h4>
+          <label class="prefs-check"><input type="checkbox" id="p-m-wheel" ${mcfg.wheelEnabled ? 'checked' : ''} /> Enable mouse wheel control on all sliders</label>
+          <label class="prefs-check"><input type="checkbox" id="p-m-inv" ${mcfg.wheelInvert ? 'checked' : ''} /> Invert mouse wheel direction on sliders</label>
+          <label class="prefs-check"><input type="checkbox" id="p-m-dbl" ${mcfg.dblRightClickReset ? 'checked' : ''} /> Double-right-click any slider to center / reset</label>
+          <div style="display:flex;align-items:center;gap:10px;margin-top:6px;">
+            <span>Fine-precision wheel modifier:</span>
+            <select id="p-m-mod" class="lib-select">
+              <option value="shift" ${mcfg.wheelFineMod === 'shift' ? 'selected' : ''}>Shift</option>
+              <option value="ctrl" ${mcfg.wheelFineMod === 'ctrl' ? 'selected' : ''}>Ctrl / Cmd</option>
+              <option value="alt" ${mcfg.wheelFineMod === 'alt' ? 'selected' : ''}>Alt</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="prefs-section">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+            <h4 style="margin:0;">In-App Keyboard Shortcuts</h4>
+            <button class="lib-btn" id="p-kb-reset">Reset In-App Defaults</button>
+          </div>
+          <p class="prefs-hint" style="margin-bottom:8px;">Click any binding and press a new key combination (Esc to cancel).</p>
+          ${appRows}
+        </div>
+
+        <div class="prefs-section">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+            <h4 style="margin:0;">Global OS Shortcuts</h4>
+            <button class="lib-btn" id="p-gkb-reset">Reset Global Defaults</button>
+          </div>
+          <p class="prefs-hint" style="margin-bottom:8px;">Active system-wide when Global Shortcuts are enabled in Desktop &amp; Updates.</p>
+          ${globalRows}
+        </div>
+      `;
+
+      pane.querySelector('#p-m-wheel').addEventListener('change', (e) => {
+        ctrl?.updateMouseSettings({ wheelEnabled: e.target.checked });
+        setStatus('Slider wheel setting saved.');
+      });
+      pane.querySelector('#p-m-inv').addEventListener('change', (e) => {
+        ctrl?.updateMouseSettings({ wheelInvert: e.target.checked });
+        setStatus('Wheel direction saved.');
+      });
+      pane.querySelector('#p-m-dbl').addEventListener('change', (e) => {
+        ctrl?.updateMouseSettings({ dblRightClickReset: e.target.checked });
+        setStatus('Double-right-click setting saved.');
+      });
+      pane.querySelector('#p-m-mod').addEventListener('change', (e) => {
+        ctrl?.updateMouseSettings({ wheelFineMod: e.target.value });
+        setStatus('Fine-precision modifier saved.');
+      });
+
+      function startCapture(btn, onCaptured) {
+        if (!ctrl) return;
+        ctrl.setRecording(true);
+        const orig = btn.textContent;
+        btn.textContent = 'Press keys…';
+        const handler = (e) => {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (e.key === 'Escape') {
+            cleanup();
+            btn.textContent = orig;
+            return;
+          }
+          const combo = ctrl.eventToCombo(e);
+          if (!combo) return;
+          cleanup();
+          onCaptured(combo);
+        };
+        const cleanup = () => {
+          window.removeEventListener('keydown', handler, true);
+          ctrl.setRecording(false);
+        };
+        window.addEventListener('keydown', handler, true);
+      }
+
+      pane.querySelectorAll('[data-bind-app]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.bindApp;
+          startCapture(btn, (combo) => {
+            ctrl.setKeybind(id, combo);
+            setStatus(`Bound "${id}" to ${combo}.`);
+            renderPane();
+          });
+        });
+      });
+
+      pane.querySelectorAll('[data-clear-app]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.clearApp;
+          ctrl.setKeybind(id, '');
+          setStatus(`Unbound "${id}".`);
+          renderPane();
+        });
+      });
+
+      pane.querySelector('#p-kb-reset').addEventListener('click', () => {
+        ctrl?.resetKeybinds();
+        setStatus('In-app keybinds reset to defaults.');
+        renderPane();
+      });
+
+      pane.querySelectorAll('[data-bind-global]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const key = btn.dataset.bindGlobal;
+          startCapture(btn, async (combo) => {
+            const acc = ctrl.comboToAccelerator(combo);
+            const next = await bridge.updateSettings({ shortcuts: { [key]: acc } });
+            if (next) desktopSettings = next;
+            setStatus(`Global shortcut "${key}" set to ${acc}.`);
+            renderPane();
+          });
+        });
+      });
+
+      pane.querySelectorAll('[data-clear-global]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const key = btn.dataset.clearGlobal;
+          const next = await bridge.updateSettings({ shortcuts: { [key]: '' } });
+          if (next) desktopSettings = next;
+          setStatus(`Global shortcut "${key}" cleared.`);
+          renderPane();
+        });
+      });
+
+      pane.querySelector('#p-gkb-reset').addEventListener('click', async () => {
+        const defaults = {
+          'play-pause': 'CommandOrControl+Alt+P',
+          prev: 'CommandOrControl+Alt+Left',
+          next: 'CommandOrControl+Alt+Right',
+          mute: 'CommandOrControl+Alt+M',
+          stop: 'CommandOrControl+Alt+X',
+          'toggle-detach': 'CommandOrControl+Alt+D',
+          'show-hide': 'CommandOrControl+Alt+B',
+          'toggle-projectm': 'CommandOrControl+Alt+V'
+        };
+        const next = await bridge.updateSettings({ shortcuts: defaults });
+        if (next) desktopSettings = next;
+        setStatus('Global OS shortcuts reset to defaults.');
+        renderPane();
       });
     }
   }

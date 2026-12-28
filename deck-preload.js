@@ -199,6 +199,16 @@ contextBridge.exposeInMainWorld('deckBridge', {
     }
   },
 
+  // Plugin Manager
+  plugins: {
+    list: () => ipcRenderer.invoke('plugins:list'),
+    getEnabledBundles: () => ipcRenderer.invoke('plugins:get-enabled-bundles'),
+    setEnabled: (id, enabled) => ipcRenderer.invoke('plugins:set-enabled', { id, enabled }),
+    openDir: () => ipcRenderer.invoke('plugins:open-dir'),
+    installArchive: (archivePath) => ipcRenderer.invoke('plugins:install-archive', archivePath || null),
+    uninstall: (id) => ipcRenderer.invoke('plugins:uninstall', { id })
+  },
+
   // Album Art Lookup
   searchAlbumArt: (opts) => ipcRenderer.invoke('deck:search-album-art', opts),
   saveAlbumArt: (opts) => ipcRenderer.invoke('deck:save-album-art', opts),
