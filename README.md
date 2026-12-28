@@ -1,17 +1,17 @@
 # OmniDeck Studio
 
-> **A full-featured cross-platform desktop music player with a persistent Bandcamp listening experience.**
+> **A full-featured cross-platform desktop music player with an integrated, persistent Bandcamp listening experience.**
 
-**OmniDeck Studio** *(formerly Bandcamp Persistent Hybrid Player / BCH Player)* started life as a userscript to keep music playing while browsing Bandcamp. It has since grown into a complete desktop listening environment for Linux, Windows, and macOS that pairs seamlessly with Bandcamp while also supporting local music libraries.
+**OmniDeck Studio** *(formerly Bandcamp Persistent Hybrid Player / BCH Player)* started life as a userscript to keep music playing while browsing Bandcamp. It has since grown into a complete desktop listening environment for Linux, Windows, and macOS that pairs seamlessly with Bandcamp—either embedded directly as a workspace tab or popped out in its own window—while also serving as a full local music player and library manager.
 
 Use it as:
 
 - **A browser userscript** (`BCH_Player.js`) for persistent Bandcamp playback.
-- **A desktop application** with OmniDeck Studio, Media Library, Audio Analysis & Studio Meters, Smart Auto-DJ, 10-band EQ & DSP, Multi-Tab Queues, ReplayGain, Theater Mode, local playback, transcoding, tagging, and more.
+- **A desktop application** with BSP Tiling Workspaces, an Embedded Bandcamp Tab, Detached Lyrics Window, Media Library, Audio Analysis & Studio Meters, Smart Auto-DJ, 10-band EQ & DSP, Multi-Tab Queues, Opt-In Album Art Lookup, ReplayGain, Theater Mode, local playback, transcoding, tagging, and more.
 
 **Current versions**
 
-- **OmniDeck Studio (Desktop):** `4.0.0`
+- **OmniDeck Studio (Desktop):** `4.5.0`
 - **Bundled userscript:** `1.9.0`
 
 ## What it does
@@ -20,8 +20,12 @@ OmniDeck Studio keeps your music playing while you browse Bandcamp, maintains a 
 
 Highlights include:
 
-- Persistent Bandcamp playback
+- **BSP Tiling Workspaces & Presets:** Switch between **Classic (`Alt+1`)**, **Studio (`Alt+2`)**, **Library (`Alt+3`)**, **Focus (`Alt+4`)**, and **Bandcamp (`Alt+5`)**—or build custom tabbed layouts with corner-drag splits, resize gutters, **Pane Locking (`🔒`)**, and container-responsive EQ & Queue panels
+- **Embedded Bandcamp Browser Tab (`Alt+5`):** Browse Bandcamp full-width right inside OmniDeck Studio with your persistent login session, smart dark mode, and one-click **↗ Pop Out / ↙ Pop In** for multi-monitor setups
+- Persistent Bandcamp playback across browser tabs and the desktop app
 - Frameless desktop deck with Windowshade & Theater Mode
+- **Detached Lyrics Window (`Ctrl+Y`):** Standalone, pin-able OS window with real-time synced highlighting, click-to-seek, and broad embedded tag support (`SYLT`, `USLT`, `TXXX`, Vorbis/APE, MP4 atoms, WMA, `.lrc`)
+- **Opt-In Missing Album Art Lookup:** One-click **Find Art** search across iTunes & MusicBrainz/Cover Art Archive (with Unicode ligature folding and local file picker) that saves `cover.jpg` directly to album folders
 - Multi-Tab Queues with auto-follow, A–B looping, and long-track bookmarks
 - **Smart Auto-DJ** with TF-IDF genre graph, BPM & Camelot harmonic matching, time-based repeat cooldowns, session learning, and 24-hour circadian vibe nudging
 - **Local Audio Analysis Suite** (`ffmpeg`): Dynamic Range (TT-DR), BPM & Musical Key (Camelot), and Spectral / Fake-FLAC shelf detection with on-play lazy scanning and parallel batch queues
@@ -30,7 +34,6 @@ Highlights include:
 - 10-band Equalizer with Genre Auto-EQ, **Sensory De-Fizz DSP** (`OFF` / `AUTO` / `ON`), Crossfeed, Mono, and Balance
 - Winamp skin (`.wsz`) and preset (`.eqf`) support
 - ReplayGain, gapless playback, and crossfade
-- Embedded and synced lyrics
 - Cached waveform scrubber
 - Built-in visualizers and native projectM support
 - Local music playback and M3U/M3U8 playlists
@@ -69,6 +72,25 @@ Features include:
 
 The desktop application includes a frameless Studio Deck designed for everyday listening. While Bandcamp remains a source for discovery and streaming, OmniDeck Studio provides the controls, playback features, and desktop integration expected from a modern music player.
 
+## Workspaces, BSP Tiling & Embedded Bandcamp Tab
+
+OmniDeck Studio features a Blender-inspired Binary Space Partitioning (BSP) workspace system with built-in presets and custom tabs:
+
+- **Classic (`Alt+1`):** The original stacked drawer layout.
+- **Studio (`Alt+2`):** Now Playing pinned at the top, **10-Band EQ** and **Queue** paired snugly underneath, full-width **Media Library** in the middle, and full-width **Analysis & Meters** locked at the bottom.
+- **Library (`Alt+3`):** Media Library front and center with Queue and EQ paired below.
+- **Focus (`Alt+4`):** Streamlined listening layout with Queue, EQ, and inline Lyrics.
+- **Bandcamp (`Alt+5`):** A full-width embedded Bandcamp browser (`WebContentsView`) right inside OmniDeck Studio beneath Now Playing—sharing your persistent Bandcamp login session, `BCH_Player.js`, and smart dark mode facelift with a single slim navigation bar (`←`, `→`, `↻`, `⌂`, URL bar, and **↗ Pop Out**).
+
+Workspace ergonomics include:
+
+- **Pane Locking (`🔒` / `🔓`):** Lock any pane in place to protect its position, size, and adjacent resize borders. Automatic splits descend into unlocked branches so locked panes (such as the bottom Analyzer in Studio) are never shrunk or displaced.
+- **Container-Responsive EQ & Queue:** Both panels use CSS container queries (`@container`) to adapt to their exact tile dimensions—progressively shedding secondary badges when narrow and scaling EQ slider height and curve visibility smoothly when compact.
+- **Pop-Out / Pop-In Browser:** Click **↗ Pop Out** in the Bandcamp tab to hand the current page to a standalone Bandcamp window (ideal for a second monitor), or click **↙ Pop In** in the standalone window's bar to snap it straight back into the embedded tab. Switching away from the Bandcamp tab hides the embedded view with zero background compositing overhead.
+- **Custom Tabs & Splits:** Create custom workspace tabs, drag gutters to resize, drag pane corners inward (or use header buttons) to split, and swap views cleanly without duplicating DOM state.
+
+---
+
 ## Window Modes & Theater Mode
 
 OmniDeck Studio adapts to however you like to work.
@@ -79,7 +101,7 @@ Available window modes include:
 - **Compact Windowshade mode** (double-click the title bar).
 - **Theater Mode** (`Shift+T` or click **THEATER** beside **LYRICS**): a distraction-free full-window Now Playing view featuring an ambient blurred album-art backdrop, oversized cover art, a live mirrored visualizer strip, synced interactive scrubber and transport controls, an optional live-synced Lyrics column, and Fullscreen support (`F` to toggle, `Esc` to exit).
 - **Hide to the system tray or menu bar** while playback continues uninterrupted.
-- **Automatic window resizing** as drawers such as the Media Library are opened or closed.
+- **Automatic window resizing** in Classic mode as drawers such as the Media Library are opened or closed.
 
 ---
 
@@ -132,24 +154,31 @@ Features include:
 
 ---
 
-## Lyrics
+## Detached Lyrics Window & Embedded Lyrics
 
-Press `Ctrl+Y` (`Cmd+Y` on macOS) or click **LYRICS** beside **LIBRARY** to open the Lyrics Drawer (or view them full-height inside **Theater Mode**).
+Press `Ctrl+Y` (`Cmd+Y` on macOS) or click **LYRICS** to open the **Detached Lyrics Window** (`OmniDeck — Lyrics`)—a separate, native OS window with a **📌 Pin** (always-on-top) toggle so you can park lyrics beside the deck or on a second monitor without obstructing or shifting your Studio layout. *(In Classic mode or the Focus preset, Lyrics displays inline, and Theater Mode includes an optional full-height Lyrics column.)*
 
-OmniDeck Studio reads lyrics from embedded tags including:
+OmniDeck Studio detects sibling `.lrc` sidecar files automatically and reads embedded lyrics across standard container specifications via `mutagen`:
 
-- `USLT`
-- `LYRICS`
-- `UNSYNCEDLYRICS`
-- `©lyr`
+- **ID3v2 (`MP3`, `AIFF`, `WAV`):** Native synced **`SYLT`** frames (millisecond timestamps), **`USLT`**, and custom **`TXXX`** lyric frames (`TXXX:LYRICS`, `TXXX:UNSYNCEDLYRICS`, `TXXX:SYNCEDLYRICS`)
+- **Vorbis & APEv2 (`FLAC`, `Ogg`, `Opus`, `WavPack`, `APE`):** Case-insensitive `LYRICS`, `UNSYNCEDLYRICS`, `SYNCEDLYRICS`, and language-suffixed keys (`LYRICS-ENG`, `UNSYNCEDLYRICS:ENG`)
+- **MP4 / M4A / ALAC:** `©lyr` and freeform `----:com.apple.iTunes:*` lyric atoms
+- **WMA (ASF):** `WM/Lyrics` and `WM/Lyrics_Synchronised`
 
-It also detects sibling `.lrc` files automatically.
+When synchronized lyrics (`.lrc`, embedded LRC, or ID3v2 `SYLT`) are available:
 
-When synchronized lyrics are available:
+- The current line highlights and auto-scrolls in real time during playback.
+- Clicking any lyric line—even from the detached OS window—immediately seeks the player to that timestamp.
 
-- The current line is highlighted during playback.
-- Lyrics automatically scroll as the song progresses.
-- Clicking any lyric line immediately seeks to that point in the track.
+---
+
+## Opt-In Missing Album Art Lookup
+
+When a local track is missing embedded or folder artwork, a subtle **Find Art** button appears on the album-art placeholder (or right-click the album art box on any track to replace existing art):
+
+- **On-Demand Dual Lookup:** Searches **iTunes** (high-res 600×600+) and **MusicBrainz Release Groups / Cover Art Archive** in parallel only when you click **Find Art**—zero background network calls.
+- **Smart Query Normalization:** Automatically strips tag noise (`[FLAC]`, `(Remastered)`, `(Disc 1)`) and folds Unicode ligatures and diacritics (`Æ` → `AE`, `ö` → `o`, `ø` → `o`, etc.) so releases like *Tool — Ænima* match reliably.
+- **Local Picker & Folder Persistence:** Click any candidate cover—or click **Choose File…** to pick a local image—to save `cover.jpg` (or `.png`/`.webp`) straight into the album's folder, update the deck immediately across all tracks on the album, and rescan the library.
 
 ---
 
@@ -215,7 +244,7 @@ Playlists can also be exported for use with other players.
 
 OmniDeck Studio includes a built-in Winamp-inspired Media Library for managing local music alongside Bandcamp playback.
 
-Open the library by clicking **LIBRARY** beside **QUEUE**, or press `Ctrl+L` (`Cmd+L` on macOS).
+Open the library by clicking **LIBRARY** beside **QUEUE**, switching to **Studio (`Alt+2`)** or **Library (`Alt+3`)**, or pressing `Ctrl+L` (`Cmd+L` on macOS).
 
 ---
 
@@ -370,7 +399,7 @@ OmniDeck Studio is available for Linux, Windows, and macOS.
 
 ### Operating System
 
-- Linux (tested on Nobara with KDE Plasma under both Wayland and X11)
+- Linux (tested on Nobara with KDE Plasma under both Wayland and X11; Wayland recommended for fractional scaling)
 - Windows 10 / 11
 - macOS 12+
 
@@ -380,7 +409,7 @@ A current LTS release of **Node.js** and **npm** is required to run or build the
 
 ### Python & mutagen
 
-Several Media Library features rely on **Python 3** together with the **mutagen** library, including Media Library indexing, lyrics reading, ReplayGain writing, tag editing, regex tag cleanup, and cover art editing.
+Several Media Library features rely on **Python 3** together with the **mutagen** library, including Media Library indexing, embedded lyrics reading, ReplayGain writing, tag editing, regex tag cleanup, and cover art editing.
 
 Install `mutagen` using your platform's package manager or Python package installer:
 
@@ -471,19 +500,21 @@ OmniDeck Studio is designed to be driven from the keyboard just as easily as the
 |----------|--------|
 | `Space` | Play / Pause |
 | `[` / `]` | Previous / Next Track |
+| `Alt+1` – `Alt+5` | Switch Workspace Tabs (Classic / Studio / Library / Focus / Bandcamp) |
 | `S` | Toggle Shuffle |
 | `R` | Toggle Repeat |
 | `M` | Mute |
 | `E` | Toggle 10-band Equalizer & DSP |
-| `L` | Toggle Queue Drawer |
+| `L` | Toggle Queue Pane / Drawer |
 | `Ctrl+L` (`Cmd+L`) | Toggle Media Library |
-| `Ctrl+Y` (`Cmd+Y`) | Toggle Lyrics Drawer |
+| `Ctrl+Y` (`Cmd+Y`) | Toggle Detached Lyrics Window (or Lyrics Drawer in Classic mode) |
 | `Shift+T` | Toggle Theater Mode |
 | `F` / `Esc` *(in Theater Mode)* | Toggle Fullscreen / Exit Theater Mode |
 | `Ctrl+P` (`Cmd+P`) | Open Deck, Skin & Library Preferences |
 | `J` | Jump to Current Track |
 | `V` | Cycle Visualizers |
 | `Alt+V` | Open Visualizer & projectM Settings |
+| Right-click Album Art | Open Find Album Art / Cover Picker |
 | Drag & Drop `.wsz` | Import Winamp Skin |
 | Drag & Drop `.eqf` | Import Winamp EQ Presets |
 | Double-click Queue Tab | Rename Queue Tab |
@@ -554,12 +585,13 @@ Network requests are limited to the services required for normal operation.
 
 ### Only When You Request It
 
-When using **Auto-Tag via MusicBrainz**, OmniDeck Studio also communicates with:
+When using **Auto-Tag via MusicBrainz** or **Find Album Art**, OmniDeck Studio also communicates with:
 
 - `musicbrainz.org`
 - `coverartarchive.org`
+- `itunes.apple.com` *(Find Album Art only)*
 
-No MusicBrainz requests are made unless you explicitly invoke Auto-Tag.
+No external metadata or artwork requests are made unless you explicitly invoke them.
 
 ## Local Processing
 
@@ -570,7 +602,7 @@ Everything else happens entirely on your own machine, including:
 - Smart Auto-DJ scoring, harmonic matching & session learning
 - Format transcoding (`ffmpeg`)
 - Tag editing, Regex batch tag cleanup & cover art editing
-- Lyrics reading & waveform generation
+- Embedded lyrics reading & waveform generation
 - ReplayGain analysis
 - Duplicate detection, file organization & Smart Playlist generation
 
