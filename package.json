@@ -1,6 +1,6 @@
 {
   "name": "bandcamp-hybrid-desktop",
-  "version": "4.0.0",
+  "version": "4.5.0",
   "desktopName": "io.github.archkaine.BandcampPlayer.desktop",
   "description": "OmniDeck Studio \u2014 cross-platform (Linux, Windows, macOS) frameless music player with 10-band EQ & DSP, Multi-Tab Queues, Winamp .wsz/.eqf import, Lyrics Drawer, Waveform Scrubber, Theater Mode, Media Library with ffmpeg transcoder, Regex tag cleanup, MusicBrainz auto-tagging, Offline Stats, projectM visualizer, and Bandcamp bridge",
   "main": "main.js",
