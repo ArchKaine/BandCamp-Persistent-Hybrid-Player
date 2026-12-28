@@ -45,6 +45,15 @@ Highlights include:
 
 ---
 
+## A Typical Day with OmniDeck Studio
+
+- **Morning — Bandcamp Discovery Without Tab Chaos:** Launch OmniDeck Studio into **Studio (`Alt+2`)**, then hit **`Alt+5`** to flip into the embedded **Bandcamp** tab. Browse your Fan Feed, Collection, or Discover in full-width dark mode and start an album. Switch back to **Studio** (or double-click the title bar for **Windowshade** mode) while you answer emails—music keeps playing seamlessly and the Bandcamp view parks itself with zero background overhead. Want Bandcamp on a second monitor? Click **↗ Pop Out**, and hit **↙ Pop In** whenever you want it back inside the deck.
+- **Midday — Hands-Free Focus with Smart Auto-DJ:** Open a fresh queue tab (`+`) for work so you don't overwrite your album queue. Pick two seed tracks from your **Media Library** and let **Smart Auto-DJ** carry the afternoon—matching BPM, Camelot harmonic keys, and time-of-day vibe while keeping recent repeats out of rotation. If a harsh, brickwalled rip sneaks into the mix, **Sensory De-Fizz (`AUTO`)** tames the upper-end fatigue automatically while staying true-bypassed on clean masters. Pause a 90-minute DJ set for a meeting, and **Long-Track Auto-Bookmarks** resumes right where you left off.
+- **Afternoon — Quick Library Housekeeping:** Drop a fresh album folder onto the deck. If cover art is missing, click **Find Art** on the album placeholder, grab a high-res cover from iTunes or Cover Art Archive, and save `cover.jpg` straight to the album folder. Strip `[FLAC]` or `(Remastered)` clutter with **Regex Batch Tag Cleanup**, run a local **DR / BPM / Fake-FLAC** scan in the background, and right-click the album to **Transcode to Opus 160k** for your phone or car.
+- **Evening — Active Listening:** Back in **Studio**, watch your locked bottom **Analysis & Meters** (RTA, Vectorscope, Phase Correlation) while tweaking the container-responsive **10-Band EQ**. Press **`Ctrl+Y`** to open the **Detached Lyrics Window** and park it beside the deck—or on a second monitor—without shifting a single pixel of your Media Library, clicking any synced line to jump straight to a verse. Or hit **`Shift+T`** for **Theater Mode** and let the album play out full-screen and gapless.
+
+---
+
 ## Features
 
 Whether you're listening through Bandcamp, your own music library, or both, OmniDeck Studio is designed to keep playback uninterrupted while adding the kinds of features normally found in dedicated desktop music players.
@@ -605,5 +614,3 @@ Everything else happens entirely on your own machine, including:
 - Embedded lyrics reading & waveform generation
 - ReplayGain analysis
 - Duplicate detection, file organization & Smart Playlist generation
-
-Your music library stays exactly where it belongs: on your computer.
