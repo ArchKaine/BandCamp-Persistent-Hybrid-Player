@@ -106,9 +106,21 @@
           </div>
           <div class="prefs-row">
             <button class="lib-tab active" id="p-add-folder">+ Add Watch Folder</button>
+            ${/win/i.test(navigator.platform || navigator.userAgent) ? '<button class="lib-btn" id="p-import-win-lib" title="Import all member folders from Windows Music Library (.library-ms)">Import Windows Music Library</button>' : ''}
             <button class="lib-btn" id="p-rescan">Rescan Now</button>
             <button class="lib-btn" id="p-prune">Prune Missing Files</button>
+            <button class="lib-btn" id="p-check-py" title="Re-test Python 3 and mutagen availability without restarting">Check Python / mutagen</button>
           </div>
+          <div class="prefs-hint" id="p-py-status" style="margin-top:6px;">${
+            (() => {
+              const te = libSnap && libSnap.tagEngine;
+              if (!te) return 'Tag engine: checking...';
+              if (te.ok) return `✅ Tag engine ready (${te.cmd}${te.executable ? ' — ' + te.executable : ''})`;
+              const isWin = te.platform === 'win32' || /win/i.test(navigator.platform || navigator.userAgent);
+              const cmd = isWin ? 'py -m pip install mutagen' : 'pip3 install mutagen';
+              return `⚠ ${!te.hasPython ? 'Python 3 not found' : 'mutagen not installed'} — using filename fallback. Run: ${cmd}`;
+            })()
+          }</div>
         </div>
         <div class="prefs-section">
           <div class="prefs-section-title">Session Behavior</div>
@@ -265,6 +277,27 @@
         setStatus('Scanning added folder...');
         libSnap = await bridge.library.addWatchFolder();
         setStatus('Watch folder added.');
+        renderPane();
+      });
+      const winLibBtn = pane.querySelector('#p-import-win-lib');
+      if (winLibBtn) {
+        winLibBtn.addEventListener('click', async () => {
+          if (!bridge.library?.importWindowsMusicLibrary) return;
+          setStatus('Importing Windows Music Library...');
+          const res = await bridge.library.importWindowsMusicLibrary();
+          if (res?.snapshot) libSnap = res.snapshot;
+          setStatus(res?.message || 'Windows Music Library imported.');
+          renderPane();
+        });
+      }
+      pane.querySelector('#p-check-py')?.addEventListener('click', async () => {
+        if (!bridge.library?.checkPythonEnv) return;
+        setStatus('Checking Python 3 and mutagen...');
+        const te = await bridge.library.checkPythonEnv();
+        if (libSnap) libSnap.tagEngine = te;
+        setStatus(te && te.ok
+          ? `Python + mutagen detected (${te.cmd}).`
+          : (!te?.hasPython ? 'Python 3 not found on PATH.' : 'Python found, but mutagen is not installed.'));
         renderPane();
       });
       pane.querySelector('#p-rescan').addEventListener('click', async () => {

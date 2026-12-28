@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>OmniDeck — Lyrics</title>
+  <style>
+    :root {
+      --bg: #11141c;
+      --bg-bar: #171c28;
+      --border: rgba(255, 255, 255, 0.09);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      background: var(--bg-bar);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .hdr-meta {
+      min-width: 0;
+      flex: 1;
+    }
+    .track-title {
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .badge {
+      display: inline-block;
+      margin-top: 2px;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      color: var(--accent);
+      opacity: 0.9;
+    }
+    .pin-btn {
+      padding: 4px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--muted);
+      font-size: 11px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .pin-btn.active {
+      border-color: rgba(56, 189, 248, 0.55);
+      background: rgba(56, 189, 248, 0.16);
+      color: var(--text);
+    }
+    .body {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 14px 16px 28px;
+      line-height: 1.6;
+    }
+    .empty {
+      color: var(--muted);
+      font-size: 13px;
+      padding-top: 24px;
+      text-align: center;
+    }
+    .plain {
+      margin: 0;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+      font-family: inherit;
+      font-size: 13.5px;
+      color: var(--text);
+    }
+    .line {
+      padding: 4px 8px;
+      margin: 2px -8px;
+      border-radius: 5px;
+      font-size: 14px;
+      color: var(--muted);
+      cursor: pointer;
+      transition: color 0.14s ease, background 0.14s ease;
+    }
+    .line:hover {
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text);
+    }
+    .line.active {
+      color: #ffffff;
+      font-weight: 600;
+      background: rgba(56, 189, 248, 0.16);
+    }
+  </style>
+</head>
+<body>
+  <header class="hdr">
+    <div class="hdr-meta">
+      <div class="track-title" id="title">No track loaded</div>
+      <div class="badge" id="badge"></div>
+    </div>
+    <button type="button" class="pin-btn" id="pin-btn" title="Keep Lyrics window always on top">📌 Pin</button>
+  </header>
+  <main class="body" id="body">
+    <div class="empty">Play a local track to view embedded lyrics or sibling .lrc files.</div>
+  </main>
+  <script>
+    const titleEl = document.getElementById('title');
+    const badgeEl = document.getElementById('badge');
+    const bodyEl = document.getElementById('body');
+    const pinBtn = document.getElementById('pin-btn');
+    let pinned = false;
+    let lastRenderKey = '';
+
+    pinBtn.addEventListener('click', async () => {
+      pinned = !pinned;
+      pinBtn.classList.toggle('active', pinned);
+      if (window.lyricsBridge) await window.lyricsBridge.setAlwaysOnTop(pinned);
+    });
+
+    function highlightLine(idx) {
+      const lines = bodyEl.querySelectorAll('.line');
+      if (!lines.length) return;
+      let activeEl = null;
+      lines.forEach((el, i) => {
+        const isAct = i === idx;
+        el.classList.toggle('active', isAct);
+        if (isAct) activeEl = el;
+      });
+      if (activeEl) {
+        activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
+
+    if (window.lyricsBridge) {
+      window.lyricsBridge.onUpdate((p) => {
+        if (!p) return;
+        titleEl.textContent = p.title || 'No track loaded';
+        badgeEl.textContent = p.badge || '';
+
+        const renderKey = `${p.title || ''}::${p.badge || ''}::${(p.text || '').length}::${Array.isArray(p.synced) ? p.synced.length : 0}`;
+        if (renderKey !== lastRenderKey) {
+          lastRenderKey = renderKey;
+          if (Array.isArray(p.synced) && p.synced.length) {
+            bodyEl.innerHTML = '';
+            p.synced.forEach((line, i) => {
+              const div = document.createElement('div');
+              div.className = 'line';
+              div.dataset.idx = String(i);
+              div.textContent = line.text || '♪';
+              div.title = 'Click to seek to this line';
+              div.addEventListener('click', () => {
+                if (Number.isFinite(line.time)) window.lyricsBridge.seek(line.time);
+              });
+              bodyEl.appendChild(div);
+            });
+          } else if (p.text) {
+            const pre = document.createElement('pre');
+            pre.className = 'plain';
+            pre.textContent = p.text;
+            bodyEl.innerHTML = '';
+            bodyEl.appendChild(pre);
+          } else {
+            bodyEl.innerHTML = `<div class="empty">${(p.emptyMessage || 'No embedded lyrics or .lrc file found for this track.').replace(/</g, '&lt;')}</div>`;
+          }
+        }
+        if (typeof p.activeIdx === 'number') {
+          highlightLine(p.activeIdx);
+        }
+      });
+      window.lyricsBridge.requestSync();
+    }
+  </script>
+</body>
+</html>

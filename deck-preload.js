@@ -105,9 +105,11 @@ contextBridge.exposeInMainWorld('deckBridge', {
     deleteSmartPlaylist: (id) => ipcRenderer.invoke('lib:delete-smart-playlist', id),
     writeTagsBatch: (payload) => ipcRenderer.invoke('lib:write-tags-batch', payload),
     addWatchFolder: () => ipcRenderer.invoke('lib:add-watch-folder'),
+    importWindowsMusicLibrary: () => ipcRenderer.invoke('lib:import-windows-music-library'),
     addWatchPath: (dirPath) => ipcRenderer.invoke('lib:add-watch-path', dirPath),
     removeWatchFolder: (dirPath) => ipcRenderer.invoke('lib:remove-watch-folder', dirPath),
     rescan: () => ipcRenderer.invoke('lib:rescan'),
+    checkPythonEnv: () => ipcRenderer.invoke('lib:check-python-env'),
     recordPlay: (track) => ipcRenderer.invoke('lib:record-play', track),
     resolveTracks: (filePaths) => ipcRenderer.invoke('lib:resolve-tracks', filePaths),
     pruneMissing: () => ipcRenderer.invoke('lib:prune-missing'),
@@ -158,6 +160,47 @@ contextBridge.exposeInMainWorld('deckBridge', {
       return () => ipcRenderer.removeListener('lib:progress', handler);
     }
   },
+
+  // Detached Lyrics Window
+  openLyricsWindow: () => ipcRenderer.invoke('deck:open-lyrics-window'),
+  closeLyricsWindow: () => ipcRenderer.invoke('deck:close-lyrics-window'),
+  syncLyricsWindow: (payload) => ipcRenderer.send('deck:lyrics-sync', payload),
+  onLyricsWindowClosed: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('deck:lyrics-window-closed', handler);
+    return () => ipcRenderer.removeListener('deck:lyrics-window-closed', handler);
+  },
+  onLyricsRequestSync: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('deck:lyrics-request-sync', handler);
+    return () => ipcRenderer.removeListener('deck:lyrics-request-sync', handler);
+  },
+  onLyricsSeek: (cb) => {
+    const handler = (_e, time) => cb(time);
+    ipcRenderer.on('deck:lyrics-seek', handler);
+    return () => ipcRenderer.removeListener('deck:lyrics-seek', handler);
+  },
+
+  // Embedded Bandcamp Tab (WebContentsView)
+  bandcampView: {
+    setBounds: (opts) => ipcRenderer.invoke('deck:bc-view-set-bounds', opts),
+    nav: (opts) => ipcRenderer.invoke('deck:bc-view-nav', opts),
+    popOut: () => ipcRenderer.invoke('deck:bc-view-popout'),
+    onActivate: (cb) => {
+      const handler = () => cb();
+      ipcRenderer.on('deck:activate-bandcamp-tab', handler);
+      return () => ipcRenderer.removeListener('deck:activate-bandcamp-tab', handler);
+    },
+    onState: (cb) => {
+      const handler = (_e, st) => cb(st);
+      ipcRenderer.on('deck:bc-view-state', handler);
+      return () => ipcRenderer.removeListener('deck:bc-view-state', handler);
+    }
+  },
+
+  // Album Art Lookup
+  searchAlbumArt: (opts) => ipcRenderer.invoke('deck:search-album-art', opts),
+  saveAlbumArt: (opts) => ipcRenderer.invoke('deck:save-album-art', opts),
 
   // Updates
   installUpdate: (url) => ipcRenderer.invoke('bc:install-update', url),

@@ -13,6 +13,55 @@
   let selectedAlbum = '__ALL__';
   let searchQuery = '';
   let duplicateGroups = [];
+  let envBannerDismissed = false;
+
+  function renderEnvBanner() {
+    const el = panel.querySelector('#lib-env-banner');
+    if (!el) return;
+    const te = snapshot && snapshot.tagEngine;
+    if (!te || te.ok || envBannerDismissed) {
+      el.hidden = true;
+      el.style.display = 'none';
+      return;
+    }
+    const isWin = te.platform === 'win32' || /win/i.test(navigator.platform || navigator.userAgent);
+    const fixCmd = !te.hasPython
+      ? (isWin ? 'Install Python 3 (check "Add python.exe to PATH"), then run: py -m pip install mutagen' : 'Install Python 3 and mutagen')
+      : (isWin ? 'py -m pip install mutagen' : (te.platform === 'darwin' ? 'pip3 install mutagen' : 'install python3-mutagen'));
+    const reason = !te.hasPython
+      ? 'Python 3 was not found on PATH'
+      : 'Python mutagen library is missing';
+    el.innerHTML = `
+      <span>⚠ <strong>Tag scanner fallback:</strong> ${reason} — tracks are indexed from filenames/folders only. Fix: <code>${fixCmd}</code></span>
+      <span style="display:inline-flex;gap:6px;flex-shrink:0;">
+        <button class="lib-btn" id="lib-env-recheck" style="padding:2px 7px;font-size:11px;">Re-check</button>
+        <button class="lib-btn" id="lib-env-dismiss" title="Dismiss for this session" style="padding:2px 6px;font-size:11px;">✕</button>
+      </span>
+    `;
+    el.hidden = false;
+    el.style.display = 'flex';
+    el.querySelector('#lib-env-dismiss')?.addEventListener('click', () => {
+      envBannerDismissed = true;
+      el.hidden = true;
+      el.style.display = 'none';
+    });
+    el.querySelector('#lib-env-recheck')?.addEventListener('click', async () => {
+      const btn = el.querySelector('#lib-env-recheck');
+      if (btn) btn.textContent = 'Checking...';
+      if (lib && lib.checkPythonEnv) {
+        const res = await lib.checkPythonEnv();
+        snapshot.tagEngine = res;
+        if (res && res.ok) {
+          envBannerDismissed = false;
+          renderEnvBanner();
+          if (lib.rescan) snapshot = await lib.rescan();
+          render();
+          return;
+        }
+      }
+      renderEnvBanner();
+    });
+  }
   let statusText = '';
   let selectedPaths = new Set();
   let lastClickedIndex = -1;
@@ -453,6 +502,7 @@
         <button class="lib-btn" id="lib-open-prefs" title="Manage watched folders, rescan, and library settings (Ctrl+P)">⚙ Settings</button>
         <span class="lib-status" id="lib-status"></span>
       </div>
+      <div id="lib-env-banner" hidden style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;margin:0 8px 6px;border-radius:6px;font-size:11px;line-height:1.35;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);color:var(--text-primary,#f3f4f6);"></div>
       <div class="lib-smartbar" id="lib-smartbar"></div>
       <div class="lib-panes" id="lib-panes">
         <div class="lib-pane">
@@ -935,6 +985,7 @@
   }
 
   function render() {
+    renderEnvBanner();
     renderStatus();
     renderSmartBar();
 

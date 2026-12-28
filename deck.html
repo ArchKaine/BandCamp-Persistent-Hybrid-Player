@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="deck.css" />
   <link rel="stylesheet" href="library-ui.css">
   <link rel="stylesheet" href="prefs-ui.css">
+  <link rel="stylesheet" href="workspace-layout.css">
 </head>
 <body>
   <div class="app" id="app">
@@ -190,6 +191,7 @@
             <button class="mini-pill active" id="eq-enabled-btn">EQ ON</button>
             <button class="mini-pill active" id="eq-limiter-btn" title="Soft peak limiter prevents clipping on boosted bands">LIMITER</button>
             <button class="mini-pill" id="eq-auto-btn" title="Auto-switch EQ preset by track genre or pinned album">AUTO EQ</button>
+            <button class="mini-pill" id="eq-defizz-btn" title="Sensory De-Fizz filter (3.4k / 7.8k / 10.5k shelf / 14.5k LPF) — Click to cycle: OFF → AUTO (engages on ≤16.5 kHz cutoff tracks) → ON">DE-FIZZ: OFF</button>
             <span class="eq-genre-badge" id="eq-genre-badge" title="Detected track genre tag">Genre: —</span>
             <select class="compact-select" id="eq-preset-select" title="Load EQ preset"></select>
           </div>
@@ -493,6 +495,7 @@
   <script src="deck.js"></script>
   <script src="library-ui.js"></script>
   <script src="prefs-ui.js"></script>
+  <script src="workspace-layout.js"></script>
 
 </body>
 </html>

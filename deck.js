@@ -407,10 +407,11 @@
         crossfeed: Boolean(saved.crossfeed),
         mono: Boolean(saved.mono),
         balance: Number.isFinite(Number(saved.balance)) ? Math.max(-1, Math.min(1, Number(saved.balance))) : 0,
-        autoEq: saved.autoEq && Array.isArray(saved.autoEq.filters) ? saved.autoEq : null
+        autoEq: saved.autoEq && Array.isArray(saved.autoEq.filters) ? saved.autoEq : null,
+        deFizzMode: ['off', 'auto', 'on'].includes(saved.deFizzMode) ? saved.deFizzMode : 'off'
       };
     } catch {
-      return { crossfeed: false, mono: false, balance: 0, autoEq: null };
+      return { crossfeed: false, mono: false, balance: 0, autoEq: null, deFizzMode: 'off' };
     }
   })();
 
@@ -423,6 +424,63 @@
   let dspInputNode = null;
   let autoEqPreampNode = null;
   let autoEqFilterNodes = [];
+  let deFizzFilterNodes = [];
+  let deFizzActive = false;
+
+  const DEFIZZ_FILTERS = [
+    { type: 'peaking', freq: 3400, q: 1.8, gain: -2.5 },
+    { type: 'peaking', freq: 7800, q: 1.6, gain: -4.0 },
+    { type: 'highshelf', freq: 10500, q: 0.7, gain: -3.5 },
+    { type: 'lowpass', freq: 14500, q: 0.707, gain: 0 }
+  ];
+
+  function trackHasCutoffArtifact(track) {
+    if (!track) return false;
+    if (track.spectralStatus === 'shelf-16k') return true;
+    const khz = Number(track.spectralCutoffKhz);
+    return Number.isFinite(khz) && khz > 0 && khz <= 16.5;
+  }
+
+  function isDeFizzEngagedForTrack(track) {
+    const mode = dspPrefs.deFizzMode || 'off';
+    if (mode === 'on') return true;
+    if (mode === 'auto') return trackHasCutoffArtifact(track);
+    return false;
+  }
+
+  function updateDeFizzUI() {
+    const btn = $('eq-defizz-btn');
+    if (!btn) return;
+    const mode = dspPrefs.deFizzMode || 'off';
+    if (mode === 'on') {
+      btn.textContent = 'DE-FIZZ: ON';
+      btn.classList.add('active');
+    } else if (mode === 'auto') {
+      btn.textContent = deFizzActive ? 'DE-FIZZ: AUTO ●' : 'DE-FIZZ: AUTO';
+      btn.classList.toggle('active', deFizzActive);
+    } else {
+      btn.textContent = 'DE-FIZZ: OFF';
+      btn.classList.remove('active');
+    }
+  }
+
+  function applyDeFizzForTrack(track) {
+    const nextActive = isDeFizzEngagedForTrack(track);
+    if (nextActive !== deFizzActive) {
+      deFizzActive = nextActive;
+      rebuildAutoEqChain();
+    }
+    updateDeFizzUI();
+  }
+
+  function cycleDeFizzMode() {
+    const order = ['off', 'auto', 'on'];
+    const cur = dspPrefs.deFizzMode || 'off';
+    dspPrefs.deFizzMode = order[(order.indexOf(cur) + 1) % order.length];
+    saveDspPrefs();
+    const curTrack = state?.tracks?.[state.currentIndex] || null;
+    applyDeFizzForTrack(curTrack);
+  }
   let dspSplitNode = null;
   let dspMergeNode = null;
   let cfDirectL = null, cfDirectR = null;
@@ -434,6 +492,19 @@
   let drSmooth = 0;
   let lastDspMeterAt = 0;
 
+
+  (function initDeFizzButton() {
+    const bind = () => {
+      const btn = $('eq-defizz-btn');
+      if (!btn || btn.__deFizzWired) return;
+      btn.__deFizzWired = true;
+      btn.addEventListener('click', cycleDeFizzMode);
+      applyDeFizzForTrack(state?.tracks?.[state?.currentIndex] || null);
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);
+    else bind();
+  })();
+
   function saveDspPrefs() {
     try { localStorage.setItem(DSP_PREFS_KEY, JSON.stringify(dspPrefs)); } catch {}
   }
@@ -444,13 +515,16 @@
     try { autoEqPreampNode?.disconnect(); } catch {}
     for (const n of autoEqFilterNodes) { try { n.disconnect(); } catch {} }
     autoEqFilterNodes = [];
+    for (const n of deFizzFilterNodes) { try { n.disconnect(); } catch {} }
+    deFizzFilterNodes = [];
 
+    let prev = dspInputNode;
     const prof = dspPrefs.autoEq;
     if (prof && Array.isArray(prof.filters) && prof.filters.length) {
       if (!autoEqPreampNode) autoEqPreampNode = audioCtx.createGain();
       autoEqPreampNode.gain.value = Math.pow(10, (Number(prof.preamp) || 0) / 20);
-      dspInputNode.connect(autoEqPreampNode);
-      let prev = autoEqPreampNode;
+      prev.connect(autoEqPreampNode);
+      prev = autoEqPreampNode;
       for (const spec of prof.filters) {
         const f = audioCtx.createBiquadFilter();
         f.type = spec.type || 'peaking';
@@ -461,10 +535,22 @@
         autoEqFilterNodes.push(f);
         prev = f;
       }
-      prev.connect(dspSplitNode);
-    } else {
-      dspInputNode.connect(dspSplitNode);
     }
+
+    if (deFizzActive) {
+      for (const spec of DEFIZZ_FILTERS) {
+        const f = audioCtx.createBiquadFilter();
+        f.type = spec.type;
+        f.frequency.value = spec.freq;
+        f.Q.value = spec.q;
+        if (f.gain && spec.type !== 'lowpass') f.gain.value = spec.gain;
+        prev.connect(f);
+        deFizzFilterNodes.push(f);
+        prev = f;
+      }
+    }
+
+    prev.connect(dspSplitNode);
   }
 
   function applyDspNodes() {
@@ -1597,32 +1683,75 @@
     return '';
   }
 
+  function getArtOverrideKey(track) {
+    if (!track) return '';
+    const artist = String(track.artist || '').trim().toLowerCase();
+    const album = String(track.albumTitle || track.album || '').trim().toLowerCase();
+    if (artist || album) return `aa:${artist}::${album}`;
+    const p = String(track.localPath || track.filePath || track.path || track.fsPath || track.src || track.url || '').trim();
+    return p ? `p:${p}` : '';
+  }
+
   function resolveEffectiveArtUrl(track) {
     if (!track) return '';
+    const map = window.__artOverrideMap;
+    if (map) {
+      const k = getArtOverrideKey(track);
+      if (k && map.has(k)) return map.get(k);
+    }
     return track.artUrl || track.artwork || track.coverUrl || track.cover || resolveTrackFallbackArtUrl(track);
+  }
+
+  function downscaleBlobToDataUrl(blob, maxDim = 512) {
+    return new Promise((resolve) => {
+      if (!blob || blob.size === 0) return resolve('');
+      const objUrl = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth || img.width || maxDim;
+          const h = img.naturalHeight || img.height || maxDim;
+          const scale = Math.min(1, maxDim / Math.max(w, h));
+          const tw = Math.max(1, Math.round(w * scale));
+          const th = Math.max(1, Math.round(h * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = tw;
+          canvas.height = th;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, tw, th);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+          resolve(dataUrl.length <= 262144 ? dataUrl : '');
+        } catch {
+          resolve('');
+        } finally {
+          URL.revokeObjectURL(objUrl);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve('');
+      };
+      img.src = objUrl;
+    });
   }
 
   function resolveMediaSessionArt(artUrl, track, isPlaying) {
     if (!artUrl) return '';
-    if (/^(https?|data):/i.test(artUrl)) return artUrl;
+    if (/^https?:/i.test(artUrl)) return artUrl;
+    if (/^data:/i.test(artUrl)) return artUrl.length <= 262144 ? artUrl : '';
     if (mediaSessionArtCache.has(artUrl)) return mediaSessionArtCache.get(artUrl);
     mediaSessionArtCache.set(artUrl, '');
     fetch(artUrl)
-      .then((r) => (r.ok ? r.blob() : null))
-      .then((blob) => {
-        if (!blob) return;
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-          if (!dataUrl) return;
-          mediaSessionArtCache.set(artUrl, dataUrl);
-          const cur = state?.tracks?.[state.currentIndex];
-          if (cur && cur.artUrl === artUrl) {
-            lastMediaSessionKey = '';
-            syncMediaSession(cur, isPlaying);
-          }
-        };
-        reader.readAsDataURL(blob);
+      .then((r) => (r.status === 200 ? r.blob() : null))
+      .then((blob) => (blob && blob.size > 0 ? downscaleBlobToDataUrl(blob, 512) : ''))
+      .then((dataUrl) => {
+        if (!dataUrl) return;
+        mediaSessionArtCache.set(artUrl, dataUrl);
+        const cur = state?.tracks?.[state.currentIndex];
+        if (cur && resolveEffectiveArtUrl(cur) === artUrl) {
+          lastMediaSessionKey = '';
+          syncMediaSession(cur, isPlaying);
+        }
       })
       .catch(() => {});
     return '';
@@ -1640,7 +1769,7 @@
           artist: track.artist || 'Artist',
           album: track.albumTitle || '',
           artwork: safeArt
-            ? [{ src: safeArt, sizes: '700x700', type: 'image/jpeg' }]
+            ? [{ src: safeArt, sizes: '512x512', type: 'image/jpeg' }]
             : []
         });
       }
@@ -1702,6 +1831,7 @@
       applyReplayGainNode();
       if (state?.tracks?.[index]) {
         applyAutoEqForTrack(state.tracks[index]);
+        applyDeFizzForTrack(state.tracks[index]);
         syncEqUI();
       }
       if (typeof window.__refreshLyricsForTrack === 'function') window.__refreshLyricsForTrack(state?.tracks?.[index]);
@@ -3198,40 +3328,194 @@
             imgEl.src = fb;
             return;
           }
+          imgEl.dataset.artFailed = '1';
           imgEl.hidden = true;
           if (emptyEl) emptyEl.hidden = false;
         });
         imgEl.addEventListener('load', () => {
+          imgEl.dataset.artFailed = '0';
           imgEl.hidden = false;
           if (emptyEl) emptyEl.hidden = true;
         });
       };
+      if (!window.__findArtWired) {
+        window.__findArtWired = true;
+        const emptyBox = $('hero-art-empty');
+        if (emptyBox && !emptyBox.querySelector('.find-art-btn')) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'find-art-btn';
+          btn.textContent = 'Find Art';
+          btn.title = 'Search online or pick a local cover image';
+          btn.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (typeof window.__openFindArtModal === 'function') window.__openFindArtModal();
+          });
+          emptyBox.appendChild(btn);
+        }
+        const artWrap = $('art-wrap');
+        if (artWrap) {
+          artWrap.addEventListener('contextmenu', (ev) => {
+            if (!window.__lastRenderedTrack) return;
+            ev.preventDefault();
+            if (typeof window.__openFindArtModal === 'function') window.__openFindArtModal();
+          });
+        }
+
+        window.__openFindArtModal = () => {
+          const tr = window.__lastRenderedTrack;
+          if (!tr || !window.deckBridge || !window.deckBridge.searchAlbumArt) return;
+          const existing = document.getElementById('find-art-backdrop');
+          if (existing) existing.remove();
+
+          const defaultQuery = [tr.artist || '', tr.albumTitle || tr.title || ''].filter(Boolean).join(' ').trim();
+          const trackPath = tr.localPath || tr.filePath || tr.path || tr.fsPath || tr.file || tr.url || tr.src || '';
+
+          const backdrop = document.createElement('div');
+          backdrop.id = 'find-art-backdrop';
+          backdrop.className = 'art-modal-backdrop';
+          backdrop.innerHTML = `
+            <div class="art-modal">
+              <div class="art-modal-hdr">
+                <span>Find Album Art</span>
+                <button type="button" class="art-modal-close" id="art-m-close">✕</button>
+              </div>
+              <div class="art-modal-bar">
+                <input type="text" id="art-m-query" value="${defaultQuery.replace(/"/g, '&quot;')}" placeholder="Artist &amp; Album..." />
+                <button type="button" class="lib-btn" id="art-m-search">Search</button>
+                <button type="button" class="lib-btn" id="art-m-local">Choose File…</button>
+              </div>
+              <div class="art-modal-status" id="art-m-status">Click Search to look up covers on iTunes &amp; MusicBrainz, or pick a local image.</div>
+              <div class="art-modal-grid" id="art-m-grid"></div>
+            </div>
+          `;
+          document.body.appendChild(backdrop);
+
+          const close = () => backdrop.remove();
+          backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+          backdrop.querySelector('#art-m-close').addEventListener('click', close);
+
+          const statusEl = backdrop.querySelector('#art-m-status');
+          const gridEl = backdrop.querySelector('#art-m-grid');
+          const queryInput = backdrop.querySelector('#art-m-query');
+
+          const applySaved = (res) => {
+            if (!res || !res.ok || !res.dataUrl) return;
+            if (!window.__artOverrideMap) window.__artOverrideMap = new Map();
+            const key = getArtOverrideKey(tr);
+            if (key) window.__artOverrideMap.set(key, res.dataUrl);
+            tr.artUrl = res.dataUrl;
+
+            const hImg = $('hero-art');
+            const sImg = $('shade-art');
+            for (const img of [hImg, sImg]) {
+              if (!img) continue;
+              img.dataset.artFailed = '0';
+              img.dataset.triedFb = '0';
+              img.src = res.dataUrl;
+              img.hidden = false;
+            }
+            if ($('hero-art-empty')) $('hero-art-empty').hidden = true;
+            if ($('shade-art-fallback')) $('shade-art-fallback').hidden = true;
+            if (res.savedPath && window.deckBridge.library?.rescan) {
+              window.deckBridge.library.rescan().catch(() => {});
+            }
+            close();
+          };
+
+          const runSearch = async () => {
+            const q = queryInput.value.trim();
+            if (!q) return;
+            statusEl.textContent = 'Searching iTunes & MusicBrainz…';
+            gridEl.innerHTML = '';
+            const res = await window.deckBridge.searchAlbumArt({
+              artist: tr.artist || '',
+              album: tr.albumTitle || '',
+              query: q
+            });
+            const items = (res && res.results) || [];
+            if (!items.length) {
+              statusEl.textContent = 'No covers found. Try simplifying the search terms or choose a local file.';
+              return;
+            }
+            statusEl.textContent = `Found ${items.length} candidates — click one to save${trackPath ? ' as cover.jpg in album folder' : ''}.`;
+            for (const item of items) {
+              const card = document.createElement('button');
+              card.type = 'button';
+              card.className = 'art-card';
+              card.innerHTML = `
+                <img src="${item.thumb}" alt="" loading="lazy" />
+                <div class="art-card-meta">
+                  <div class="art-card-title">${(item.title || '').replace(/</g, '&lt;')}</div>
+                  <div class="art-card-sub">${(item.artist || '').replace(/</g, '&lt;')} · ${item.source}</div>
+                </div>
+              `;
+              const img = card.querySelector('img');
+              img.addEventListener('error', () => card.remove());
+              card.addEventListener('click', async () => {
+                statusEl.textContent = 'Downloading & saving cover…';
+                const saved = await window.deckBridge.saveAlbumArt({ trackPath, imageUrl: item.url });
+                if (saved && saved.ok) applySaved(saved);
+                else statusEl.textContent = `Failed to save cover: ${saved?.error || 'unknown error'}`;
+              });
+              gridEl.appendChild(card);
+            }
+          };
+
+          backdrop.querySelector('#art-m-search').addEventListener('click', runSearch);
+          queryInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
+          backdrop.querySelector('#art-m-local').addEventListener('click', async () => {
+            const saved = await window.deckBridge.saveAlbumArt({ trackPath, pickLocal: true });
+            if (saved && saved.ok) applySaved(saved);
+          });
+
+          runSearch();
+        };
+      }
+      window.__lastRenderedTrack = track;
+
       _wireArtErr(_heroImg, $('hero-art-empty'));
       _wireArtErr(_shadeImg, $('shade-art-fallback'));
 
+      if (!window.__omniImgErrGuard) {
+        window.__omniImgErrGuard = true;
+        document.addEventListener('error', (e) => {
+          const el = e.target;
+          if (!el || el.tagName !== 'IMG') return;
+          if (el.id === 'hero-art' || el.id === 'shade-art') return;
+          const src = el.getAttribute('src') || '';
+          if (src.startsWith('bc-local://')) {
+            el.style.display = 'none';
+          }
+        }, true);
+      }
+
       const _effArt = resolveEffectiveArtUrl(track);
       const _fbArt = resolveTrackFallbackArtUrl(track);
-      if (_effArt) {
-        if (_heroImg.getAttribute('src') !== _effArt) {
-          _heroImg.dataset.triedFb = '0';
-          _heroImg.dataset.fallbackArt = _fbArt;
-          _heroImg.src = _effArt;
+      const _applyArt = (imgEl, emptyEl) => {
+        if (!imgEl) return;
+        if (!_effArt) {
+          imgEl.dataset.artFailed = '1';
+          imgEl.hidden = true;
+          if (emptyEl) emptyEl.hidden = false;
+          return;
         }
-        _heroImg.hidden = false;
-        $('hero-art-empty').hidden = true;
-        if (_shadeImg.getAttribute('src') !== _effArt) {
-          _shadeImg.dataset.triedFb = '0';
-          _shadeImg.dataset.fallbackArt = _fbArt;
-          _shadeImg.src = _effArt;
+        if (imgEl.getAttribute('src') !== _effArt) {
+          imgEl.dataset.triedFb = '0';
+          imgEl.dataset.artFailed = '0';
+          imgEl.dataset.fallbackArt = _fbArt;
+          imgEl.hidden = true;
+          if (emptyEl) emptyEl.hidden = false;
+          imgEl.src = _effArt;
+        } else {
+          const failed = imgEl.dataset.artFailed === '1' || (imgEl.complete && imgEl.naturalWidth === 0);
+          imgEl.hidden = failed;
+          if (emptyEl) emptyEl.hidden = !failed;
         }
-        _shadeImg.hidden = false;
-        $('shade-art-fallback').hidden = true;
-      } else {
-        _heroImg.hidden = true;
-        $('hero-art-empty').hidden = false;
-        _shadeImg.hidden = true;
-        $('shade-art-fallback').hidden = false;
-      }
+      };
+      _applyArt(_heroImg, $('hero-art-empty'));
+      _applyArt(_shadeImg, $('shade-art-fallback'));
 
       const modeBits = [];
       if (state.isShuffled) modeBits.push('SHUFFLE');
@@ -3402,7 +3686,20 @@
     $('opt-notify').checked = Boolean(desktopSettings.notifyOnTrackChange);
     $('opt-shortcuts').checked = Boolean(desktopSettings.globalShortcutsEnabled);
 
-    if (deckPrefs.eqOpen) requestAnimationFrame(drawEqCurve);
+    const _eqPanelEl = $('eq-panel');
+    if (deckPrefs.eqOpen || (_eqPanelEl && !_eqPanelEl.hidden)) {
+      requestAnimationFrame(drawEqCurve);
+    }
+    if (!window.__wsEqSyncWired) {
+      window.__wsEqSyncWired = true;
+      window.addEventListener('omnideck:workspace-views', (ev) => {
+        const views = ev?.detail?.views || [];
+        const eqEl = $('eq-panel');
+        if (views.includes('eq') || (eqEl && !eqEl.hidden)) {
+          requestAnimationFrame(drawEqCurve);
+        }
+      });
+    }
   }
 
   function renderProjectMStatus() {
@@ -3981,7 +4278,7 @@
     let activeLyricIdx = -1;
 
     function updateActiveLyricLine() {
-      if (!deckPrefs.lyricsOpen || !currentSyncedLyrics.length) return;
+      if (!isLyricsVisible() || !currentSyncedLyrics.length) return;
       const now = Number(audio?.currentTime || 0);
       let idx = -1;
       for (let i = 0; i < currentSyncedLyrics.length; i++) {
@@ -4043,6 +4340,7 @@
       if (!res?.ok || !res.text) {
         if (badgeEl) badgeEl.textContent = '';
         body.innerHTML = '<div class="lyrics-empty">No embedded lyrics or .lrc file found for this track.</div>';
+        pushLyricsToDetachedWindow();
         return;
       }
 
@@ -4072,14 +4370,60 @@
         body.innerHTML = '';
         body.appendChild(pre);
       }
+      pushLyricsToDetachedWindow();
+    }
+
+    function pushLyricsToDetachedWindow() {
+      if (!window.__lyricsDetachedOpen || !window.deckBridge?.syncLyricsWindow) return;
+      const titleEl = $('lyrics-track-title');
+      const badgeEl = $('lyrics-source-badge');
+      const bodyEl = $('lyrics-body');
+      const preEl = bodyEl ? bodyEl.querySelector('.lyrics-plain') : null;
+      const emptyEl = bodyEl ? bodyEl.querySelector('.lyrics-empty') : null;
+      window.deckBridge.syncLyricsWindow({
+        title: titleEl ? titleEl.textContent : 'No track loaded',
+        badge: badgeEl ? badgeEl.textContent : '',
+        text: preEl ? preEl.textContent : '',
+        synced: Array.isArray(currentSyncedLyrics) ? currentSyncedLyrics : [],
+        activeIdx: typeof activeLyricIdx === 'number' ? activeLyricIdx : -1,
+        emptyMessage: emptyEl ? emptyEl.textContent : ''
+      });
+    }
+
+    function isLyricsVisible() {
+      if (window.__lyricsDetachedOpen) return true;
+      const el = $('lyrics-panel');
+      return el ? !el.hidden : Boolean(deckPrefs.lyricsOpen);
+    }
+
+    if (!window.__detachedLyricsBridgeWired && window.deckBridge) {
+      window.__detachedLyricsBridgeWired = true;
+      window.deckBridge.onLyricsRequestSync?.(() => {
+        refreshLyricsForTrack(state?.tracks?.[state.currentIndex], false).finally(() => {
+          pushLyricsToDetachedWindow();
+        });
+      });
+      window.deckBridge.onLyricsSeek?.((time) => {
+        if (audio && Number.isFinite(time)) audio.currentTime = time;
+      });
     }
 
     $('lyrics-toggle-btn')?.addEventListener('click', () => {
       deckPrefs.lyricsOpen = !deckPrefs.lyricsOpen;
       bridge.saveDeckPrefs({ lyricsOpen: deckPrefs.lyricsOpen });
       renderPanelsAndChrome();
-      if (deckPrefs.lyricsOpen) refreshLyricsForTrack(state?.tracks?.[state.currentIndex], false);
+      if (isLyricsVisible()) refreshLyricsForTrack(state?.tracks?.[state.currentIndex], false);
     });
+
+    if (!window.__wsLyricsSyncWired) {
+      window.__wsLyricsSyncWired = true;
+      window.addEventListener('omnideck:workspace-views', (ev) => {
+        const views = ev?.detail?.views || [];
+        if (views.includes('lyrics') || isLyricsVisible()) {
+          refreshLyricsForTrack(state?.tracks?.[state.currentIndex], false);
+        }
+      });
+    }
 
     // =========================================================================
     // Analysis Mode — Phase 1: Real-Time Studio Meters (RTA, Vectorscope, LUFS)
@@ -4147,9 +4491,26 @@
       }
     });
 
+    function isAnalysisVisible() {
+      const el = $('analysis-panel');
+      return el ? !el.hidden : Boolean(deckPrefs.analysisOpen);
+    }
+
+    if (!window.__wsAnalysisSyncWired) {
+      window.__wsAnalysisSyncWired = true;
+      window.addEventListener('omnideck:workspace-views', () => {
+        if (isAnalysisVisible()) {
+          if (!analysisState.rafId) drawAnalysisFrame();
+        } else if (analysisState.rafId) {
+          cancelAnimationFrame(analysisState.rafId);
+          analysisState.rafId = 0;
+        }
+      });
+    }
+
     function drawAnalysisFrame() {
       analysisState.rafId = 0;
-      if (!deckPrefs.analysisOpen) return;
+      if (!isAnalysisVisible()) return;
       analysisState.rafId = requestAnimationFrame(drawAnalysisFrame);
 
       const rtaCanvas = $('analysis-rta-canvas');
@@ -4370,7 +4731,7 @@
       const curTr = state?.tracks?.[state.currentIndex];
       if (curTr) {
         loadWaveformForTrack(curTr);
-        if (deckPrefs.lyricsOpen) refreshLyricsForTrack(curTr, false);
+        if (isLyricsVisible()) refreshLyricsForTrack(curTr, false);
       }
     }, 400);
     $('lyrics-refresh-btn')?.addEventListener('click', () => {

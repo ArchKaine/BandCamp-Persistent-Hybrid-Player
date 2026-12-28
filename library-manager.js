@@ -421,12 +421,73 @@ function resolvePythonCommand() {
         return c;
       }
       if (!fallback && !checkMutagen.error) {
-        fallback = c;
+        const checkPy = spawnSync(c.cmd, [...c.args, '-c', 'import sys; print(sys.executable)'], {
+          stdio: 'pipe',
+          windowsHide: true,
+          timeout: 3000,
+          env
+        });
+        if (!checkPy.error && checkPy.status === 0 && String(checkPy.stdout || '').trim()) {
+          fallback = c;
+        }
       }
     } catch {}
   }
   cachedPythonCmd = fallback || (process.platform === 'win32' ? { cmd: 'python', args: [] } : { cmd: 'python3', args: [] });
   return cachedPythonCmd;
+}
+
+let cachedPythonEnv = null;
+
+function getPythonEnvStatus(forceRefresh = false) {
+  if (forceRefresh) {
+    cachedPythonCmd = null;
+    cachedPythonEnv = null;
+  }
+  if (cachedPythonEnv) return cachedPythonEnv;
+  const py = resolvePythonCommand();
+  const env = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' };
+  let hasPython = false;
+  let hasMutagen = false;
+  let executable = '';
+  let error = '';
+  try {
+    const pyCheck = spawnSync(py.cmd, [...py.args, '-c', 'import sys; print(sys.executable)'], {
+      stdio: 'pipe',
+      windowsHide: true,
+      timeout: 3000,
+      env
+    });
+    if (!pyCheck.error && pyCheck.status === 0 && String(pyCheck.stdout || '').trim()) {
+      hasPython = true;
+      executable = String(pyCheck.stdout).trim().split(/\r?\n/)[0];
+      const mutCheck = spawnSync(py.cmd, [...py.args, '-c', 'import mutagen; print(getattr(mutagen, "__file__", "ok"))'], {
+        stdio: 'pipe',
+        windowsHide: true,
+        timeout: 3000,
+        env
+      });
+      if (!mutCheck.error && mutCheck.status === 0) {
+        hasMutagen = true;
+      } else {
+        error = String(mutCheck.stderr || mutCheck.error?.message || 'mutagen not installed').trim();
+      }
+    } else {
+      error = String(pyCheck.stderr || pyCheck.error?.message || `Python exited ${pyCheck.status}`).trim();
+    }
+  } catch (e) {
+    error = e && e.message ? e.message : String(e);
+  }
+  cachedPythonEnv = {
+    hasPython,
+    hasMutagen,
+    ok: hasPython && hasMutagen,
+    cmd: [py.cmd, ...py.args].join(' '),
+    executable,
+    platform: process.platform,
+    error: error.slice(0, 200)
+  };
+  return cachedPythonEnv;
 }
 
 function getDefaultMusicDir() {
@@ -1036,7 +1097,8 @@ class LibraryManager {
       playlists: [...(this.data.playlists || [])],
       smartPlaylists: [...(this.data.smartPlaylists || DEFAULT_SMART_PLAYLISTS)],
       lastScanAt: this.data.lastScanAt,
-      scanning: this.scanning
+      scanning: this.scanning,
+      tagEngine: getPythonEnvStatus(false)
     };
   }
 
@@ -1096,11 +1158,64 @@ class LibraryManager {
     return true;
   }
 
+  _resolveWatchTargets(inputPath) {
+    if (!inputPath || !fs.existsSync(inputPath)) return [];
+    const resolved = path.resolve(inputPath);
+    try {
+      const st = fs.statSync(resolved);
+      if (st.isDirectory()) return [resolved];
+      // Windows virtual Library manifest (.library-ms) -> expand to real member folders
+      if (process.platform === 'win32' && resolved.toLowerCase().endsWith('.library-ms')) {
+        const xml = fs.readFileSync(resolved, 'utf8');
+        const knownFolders = {
+          '{4BD8D571-6D19-48D3-BE97-422220080E43}': () => app.getPath('music'),
+          '{3214FAB5-9757-4298-BB61-92A9DEAA44FF}': () => path.join(process.env.PUBLIC || 'C:\\Users\\Public', 'Music'),
+          '{FDD39AD0-238F-46AF-ADB4-6C85480369C7}': () => app.getPath('documents'),
+          '{374DE290-123F-4565-9164-39C4925E467B}': () => app.getPath('downloads'),
+          '{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}': () => app.getPath('desktop')
+        };
+        const out = [];
+        const re = /<url>([^<]+)<\/url>/gi;
+        let m;
+        while ((m = re.exec(xml)) !== null) {
+          let raw = m[1].trim();
+          let target = '';
+          if (/^knownfolder:/i.test(raw)) {
+            const guid = raw.slice('knownfolder:'.length).trim().toUpperCase();
+            if (knownFolders[guid]) {
+              try { target = knownFolders[guid](); } catch {}
+            }
+          } else if (/^file:\/\/\//i.test(raw)) {
+            target = decodeURIComponent(raw.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
+          } else if (/^[a-zA-Z]:[\\/]/.test(raw) || raw.startsWith('\\\\')) {
+            target = raw;
+          }
+          if (target) {
+            const abs = path.resolve(target);
+            try {
+              if (fs.existsSync(abs) && fs.statSync(abs).isDirectory() && !out.includes(abs)) {
+                out.push(abs);
+              }
+            } catch {}
+          }
+        }
+        return out;
+      }
+    } catch {}
+    return [];
+  }
+
   async addWatchDir(dirPath) {
-    if (!dirPath || !fs.existsSync(dirPath)) return this.getSnapshot();
-    const resolved = path.resolve(dirPath);
-    if (!this.data.watchDirs.includes(resolved)) {
-      this.data.watchDirs.push(resolved);
+    const targets = this._resolveWatchTargets(dirPath);
+    if (!targets.length) return this.getSnapshot();
+    let added = false;
+    for (const resolved of targets) {
+      if (!this.data.watchDirs.includes(resolved)) {
+        this.data.watchDirs.push(resolved);
+        added = true;
+      }
+    }
+    if (added) {
       this._save();
       this._syncWatchers();
     }
@@ -1190,24 +1305,27 @@ class LibraryManager {
       const now = Date.now();
       for (let i = 0; i < toScan.length; i += batchSize) {
         const batch = toScan.slice(i, i + batchSize);
-        const metaMap = await runPythonJson(PY_SCAN_SCRIPT, batch);
+        let metaMap = {};
+        try {
+          metaMap = await runPythonJson(PY_SCAN_SCRIPT, batch) || {};
+        } catch (err) {
+          console.warn('[LibraryManager] Python tag scan failed; using filename fallback:', err && err.message ? err.message : err);
+        }
         for (const f of batch) {
           const st = statsMap.get(f);
           const m = metaMap[f] || {};
           const prev = this.data.tracks[f];
+          const parentAlbum = path.basename(path.dirname(f)) || 'Unknown Album';
+          const grandParentArtist = path.basename(path.dirname(path.dirname(f))) || 'Unknown Artist';
           this.data.tracks[f] = {
             path: f,
             title: m.title || path.basename(f, path.extname(f)),
-            artist: m.artist || 'Unknown Artist',
-            album: m.album || 'Unknown Album',
+            artist: m.artist || grandParentArtist,
+            album: m.album || parentAlbum,
             genre: m.genre || '',
             year: m.year || '',
             trackNo: m.trackNo || '',
             duration: Number(m.duration) || 0,
-        rgTrackGain: typeof m.rgTrackGain === 'number' ? m.rgTrackGain : null,
-        rgTrackPeak: typeof m.rgTrackPeak === 'number' ? m.rgTrackPeak : null,
-        rgAlbumGain: typeof m.rgAlbumGain === 'number' ? m.rgAlbumGain : null,
-        rgAlbumPeak: typeof m.rgAlbumPeak === 'number' ? m.rgAlbumPeak : null,
             rgTrackGain: typeof m.rgTrackGain === 'number' ? m.rgTrackGain : null,
             rgTrackPeak: typeof m.rgTrackPeak === 'number' ? m.rgTrackPeak : null,
             rgAlbumGain: typeof m.rgAlbumGain === 'number' ? m.rgAlbumGain : null,
@@ -1248,7 +1366,12 @@ class LibraryManager {
   async rescanFiles(filePaths) {
     const existing = filePaths.filter((p) => p && fs.existsSync(p));
     if (!existing.length) return;
-    const metaMap = await runPythonJson(PY_SCAN_SCRIPT, existing);
+    let metaMap = {};
+    try {
+      metaMap = await runPythonJson(PY_SCAN_SCRIPT, existing) || {};
+    } catch (err) {
+      console.warn('[LibraryManager] Python rescan failed; using filename fallback:', err && err.message ? err.message : err);
+    }
     for (const filePath of existing) {
       const st = fs.statSync(filePath);
       const m = metaMap[filePath] || {};
@@ -1825,14 +1948,50 @@ class LibraryManager {
       for (const dir of res.filePaths) await this.addWatchDir(dir);
       return this.getSnapshot();
     });
+    ipcMain.handle('lib:import-windows-music-library', async () => {
+      if (process.platform !== 'win32') {
+        return { ok: false, added: 0, message: 'Windows Libraries are only available on Windows.', snapshot: this.getSnapshot() };
+      }
+      const appData = process.env.APPDATA || app.getPath('appData');
+      const musicLibMs = path.join(appData, 'Microsoft', 'Windows', 'Libraries', 'Music.library-ms');
+      let targets = fs.existsSync(musicLibMs) ? this._resolveWatchTargets(musicLibMs) : [];
+      if (!targets.length) {
+        try {
+          const fallbackMusic = app.getPath('music');
+          if (fallbackMusic && fs.existsSync(fallbackMusic)) targets = [path.resolve(fallbackMusic)];
+        } catch {}
+      }
+      if (!targets.length) {
+        return { ok: false, added: 0, message: 'No folders found in Windows Music Library.', snapshot: this.getSnapshot() };
+      }
+      let added = 0;
+      for (const dir of targets) {
+        if (!this.data.watchDirs.includes(dir)) {
+          this.data.watchDirs.push(dir);
+          added++;
+        }
+      }
+      if (added > 0) {
+        this._save();
+        this._syncWatchers();
+        await this.scanAll();
+      }
+      const msg = added > 0
+        ? `Imported ${added} folder(s) from Windows Music Library.`
+        : `All ${targets.length} Windows Music Library folder(s) are already watched.`;
+      return { ok: true, added, dirs: targets, message: msg, snapshot: this.getSnapshot() };
+    });
     ipcMain.handle('lib:add-watch-path', (_e, dirPath) => this.addWatchDir(dirPath));
     ipcMain.handle('lib:remove-watch-folder', (_e, dirPath) => this.removeWatchDir(dirPath));
     ipcMain.handle('lib:rescan', () => this.scanAll());
+    ipcMain.handle('lib:check-python-env', () => {
+      const status = getPythonEnvStatus(true);
+      this._broadcast('lib:updated', this.getSnapshot());
+      return status;
+    });
     ipcMain.handle('lib:record-play', (_e, track) => this.recordPlay(track));
-    ipcMain.handle('lib:resolve-tracks', async (_e, filePaths) => {
-      if (!Array.isArray(filePaths) || !filePaths.length) return [];
-      const tracks = await this.buildLocalTracksFromPaths(filePaths);
-      if (!Array.isArray(tracks)) return [];
+    const enrichTracksFromIndex = (tracks) => {
+      if (!Array.isArray(tracks) || !tracks.length) return [];
       const store = this.index?.tracks || this.data?.tracks || this.tracks;
       const lookup = (p) => {
         if (!p || !store) return null;
@@ -1843,13 +2002,25 @@ class LibraryManager {
       };
       for (const tr of tracks) {
         const hit = lookup(tr.localPath || tr.filePath || tr.path);
-        if (hit && hit.genre && !tr.genre) tr.genre = hit.genre;
+        if (!hit) continue;
+        if (hit.genre && !tr.genre) tr.genre = hit.genre;
+        if (hit.spectralStatus && !tr.spectralStatus) tr.spectralStatus = hit.spectralStatus;
+        if (hit.spectralCutoffKhz != null && tr.spectralCutoffKhz == null) {
+          tr.spectralCutoffKhz = hit.spectralCutoffKhz;
+        }
       }
       return tracks;
+    };
+    ipcMain.handle('lib:resolve-tracks', async (_e, filePaths) => {
+      if (!Array.isArray(filePaths) || !filePaths.length) return [];
+      const tracks = await this.buildLocalTracksFromPaths(filePaths);
+      return enrichTracksFromIndex(tracks);
     });
-    ipcMain.handle('lib:load-m3u-playlist', (_e, m3uPath) => {
+    ipcMain.handle('lib:load-m3u-playlist', async (_e, m3uPath) => {
       const paths = parseM3uPaths(m3uPath);
-      return paths.length ? this.buildLocalTracksFromPaths(paths) : [];
+      if (!paths.length) return [];
+      const tracks = await this.buildLocalTracksFromPaths(paths);
+      return enrichTracksFromIndex(tracks);
     });
     ipcMain.handle('lib:save-smart-playlist', (_e, rule) => this.saveSmartPlaylist(rule));
     ipcMain.handle('lib:delete-smart-playlist', (_e, id) => this.deleteSmartPlaylist(id));

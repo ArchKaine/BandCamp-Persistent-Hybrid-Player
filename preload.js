@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('__bcDesktopBridge', {
 
   reportState: (info) => ipcRenderer.send('bc:desktop-state', info),
   reportTheme: (theme) => ipcRenderer.send('bc:theme-changed', theme),
+  popInToDeck: () => ipcRenderer.invoke('bc:pop-in-to-deck'),
   onCommand: (cb) => {
     const handler = (_event, cmd) => cb(cmd);
     ipcRenderer.on('bc:command', handler);

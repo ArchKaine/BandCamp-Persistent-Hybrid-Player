@@ -1,0 +1,776 @@
+/* ============================================================================
+ * OmniDeck Studio v5 — Blender-Style BSP Workspace & 48px Mini-Bar Windowshade
+ * ============================================================================ */
+
+/* --- Workspace Topbar --- */
+.ws-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 28px;
+  padding: 0 10px;
+  background: var(--bg-elevated, rgba(16, 19, 27, 0.92));
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  font-size: 11px;
+  user-select: none;
+  flex-shrink: 0;
+  z-index: 20;
+}
+
+.ws-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ws-tabs::-webkit-scrollbar { display: none; }
+
+.ws-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 21px;
+  padding: 0 9px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted, #9aa4b2);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.ws-tab:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary, #eef2f7);
+}
+.ws-tab.active {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.42);
+  color: var(--text-primary, #f8fafc);
+}
+.ws-tab-close {
+  opacity: 0.55;
+  font-size: 10px;
+  line-height: 1;
+  padding: 1px 2px;
+  border-radius: 3px;
+}
+.ws-tab-close:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.ws-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.ws-action-btn {
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted, #9aa4b2);
+  font-size: 11px;
+  cursor: pointer;
+}
+.ws-action-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-primary, #f8fafc);
+}
+
+/* Hide workspace UI in Windowshade mode */
+.shaded .ws-topbar,
+.shaded .ws-root,
+body.shaded .ws-topbar,
+body.shaded .ws-root,
+#app.shaded .ws-topbar,
+#app.shaded .ws-root {
+  display: none !important;
+}
+
+/* --- Active BSP Layout Mode --- */
+body.ws-bsp-active,
+body.ws-bsp-active #app {
+  height: 100vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+body.ws-bsp-active #main-body {
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+  padding-bottom: 6px !important;
+}
+
+body.ws-bsp-active #main-body > .hero,
+body.ws-bsp-active #main-body > .transport {
+  flex-shrink: 0;
+}
+
+.ws-root {
+  display: none;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  padding: 6px 8px 4px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+body.ws-bsp-active .ws-root {
+  display: flex;
+}
+
+/* --- BSP Split Nodes & Gutters --- */
+.ws-split {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
+.ws-split.ws-dir-h { flex-direction: row; }
+.ws-split.ws-dir-v { flex-direction: column; }
+
+.ws-branch {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ws-gutter {
+  position: relative;
+  flex: 0 0 6px;
+  background: transparent;
+  z-index: 5;
+  transition: background 0.12s ease;
+}
+.ws-dir-h > .ws-gutter { cursor: col-resize; }
+.ws-dir-v > .ws-gutter { cursor: row-resize; }
+
+.ws-gutter::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  border-radius: 2px;
+  background: var(--border, rgba(255, 255, 255, 0.08));
+  transition: background 0.12s ease;
+}
+.ws-dir-h > .ws-gutter::after { width: 2px; height: 100%; }
+.ws-dir-v > .ws-gutter::after { height: 2px; width: 100%; }
+
+.ws-gutter:hover::after,
+.ws-gutter.dragging::after {
+  background: var(--accent, #38bdf8);
+}
+
+/* Auto-stack horizontal splits on narrow windows */
+.ws-root.ws-narrow .ws-split.ws-dir-h {
+  flex-direction: column;
+}
+.ws-root.ws-narrow .ws-dir-h > .ws-gutter {
+  cursor: row-resize;
+}
+.ws-root.ws-narrow .ws-dir-h > .ws-gutter::after {
+  height: 2px;
+  width: 100%;
+}
+
+/* --- BSP Leaf Pane --- */
+.ws-leaf {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-panel, rgba(20, 24, 34, 0.85));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.09));
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.ws-leaf-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 25px;
+  padding: 0 6px;
+  background: rgba(255, 255, 255, 0.03);
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.07));
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.ws-view-select {
+  height: 19px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: var(--bg-elevated, #151924);
+  color: var(--text-primary, #eef2f7);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+}
+
+.ws-leaf-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ws-leaf-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted, #9aa4b2);
+  font-size: 11px;
+  cursor: pointer;
+}
+.ws-leaf-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-primary, #fff);
+}
+.ws-leaf-btn:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+
+/* Blender-style corner drag grip */
+.ws-corner-grip {
+  width: 14px;
+  height: 14px;
+  cursor: crosshair;
+  opacity: 0.45;
+  background:
+    linear-gradient(135deg, transparent 55%, currentColor 55%, currentColor 65%, transparent 65%),
+    linear-gradient(135deg, transparent 78%, currentColor 78%, currentColor 88%, transparent 88%);
+  color: var(--text-muted, #9aa4b2);
+  margin-left: 2px;
+}
+.ws-corner-grip:hover { opacity: 1; color: var(--accent, #38bdf8); }
+
+.ws-leaf-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+/* Reparented OmniDeck panels fill their BSP leaf cleanly */
+.ws-leaf-body > section {
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 1 auto !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  margin: 0 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  overflow: auto;
+}
+.ws-leaf-body > #library-panel,
+.ws-leaf-body > #queue-panel {
+  overflow: hidden !important;
+}
+.ws-leaf-body > #library-panel .lib-resize-handle {
+  display: none !important;
+}
+
+.ws-empty-pane {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: 1;
+  color: var(--text-muted, #9aa4b2);
+  font-size: 12px;
+  padding: 16px;
+  text-align: center;
+}
+
+/* Corner-drag split preview overlay */
+.ws-split-preview {
+  position: absolute;
+  pointer-events: none;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1.5px dashed var(--accent, #38bdf8);
+  border-radius: 5px;
+  z-index: 30;
+}
+
+/* Gutter right-click context menu */
+.ws-ctx-menu {
+  position: fixed;
+  z-index: 9999;
+  min-width: 155px;
+  padding: 4px;
+  border-radius: 7px;
+  background: var(--bg-elevated, #151924);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ws-ctx-menu button {
+  text-align: left;
+  padding: 5px 9px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-primary, #eef2f7);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.ws-ctx-menu button:hover {
+  background: rgba(56, 189, 248, 0.18);
+}
+
+/* ============================================================================
+ * Redesigned 48px "Mini-Bar" Windowshade
+ * ============================================================================ */
+#shade-bar {
+  position: relative;
+  min-height: 48px !important;
+  height: 48px !important;
+  padding: 0 10px 4px 10px !important;
+  gap: 10px !important;
+  align-items: center !important;
+  background: var(--bg-panel, #131722) !important;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  box-sizing: border-box;
+}
+
+#shade-bar .shade-art {
+  width: 34px !important;
+  height: 34px !important;
+  border-radius: 6px !important;
+  object-fit: cover;
+  flex-shrink: 0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+#shade-bar .shade-controls {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+#shade-bar .shade-meta {
+  position: static !important;
+  display: flex !important;
+  flex-direction: column;
+  justify-content: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 0 !important;
+}
+
+#shade-bar .shade-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+#shade-bar .shade-title {
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#shade-bar .shade-time {
+  font-size: 11px !important;
+  opacity: 0.72;
+  flex-shrink: 0;
+}
+
+/* Edge-to-edge bottom scrubber: 2px resting, 6px on hover */
+#shade-bar .shade-seek {
+  position: absolute !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  width: 100% !important;
+  height: 3px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+  opacity: 0.85;
+  cursor: pointer;
+  transition: height 0.14s ease, opacity 0.14s ease;
+  z-index: 10;
+}
+
+#shade-bar:hover .shade-seek,
+#shade-bar .shade-seek:hover {
+  height: 6px !important;
+  opacity: 1;
+}
+
+#shade-bar .shade-meter {
+  height: 24px !important;
+  opacity: 0.85;
+  border-radius: 4px;
+}
+
+#shade-bar .shade-vol {
+  width: 58px !important;
+}
+
+/* --- Compositor & Paint Isolation --- */
+.ws-leaf {
+  contain: layout style paint;
+}
+.ws-leaf-body {
+  contain: strict;
+}
+#viz-canvas,
+#shade-meter,
+#analysis-panel canvas {
+  transform: translateZ(0);
+  will-change: contents;
+  contain: strict;
+}
+
+/* --- Locked Pane & Gutter Styling --- */
+.ws-leaf.ws-locked {
+  border-color: rgba(56, 189, 248, 0.28);
+}
+.ws-lock-btn.locked {
+  color: var(--accent, #38bdf8);
+  opacity: 0.95;
+}
+.ws-view-select:disabled {
+  opacity: 0.85;
+  cursor: default;
+}
+.ws-gutter.ws-gutter-locked {
+  cursor: default !important;
+  opacity: 0.55;
+}
+.ws-gutter.ws-gutter-locked:hover::after {
+  background: var(--border, rgba(255, 255, 255, 0.08));
+}
+@keyframes wsLockedPulse {
+  0%, 100% { box-shadow: none; }
+  50% { box-shadow: inset 0 0 0 1.5px var(--accent, #38bdf8); }
+}
+.ws-leaf.ws-locked-flash {
+  animation: wsLockedPulse 0.35s ease;
+}
+
+/* --- Adaptive EQ Slider Height --- */
+.ws-leaf-body > #eq-panel .eq-slider {
+  height: clamp(42px, 34cqh, 96px) !important;
+}
+@container ws-pane (max-height: 175px) {
+  .ws-leaf-body > #eq-panel .eq-slider {
+    height: clamp(38px, 46cqh, 72px) !important;
+  }
+}
+
+/* --- Missing Album Art Lookup UI --- */
+#hero-art-empty {
+  position: relative;
+}
+.find-art-btn {
+  position: absolute;
+  bottom: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  background: rgba(15, 23, 42, 0.88);
+  color: #e2e8f0;
+  font-size: 9.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: opacity 0.14s ease, background 0.14s ease;
+}
+#hero-art-empty:hover .find-art-btn,
+.find-art-btn:hover {
+  opacity: 1;
+  background: rgba(56, 189, 248, 0.24);
+}
+.art-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  background: rgba(0, 0, 0, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.art-modal {
+  width: min(560px, 94vw);
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bg-elevated, #151924);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+  color: var(--text-primary, #f1f5f9);
+}
+.art-modal-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+}
+.art-modal-close {
+  border: none;
+  background: transparent;
+  color: var(--text-muted, #94a3b8);
+  cursor: pointer;
+  font-size: 14px;
+}
+.art-modal-bar {
+  display: flex;
+  gap: 6px;
+}
+.art-modal-bar input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  background: rgba(0, 0, 0, 0.25);
+  color: inherit;
+  font-size: 12px;
+}
+.art-modal-status {
+  font-size: 11px;
+  color: var(--text-muted, #94a3b8);
+}
+.art-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 8px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.art-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
+  border-radius: 7px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: rgba(255, 255, 255, 0.03);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.art-card:hover {
+  border-color: var(--accent, #38bdf8);
+  background: rgba(56, 189, 248, 0.1);
+}
+.art-card img {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.3);
+}
+.art-card-title {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.art-card-sub {
+  font-size: 10px;
+  color: var(--text-muted, #94a3b8);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* --- Adaptive Lyrics Pane --- */
+.ws-leaf-body > #lyrics-panel {
+  display: flex !important;
+  flex-direction: column !important;
+  height: 100% !important;
+  max-height: none !important;
+  overflow: hidden !important;
+}
+.ws-leaf-body > #lyrics-panel #lyrics-body {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  overflow-y: auto !important;
+}
+
+/* --- Floating Lyrics Pop-Out --- */
+.ws-lyrics-popout {
+  position: fixed;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  min-width: 240px;
+  min-height: 200px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 56px);
+  resize: both;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--bg-elevated, #141822);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.62);
+  contain: layout style;
+}
+.ws-lyrics-popout[hidden] {
+  display: none !important;
+}
+.ws-lyrics-popout.dragging {
+  user-select: none;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(56, 189, 248, 0.55);
+}
+.ws-popout-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  cursor: move;
+  user-select: none;
+  flex-shrink: 0;
+}
+.ws-popout-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted, #94a3b8);
+}
+.ws-popout-acts {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.ws-popout-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ws-popout-body > #lyrics-panel {
+  display: flex !important;
+  flex-direction: column !important;
+  width: 100% !important;
+  height: 100% !important;
+  max-height: none !important;
+  margin: 0 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  overflow: hidden !important;
+}
+.ws-popout-body > #lyrics-panel #lyrics-body {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  overflow-y: auto !important;
+}
+
+/* --- Embedded Bandcamp Tab --- */
+.ws-bc-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  background: var(--bg-panel, #11141c);
+}
+.ws-bc-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  flex-shrink: 0;
+}
+.ws-bc-btn {
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary, #e2e8f0);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ws-bc-btn:hover {
+  border-color: var(--accent, #38bdf8);
+  background: rgba(56, 189, 248, 0.14);
+}
+.ws-bc-url {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--text-muted, #94a3b8);
+  font-size: 11px;
+  font-family: var(--font-mono, monospace);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-bc-host {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  background: #11141c;
+}

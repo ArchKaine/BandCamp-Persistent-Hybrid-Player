@@ -1,6 +1,7 @@
 const {
   app,
   BrowserWindow,
+  WebContentsView,
   Tray,
   Menu,
   ipcMain,
@@ -460,6 +461,9 @@ function loadWindowState() {
     if (parsed.deck && typeof parsed.deck === 'object') {
       base.deck.width = clampDim(parsed.deck.width, DECK_MIN_WIDTH, maxW, DEFAULT_WINDOW_STATE.deck.width);
       base.deck.height = clampDim(parsed.deck.height, DECK_MIN_EXPANDED_HEIGHT, maxH, DEFAULT_WINDOW_STATE.deck.height);
+      if (typeof parsed.deck.x === 'number' && Number.isFinite(parsed.deck.x)) base.deck.x = Math.round(parsed.deck.x);
+      if (typeof parsed.deck.y === 'number' && Number.isFinite(parsed.deck.y)) base.deck.y = Math.round(parsed.deck.y);
+      base.deck.isMaximized = Boolean(parsed.deck.isMaximized);
       base.deck.shaded = Boolean(parsed.deck.shaded);
       base.deck.alwaysOnTop = Boolean(parsed.deck.alwaysOnTop);
       base.deck.eqOpen = Boolean(parsed.deck.eqOpen);
@@ -893,6 +897,12 @@ function registerLocalAudioProtocol() {
         }
       }
       if (!filePath || !fs.existsSync(filePath)) {
+        if (parsed.hostname === 'art' || parsed.hostname === 'track-art') {
+          return new Response(null, {
+            status: 204,
+            headers: { 'Access-Control-Allow-Origin': '*' }
+          });
+        }
         return new Response('Not found', { status: 404 });
       }
 
@@ -2693,16 +2703,68 @@ function emitSettingsChanged() {
   }
 }
 
+function isBoundsVisibleOnAnyDisplay(bounds) {
+  try {
+    const { screen } = require('electron');
+    const displays = screen.getAllDisplays();
+    if (!displays || !displays.length) return false;
+    return displays.some((d) => {
+      const wa = d.workArea;
+      const overlapX = Math.max(0, Math.min(bounds.x + bounds.width, wa.x + wa.width) - Math.max(bounds.x, wa.x));
+      const overlapY = Math.max(0, Math.min(bounds.y + bounds.height, wa.y + wa.height) - Math.max(bounds.y, wa.y));
+      return overlapX >= Math.min(120, bounds.width) && overlapY >= Math.min(40, bounds.height);
+    });
+  } catch {
+    return false;
+  }
+}
+
+function getInitialDeckCoords(width, height) {
+  const savedX = windowState.deck && Number.isFinite(windowState.deck.x) ? Math.round(windowState.deck.x) : null;
+  const savedY = windowState.deck && Number.isFinite(windowState.deck.y) ? Math.round(windowState.deck.y) : null;
+  if (savedX !== null && savedY !== null && isBoundsVisibleOnAnyDisplay({ x: savedX, y: savedY, width, height })) {
+    return { x: savedX, y: savedY };
+  }
+  try {
+    const { screen } = require('electron');
+    const wa = screen.getPrimaryDisplay().workArea;
+    return {
+      x: Math.round(wa.x + Math.max(0, (wa.width - width) / 2)),
+      y: Math.round(wa.y + Math.max(0, (wa.height - height) / 2))
+    };
+  } catch {
+    return {};
+  }
+}
+
+function recordDeckWindowPosition() {
+  if (!deckWindow || deckWindow.isDestroyed() || deckWindow.isMinimized()) return;
+  const isMax = deckWindow.isMaximized();
+  windowState.deck.isMaximized = isMax;
+  if (!isMax) {
+    const b = deckWindow.getBounds();
+    if (Number.isFinite(b.x) && Number.isFinite(b.y)) {
+      windowState.deck.x = b.x;
+      windowState.deck.y = b.y;
+    }
+  }
+  recordDeckWindowSize();
+}
+
 function createDeckWindow() {
   if (deckWindow && !deckWindow.isDestroyed()) return deckWindow;
 
+  const initialWidth = Math.max(DECK_MIN_WIDTH, windowState.deck.width || 820);
   const initialHeight = windowState.deck.shaded
     ? SHADE_HEIGHT
     : Math.max(DECK_MIN_EXPANDED_HEIGHT, windowState.deck.height || 560);
+  const initialPos = getInitialDeckCoords(initialWidth, initialHeight);
 
   deckWindow = new BrowserWindow({
-    width: Math.max(DECK_MIN_WIDTH, windowState.deck.width || 820),
+    width: initialWidth,
     height: initialHeight,
+    ...(Number.isFinite(initialPos.x) ? { x: initialPos.x } : {}),
+    ...(Number.isFinite(initialPos.y) ? { y: initialPos.y } : {}),
     minWidth: DECK_MIN_WIDTH,
     minHeight: windowState.deck.shaded ? SHADE_HEIGHT : DECK_MIN_EXPANDED_HEIGHT,
     maxHeight: windowState.deck.shaded ? SHADE_HEIGHT : undefined,
@@ -2731,6 +2793,9 @@ function createDeckWindow() {
     if (shownOnce || !deckWindow || deckWindow.isDestroyed()) return;
     shownOnce = true;
     deckWindow.show();
+    if (windowState.deck.isMaximized && !windowState.deck.shaded) {
+      deckWindow.maximize();
+    }
     deckWindow.focus();
     updateTrayMenu();
   };
@@ -2738,17 +2803,16 @@ function createDeckWindow() {
   // Fallback in case Wayland delays ready-to-show on a frameless window
   setTimeout(revealDeck, 700);
 
-  deckWindow.on('resize', recordDeckWindowSize);
+  deckWindow.on('move', recordDeckWindowPosition);
+  deckWindow.on('resize', recordDeckWindowPosition);
+  deckWindow.on('maximize', recordDeckWindowPosition);
+  deckWindow.on('unmaximize', recordDeckWindowPosition);
   deckWindow.on('hide', () => {
-    recordDeckWindowSize();
-    flushWindowState();
-  });
-  deckWindow.on('close', () => {
-    recordDeckWindowSize();
+    recordDeckWindowPosition();
     flushWindowState();
   });
   deckWindow.on('close', (e) => {
-    recordDeckWindowSize();
+    recordDeckWindowPosition();
     flushWindowState();
     if (!isQuitting) {
       e.preventDefault();
@@ -2784,6 +2848,36 @@ function toggleDeckWindow() {
   } else {
     showDeckWindow();
   }
+}
+
+function centerDeckWindowOnPrimary() {
+  const win = createDeckWindow();
+  scheduleAppUpdateChecks();
+  if (win.isMinimized()) win.restore();
+  if (win.isMaximized()) win.unmaximize();
+  try {
+    const { screen } = require('electron');
+    const wa = screen.getPrimaryDisplay().workArea;
+    const cur = win.getBounds();
+    const width = Math.min(Math.max(DECK_MIN_WIDTH, cur.width || 820), wa.width);
+    const height = windowState.deck.shaded
+      ? SHADE_HEIGHT
+      : Math.min(Math.max(DECK_MIN_EXPANDED_HEIGHT, cur.height || 560), wa.height);
+    const x = Math.round(wa.x + (wa.width - width) / 2);
+    const y = Math.round(wa.y + (wa.height - height) / 2);
+    win.setBounds({ x, y, width, height });
+    windowState.deck.x = x;
+    windowState.deck.y = y;
+    windowState.deck.width = width;
+    if (!windowState.deck.shaded) windowState.deck.height = height;
+    windowState.deck.isMaximized = false;
+    flushWindowState();
+  } catch {
+    win.center();
+  }
+  win.show();
+  win.focus();
+  updateTrayMenu();
 }
 
 // -----------------------------------------------------------------------------
@@ -2831,6 +2925,10 @@ function updateTrayMenu() {
     {
       label: deckVisible ? 'Focus Studio Deck' : 'Open Studio Deck',
       click: () => showDeckWindow()
+    },
+    {
+      label: 'Center Studio Deck on Primary Screen',
+      click: () => centerDeckWindowOnPrimary()
     },
     {
       label: pmStatus.running ? 'Close projectM Visualizer' : 'Launch projectM Visualizer',
@@ -3442,7 +3540,441 @@ function registerIpc() {
   });
 
   ipcMain.handle('deck:get-settings', () => settings);
-  ipcMain.handle('deck:get-app-update', () => {
+  ipcMain.handle('deck:search-album-art', async (_e, opts = {}) => {
+  const LIGATURES = {
+    'Æ': 'AE', 'æ': 'ae', 'Œ': 'OE', 'œ': 'oe', 'ß': 'ss',
+    'Ø': 'O', 'ø': 'o', 'Ł': 'L', 'ł': 'l', 'Đ': 'D', 'đ': 'd',
+    'Ð': 'D', 'ð': 'd', 'Þ': 'Th', 'þ': 'th'
+  };
+  const foldToAscii = (s) => String(s || '')
+    .replace(/[ÆæŒœßØøŁłĐđÐðÞþ]/g, (ch) => LIGATURES[ch] || ch)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[’‘`]/g, "'")
+    .trim();
+  const cleanNoise = (s) => String(s || '')
+    .replace(/[\[(](?:[^\]()]*?(?:flac|mp3|wav|alac|24bit|16bit|remaster|deluxe|edition|explicit|bonus|disc\s*\d+|cd\s*\d+)[^\]()]*)[\])]/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const artist = cleanNoise(opts.artist || '');
+  const album = cleanNoise(opts.album || '');
+  const rawQuery = cleanNoise(opts.query || `${artist} ${album}`);
+  if (!rawQuery) return { ok: true, results: [] };
+
+  const asciiQuery = foldToAscii(rawQuery);
+  const queries = asciiQuery && asciiQuery.toLowerCase() !== rawQuery.toLowerCase()
+    ? [rawQuery, asciiQuery]
+    : [rawQuery];
+
+  const results = [];
+  const seen = new Set();
+  const addResult = (item) => {
+    if (!item || !item.url || seen.has(item.url)) return;
+    seen.add(item.url);
+    results.push(item);
+  };
+
+  const fetchJson = async (url, headers = {}) => {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 7000);
+    try {
+      const res = await fetch(url, {
+        signal: ctrl.signal,
+        headers: { 'User-Agent': 'OmniDeckStudio/5.0 (https://github.com/ArchKaine)', ...headers }
+      });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(t);
+    }
+  };
+
+  // 1. iTunes Search API: query raw + ASCII-folded (fixes Ænima -> Aenima, Björk -> Bjork, etc.)
+  const itunesTask = (async () => {
+    let found = 0;
+    const parseItunes = (data) => {
+      if (!data || !Array.isArray(data.results)) return;
+      for (const r of data.results) {
+        const thumb = r.artworkUrl100 || r.artworkUrl60;
+        if (!thumb) continue;
+        const hiRes = thumb.replace(/\/\d+x\d+bb\./, '/600x600bb.');
+        const before = results.length;
+        addResult({
+          title: r.collectionName || r.trackName || rawQuery,
+          artist: r.artistName || '',
+          thumb,
+          url: hiRes,
+          source: 'iTunes'
+        });
+        if (results.length > before) found++;
+      }
+    };
+
+    const albumHits = await Promise.all(
+      queries.map((q) => fetchJson(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=album&limit=8`))
+    );
+    for (const d of albumHits) parseItunes(d);
+
+    // Fallback to general music search (catches track-title queries when album tag is missing)
+    if (found === 0) {
+      const songData = await fetchJson(`https://itunes.apple.com/search?term=${encodeURIComponent(asciiQuery || rawQuery)}&media=music&limit=8`);
+      parseItunes(songData);
+    }
+  })();
+
+  // 2. MusicBrainz Release Groups + Cover Art Archive (canonical cover across all pressings)
+  const mbTask = (async () => {
+    const parseMb = (data) => {
+      if (!data || !Array.isArray(data['release-groups'])) return 0;
+      let added = 0;
+      for (const rg of data['release-groups']) {
+        if (!rg.id) continue;
+        const mbArtist = Array.isArray(rg['artist-credit'])
+          ? rg['artist-credit'].map((c) => c.name || c.artist?.name || '').join('')
+          : '';
+        const before = results.length;
+        addResult({
+          title: rg.title || rawQuery,
+          artist: mbArtist,
+          thumb: `https://coverartarchive.org/release-group/${rg.id}/front-250`,
+          url: `https://coverartarchive.org/release-group/${rg.id}/front-500`,
+          source: 'CoverArtArchive'
+        });
+        if (results.length > before) added++;
+      }
+      return added;
+    };
+
+    const primaryMbQ = (artist && album && rawQuery.toLowerCase() === `${artist} ${album}`.toLowerCase())
+      ? `releasegroup:(${album.replace(/[()"]/g, '')}) AND artist:(${artist.replace(/[()"]/g, '')})`
+      : rawQuery;
+    const d1 = await fetchJson(
+      `https://musicbrainz.org/ws/2/release-group/?query=${encodeURIComponent(primaryMbQ)}&fmt=json&limit=6`,
+      { Accept: 'application/json' }
+    );
+    const n1 = parseMb(d1);
+
+    if (n1 === 0 && asciiQuery && asciiQuery.toLowerCase() !== primaryMbQ.toLowerCase()) {
+      const d2 = await fetchJson(
+        `https://musicbrainz.org/ws/2/release-group/?query=${encodeURIComponent(asciiQuery)}&fmt=json&limit=6`,
+        { Accept: 'application/json' }
+      );
+      parseMb(d2);
+    }
+  })();
+
+  await Promise.allSettled([itunesTask, mbTask]);
+  return { ok: true, results };
+});
+
+ipcMain.handle('deck:save-album-art', async (_e, opts = {}) => {
+  try {
+    const trackPath = String(opts.trackPath || '').trim();
+    let buf = null;
+    let ext = '.jpg';
+
+    if (opts.pickLocal) {
+      const win = (deckWindow && !deckWindow.isDestroyed()) ? deckWindow : undefined;
+      const picked = await dialog.showOpenDialog(win, {
+        title: 'Choose Album Cover Image',
+        properties: ['openFile'],
+        filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp'] }]
+      });
+      if (picked.canceled || !picked.filePaths || !picked.filePaths[0]) {
+        return { ok: false, canceled: true };
+      }
+      const srcFile = picked.filePaths[0];
+      buf = fs.readFileSync(srcFile);
+      ext = (path.extname(srcFile) || '.jpg').toLowerCase();
+      if (ext === '.jpeg') ext = '.jpg';
+    } else if (opts.imageUrl) {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 10000);
+      try {
+        const res = await fetch(opts.imageUrl, {
+          signal: ctrl.signal,
+          headers: { 'User-Agent': 'OmniDeckStudio/5.0 (https://github.com/ArchKaine)' }
+        });
+        if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+        const ct = String(res.headers.get('content-type') || '').toLowerCase();
+        if (ct.includes('png')) ext = '.png';
+        else if (ct.includes('webp')) ext = '.webp';
+        buf = Buffer.from(await res.arrayBuffer());
+      } finally {
+        clearTimeout(t);
+      }
+    }
+
+    if (!buf || !buf.length) return { ok: false, error: 'Empty image data' };
+
+    let fsTrackPath = trackPath;
+    if (fsTrackPath.startsWith('file://')) {
+      try {
+        const { fileURLToPath } = require('url');
+        fsTrackPath = fileURLToPath(fsTrackPath);
+      } catch {
+        fsTrackPath = decodeURIComponent(fsTrackPath.replace(/^file:\/\//, ''));
+      }
+    }
+    let savedPath = '';
+    if (fsTrackPath && !fsTrackPath.includes('://') && fs.existsSync(path.dirname(fsTrackPath))) {
+      savedPath = path.join(path.dirname(fsTrackPath), `cover${ext}`);
+      fs.writeFileSync(savedPath, buf);
+    }
+
+    const mime = ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg');
+    const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+    return { ok: true, savedPath, dataUrl };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+});
+
+let lyricsWindow = null;
+
+function createOrShowLyricsWindow() {
+  if (lyricsWindow && !lyricsWindow.isDestroyed()) {
+    if (lyricsWindow.isMinimized()) lyricsWindow.restore();
+    lyricsWindow.show();
+    lyricsWindow.focus();
+    return lyricsWindow;
+  }
+  lyricsWindow = new BrowserWindow({
+    width: 390,
+    height: 560,
+    minWidth: 280,
+    minHeight: 260,
+    backgroundColor: '#11141c',
+    autoHideMenuBar: true,
+    title: 'OmniDeck — Lyrics',
+    icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
+    webPreferences: {
+      preload: path.join(__dirname, 'lyrics-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  });
+  lyricsWindow.loadFile(path.join(__dirname, 'lyrics-window.html'));
+  lyricsWindow.on('closed', () => {
+    lyricsWindow = null;
+    if (deckWindow && !deckWindow.isDestroyed()) {
+      deckWindow.webContents.send('deck:lyrics-window-closed');
+    }
+  });
+  return lyricsWindow;
+}
+
+ipcMain.handle('deck:open-lyrics-window', () => {
+  createOrShowLyricsWindow();
+  return { ok: true, open: true };
+});
+
+ipcMain.handle('deck:close-lyrics-window', () => {
+  if (lyricsWindow && !lyricsWindow.isDestroyed()) {
+    lyricsWindow.close();
+  }
+  return { ok: true, open: false };
+});
+
+ipcMain.on('deck:lyrics-sync', (_e, payload) => {
+  if (lyricsWindow && !lyricsWindow.isDestroyed()) {
+    lyricsWindow.webContents.send('lyrics:update', payload);
+  }
+});
+
+ipcMain.on('lyrics:request-sync', () => {
+  if (deckWindow && !deckWindow.isDestroyed()) {
+    deckWindow.webContents.send('deck:lyrics-request-sync');
+  }
+});
+
+ipcMain.on('lyrics:seek', (_e, time) => {
+  if (deckWindow && !deckWindow.isDestroyed()) {
+    deckWindow.webContents.send('deck:lyrics-seek', time);
+  }
+});
+
+ipcMain.handle('lyrics:set-aot', (_e, flag) => {
+  if (lyricsWindow && !lyricsWindow.isDestroyed()) {
+    lyricsWindow.setAlwaysOnTop(Boolean(flag));
+  }
+  return { ok: true };
+});
+
+let bandcampView = null;
+let bandcampViewAttached = false;
+
+function sendBcViewState() {
+  if (!bandcampView || !deckWindow || deckWindow.isDestroyed()) return;
+  const wc = bandcampView.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  deckWindow.webContents.send('deck:bc-view-state', {
+    url: wc.getURL() || BANDCAMP_HOME,
+    title: wc.getTitle() || 'Bandcamp',
+    canGoBack: wc.navigationHistory ? wc.navigationHistory.canGoBack() : wc.canGoBack(),
+    canGoForward: wc.navigationHistory ? wc.navigationHistory.canGoForward() : wc.canGoForward(),
+    loading: wc.isLoading()
+  });
+}
+
+function ensureBandcampView() {
+  if (!deckWindow || deckWindow.isDestroyed()) return null;
+  if (bandcampView && bandcampView.webContents && !bandcampView.webContents.isDestroyed()) {
+    if (!bandcampViewAttached) {
+      deckWindow.contentView.addChildView(bandcampView);
+      bandcampViewAttached = true;
+    }
+    return bandcampView;
+  }
+
+  bandcampView = new WebContentsView({
+    webPreferences: {
+      ...getSharedWebPreferences(),
+      backgroundThrottling: false
+    }
+  });
+  deckWindow.contentView.addChildView(bandcampView);
+  bandcampViewAttached = true;
+  bandcampView.setVisible(false);
+
+  const wc = bandcampView.webContents;
+  wc.on('did-finish-load', async () => {
+    sendBcViewState();
+    if (!isBandcampUrl(wc.getURL())) return;
+    const scriptInfo = resolveUserscriptInfo();
+    if (!scriptInfo) return;
+    try {
+      const shimCode = fs.readFileSync(path.join(__dirname, 'gm-shim.js'), 'utf8');
+      await wc.executeJavaScript(shimCode, true);
+      await wc.executeJavaScript(scriptInfo.code, true);
+      await wc.executeJavaScript('window.__bchEmbeddedInDeck = true;', true);
+      const enhPath = path.join(__dirname, 'browser-enhancer.js');
+      if (fs.existsSync(enhPath)) {
+        const enhCode = fs.readFileSync(enhPath, 'utf8');
+        await wc.executeJavaScript(enhCode, true);
+      }
+    } catch (err) {
+      console.error('[EmbeddedBandcamp] Inject failed:', err);
+    }
+  });
+
+  wc.on('did-start-loading', sendBcViewState);
+  wc.on('did-stop-loading', sendBcViewState);
+  wc.on('did-navigate', sendBcViewState);
+  wc.on('did-navigate-in-page', sendBcViewState);
+  wc.on('page-title-updated', sendBcViewState);
+
+  wc.setWindowOpenHandler(({ url }) => {
+    if (isBandcampUrl(url)) {
+      wc.loadURL(url);
+      return { action: 'deny' };
+    }
+    shell.openExternal(url).catch(() => {});
+    return { action: 'deny' };
+  });
+
+  deckWindow.once('closed', () => {
+    bandcampViewAttached = false;
+    if (bandcampView && bandcampView.webContents && !bandcampView.webContents.isDestroyed()) {
+      try { bandcampView.webContents.destroy(); } catch {}
+    }
+    bandcampView = null;
+  });
+
+  wc.loadURL(BANDCAMP_HOME);
+  return bandcampView;
+}
+
+ipcMain.handle('deck:bc-view-set-bounds', (_e, opts = {}) => {
+  if (!deckWindow || deckWindow.isDestroyed()) return { ok: false };
+  const visible = Boolean(opts.visible);
+  if (!visible) {
+    if (bandcampView && bandcampView.webContents && !bandcampView.webContents.isDestroyed()) {
+      bandcampView.setVisible(false);
+    }
+    return { ok: true, visible: false };
+  }
+  const view = ensureBandcampView();
+  if (!view) return { ok: false };
+  const x = Math.max(0, Math.round(Number(opts.x) || 0));
+  const y = Math.max(0, Math.round(Number(opts.y) || 0));
+  const width = Math.max(100, Math.round(Number(opts.width) || 400));
+  const height = Math.max(100, Math.round(Number(opts.height) || 300));
+  view.setBounds({ x, y, width, height });
+  view.setVisible(true);
+  sendBcViewState();
+  return { ok: true, visible: true };
+});
+
+ipcMain.handle('deck:bc-view-nav', (_e, opts = {}) => {
+  const view = ensureBandcampView();
+  if (!view) return { ok: false };
+  const wc = view.webContents;
+  const action = String(opts.action || '');
+  if (action === 'back') {
+    if (wc.navigationHistory ? wc.navigationHistory.canGoBack() : wc.canGoBack()) {
+      if (wc.navigationHistory) wc.navigationHistory.goBack();
+      else wc.goBack();
+    }
+  } else if (action === 'forward') {
+    if (wc.navigationHistory ? wc.navigationHistory.canGoForward() : wc.canGoForward()) {
+      if (wc.navigationHistory) wc.navigationHistory.goForward();
+      else wc.goForward();
+    }
+  } else if (action === 'reload') {
+    wc.reload();
+  } else if (action === 'home') {
+    wc.loadURL(BANDCAMP_HOME);
+  } else if (action === 'url' && opts.url) {
+    wc.loadURL(String(opts.url));
+  }
+  return { ok: true };
+});
+
+ipcMain.handle('bc:pop-in-to-deck', (_e) => {
+  const url = (mainWindow && !mainWindow.isDestroyed())
+    ? (mainWindow.webContents.getURL() || BANDCAMP_HOME)
+    : BANDCAMP_HOME;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.hide();
+  }
+  if (!deckWindow || deckWindow.isDestroyed()) {
+    createDeckWindow();
+  }
+  if (deckWindow && !deckWindow.isDestroyed()) {
+    if (deckWindow.isMinimized()) deckWindow.restore();
+    deckWindow.show();
+    deckWindow.focus();
+    const view = ensureBandcampView();
+    if (view && url && isBandcampUrl(url) && view.webContents.getURL() !== url) {
+      view.webContents.loadURL(url);
+    }
+    deckWindow.webContents.send('deck:activate-bandcamp-tab');
+  }
+  return { ok: true, url };
+});
+
+ipcMain.handle('deck:bc-view-popout', () => {
+  const url = (bandcampView && bandcampView.webContents && !bandcampView.webContents.isDestroyed())
+    ? (bandcampView.webContents.getURL() || BANDCAMP_HOME)
+    : BANDCAMP_HOME;
+  if (bandcampView) bandcampView.setVisible(false);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    if (url && isBandcampUrl(url) && mainWindow.webContents.getURL() !== url) {
+      mainWindow.loadURL(url);
+    }
+  }
+  return { ok: true, url };
+});
+
+ipcMain.handle('deck:get-app-update', () => {
     appUpdateState.dismissedVersion = String(settings?.dismissedAppUpdateVersion || '');
     if (appUpdateState.latestVersion && appUpdateState.latestVersion === appUpdateState.dismissedVersion) {
       appUpdateState.available = false;
@@ -3621,33 +4153,89 @@ function registerIpc() {
       '    print(json.dumps({"ok": False, "error": "mutagen not installed"})); sys.exit(0)',
       'p = sys.argv[1]',
       'text = ""',
+      'synced = []',
+      'def to_str(v):',
+      '    if v is None: return ""',
+      '    if isinstance(v, (bytes, bytearray)):',
+      '        return v.decode("utf-8", errors="replace")',
+      '    if hasattr(v, "value"):',
+      '        return to_str(v.value)',
+      '    if isinstance(v, list):',
+      '        return "\\n".join(s for s in (to_str(x) for x in v) if s)',
+      '    return str(v)',
       'try:',
       '    f = mutagen.File(p)',
       '    if f is not None and f.tags is not None:',
       '        tags = f.tags',
-      '        # ID3 USLT frames (MP3 / AIFF / etc.)',
-      '        for k in list(tags.keys()):',
-      '            if str(k).startswith("USLT"):',
-      '                v = tags[k]',
-      '                val = getattr(v, "text", str(v))',
-      '                if val: text = str(val); break',
-      '        # Vorbis / FLAC / Opus / WMA / MP4',
+      '        keys = list(tags.keys())',
+      '        # 1. ID3v2 SYLT (native synced lyrics, ms timestamps when format == 2)',
+      '        for k in keys:',
+      '            if str(k).startswith("SYLT"):',
+      '                frame = tags[k]',
+      '                if getattr(frame, "format", 2) == 2 and getattr(frame, "text", None):',
+      '                    rows = []',
+      '                    for item in frame.text:',
+      '                        if isinstance(item, (tuple, list)) and len(item) >= 2:',
+      '                            line_txt = to_str(item[0]).strip()',
+      '                            ms = item[1]',
+      '                            if isinstance(ms, (int, float)):',
+      '                                rows.append({"time": round(ms / 1000.0, 3), "text": line_txt})',
+      '                    if rows:',
+      '                        rows.sort(key=lambda r: r["time"])',
+      '                        synced = rows',
+      '                        text = "\\n".join(r["text"] for r in rows if r["text"])',
+      '                        break',
+      '        # 2. ID3v2 USLT (unsynced / embedded LRC)',
       '        if not text:',
-      '            for key in ("lyrics", "LYRICS", "unsyncedlyrics", "UNSYNCEDLYRICS", "syncedlyrics", "\\xa9lyr", "WM/Lyrics"):',
-      '                if key in tags:',
-      '                    v = tags[key]',
-      '                    if isinstance(v, list): v = "\\n".join(str(x) for x in v if x)',
-      '                    if str(v).strip(): text = str(v); break',
+      '            for k in keys:',
+      '                if str(k).startswith("USLT"):',
+      '                    val = to_str(getattr(tags[k], "text", tags[k])).strip()',
+      '                    if val: text = val; break',
+      '        # 3. ID3v2 TXXX lyric frames',
+      '        if not text:',
+      '            for k in keys:',
+      '                if str(k).startswith("TXXX"):',
+      '                    desc = str(getattr(tags[k], "desc", "")).strip().lower()',
+      '                    if desc in ("lyrics", "unsyncedlyrics", "unsynced lyrics", "syncedlyrics", "synced lyrics") or desc.startswith("lyrics"):',
+      '                        val = to_str(getattr(tags[k], "text", tags[k])).strip()',
+      '                        if val: text = val; break',
+      '        # 4. MP4 / M4A (\xa9lyr + freeform com.apple.iTunes atoms)',
+      '        if not text:',
+      '            for k in keys:',
+      '                kl = str(k).lower()',
+      '                if k == "\\xa9lyr" or (kl.startswith("----:com.apple.itunes:") and ("lyric" in kl)):',
+      '                    val = to_str(tags[k]).strip()',
+      '                    if val: text = val; break',
+      '        # 5. Vorbis / FLAC / Opus / APEv2 / WMA (case-insensitive + language suffixes)',
+      '        if not text:',
+      '            exact_pref = ("syncedlyrics", "lyrics", "unsyncedlyrics", "unsynced lyrics", "wm/lyrics", "wm/lyrics_synchronised")',
+      '            key_map = {str(k).strip().lower(): k for k in keys}',
+      '            for target in exact_pref:',
+      '                if target in key_map:',
+      '                    val = to_str(tags[key_map[target]]).strip()',
+      '                    if val: text = val; break',
+      '            if not text:',
+      '                for kl, orig_k in key_map.items():',
+      '                    if kl.startswith(("lyrics-", "lyrics:", "unsyncedlyrics-", "unsyncedlyrics:", "syncedlyrics-", "syncedlyrics:")):',
+      '                        val = to_str(tags[orig_k]).strip()',
+      '                        if val: text = val; break',
       'except Exception as e:',
       '    print(json.dumps({"ok": False, "error": str(e)})); sys.exit(0)',
-      'print(json.dumps({"ok": bool(text.strip()), "text": text.strip()}))'
+      'print(json.dumps({"ok": bool(text.strip() or synced), "text": text.strip(), "synced": synced}))'
     ].join('\n');
 
     try {
       const res = await runPyJson(pyLyrics, [filePath]);
-      if (res.ok && res.text) {
-        const synced = parseLrcLines(res.text);
-        return { ok: true, source: synced.length ? 'embedded-lrc' : 'embedded', text: res.text, synced };
+      if (res.ok && (res.text || (Array.isArray(res.synced) && res.synced.length))) {
+        const synced = (Array.isArray(res.synced) && res.synced.length)
+          ? res.synced
+          : parseLrcLines(res.text);
+        return {
+          ok: true,
+          source: synced.length ? 'embedded-lrc' : 'embedded',
+          text: res.text || synced.map((l) => l.text).join('\n'),
+          synced
+        };
       }
     } catch { /* ignore */ }
     return { ok: false, text: '', synced: [], source: '' };

@@ -271,6 +271,7 @@
   }
 
   function mountNavBar() {
+    if (window.__bchEmbeddedInDeck) return;
     if (document.getElementById('bch-nav-host')) return;
     document.documentElement.style.paddingTop = `${NAV_HEIGHT}px`;
 
@@ -360,6 +361,18 @@
     `;
 
     document.documentElement.appendChild(host);
+    // Add ↙ Pop In button to return standalone browser to OmniDeck Bandcamp tab
+    if (bridge.popInToDeck && !navShadow.getElementById('bch-popin-btn')) {
+      const popInBtn = document.createElement('button');
+      popInBtn.id = 'bch-popin-btn';
+      popInBtn.type = 'button';
+      popInBtn.textContent = '↙ Pop In';
+      popInBtn.title = 'Return Bandcamp to the embedded tab inside OmniDeck Studio';
+      popInBtn.style.cssText = 'margin-left:6px;padding:3px 9px;border-radius:5px;border:1px solid rgba(56,189,248,0.45);background:rgba(56,189,248,0.14);color:#e2e8f0;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;flex-shrink:0;';
+      popInBtn.addEventListener('click', () => bridge.popInToDeck());
+      const barRoot = navShadow.querySelector('.bch-nav, .nav-bar, nav, header, div');
+      if (barRoot) barRoot.appendChild(popInBtn);
+    }
 
     const urlIn = navShadow.getElementById('url-input');
     urlIn.value = location.href;
