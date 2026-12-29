@@ -1,4 +1,13 @@
 const { getDbManager } = require('./db-manager');
+const {
+  getTagEngineStatus,
+  scanAudioFiles,
+  readTrackTags,
+  writeTrackTags,
+  writeTrackTagsBatch,
+  writeReplayGainTags
+} = require('./tag-engine');
+const { inspectAudioZip, extractAudioZip } = require('./zip-utils');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -6,7 +15,10 @@ const { spawn, spawnSync } = require('child_process');
 const { fileURLToPath } = require('url');
 const { app, dialog, shell, screen, BrowserWindow, ipcMain } = require('electron');
 
-const AUDIO_EXTS = new Set(['.mp3', '.flac', '.ogg', '.oga', '.opus', '.wav', '.m4a', '.aac', '.webm']);
+const AUDIO_EXTS = new Set([
+  '.mp3', '.flac', '.ogg', '.oga', '.opus', '.wav', '.m4a', '.aac', '.webm',
+  '.mp4', '.m4b', '.aiff', '.aif', '.alac', '.wma', '.wv', '.ape'
+]);
 const PLAYLIST_EXTS = new Set(['.m3u', '.m3u8']);
 
 const DEFAULT_SMART_PLAYLISTS = [
@@ -15,513 +27,12 @@ const DEFAULT_SMART_PLAYLISTS = [
   { id: 'sp-heavy', name: 'Heavy Rotation (3+)', codecs: [], query: '', genre: '', minPlays: 3, maxAgeDays: 0 }
 ];
 
-const PY_SCAN_SCRIPT = `
-import sys, json, os, mutagen
-
-ID3V1_GENRES = [
-    'Blues','Classic Rock','Country','Dance','Disco','Funk','Grunge','Hip-Hop','Jazz','Metal',
-    'New Age','Oldies','Other','Pop','R&B','Rap','Reggae','Rock','Techno','Industrial',
-    'Alternative','Ska','Death Metal','Pranks','Soundtrack','Euro-Techno','Ambient','Trip-Hop',
-    'Vocal','Jazz+Funk','Fusion','Trance','Classical','Instrumental','Acid','House','Game',
-    'Sound Clip','Gospel','Noise','AlternRock','Bass','Soul','Punk','Space','Meditative',
-    'Instrumental Pop','Instrumental Rock','Ethnic','Gothic','Darkwave','Techno-Industrial',
-    'Electronic','Pop-Folk','Eurodance','Dream','Southern Rock','Comedy','Cult','Gangsta',
-    'Top 40','Christian Rap','Pop/Funk','Jungle','Native American','Cabaret','New Wave',
-    'Psychadelic','Rave','Showtunes','Trailer','Lo-Fi','Tribal','Acid Punk','Acid Jazz',
-    'Polka','Retro','Musical','Rock & Roll','Hard Rock'
-]
-
-def _clean_genre_token(tok):
-    t = str(tok or '').strip().strip('\\x00')
-    if not t:
-        return ''
-    if t.startswith('(') and ')' in t:
-        inner = t[1:t.index(')')]
-        tail = t[t.index(')') + 1:].strip()
-        if inner.isdigit():
-            idx = int(inner)
-            name = ID3V1_GENRES[idx] if idx < len(ID3V1_GENRES) else ''
-            return tail or name
-    if t.isdigit():
-        idx = int(t)
-        return ID3V1_GENRES[idx] if idx < len(ID3V1_GENRES) else t
-    return t
-
-def extract_genre(raw, easy_tags):
-    vals = []
-    def push(v):
-        if v is None:
-            return
-        if hasattr(v, 'text'):
-            v = v.text
-        if isinstance(v, (list, tuple)):
-            for item in v:
-                push(item)
-            return
-        if isinstance(v, bytes):
-            v = v.decode('utf-8', 'ignore')
-        for part in str(v).replace(';', '/').split('/'):
-            cleaned = _clean_genre_token(part)
-            if cleaned and cleaned.lower() not in {x.lower() for x in vals}:
-                vals.append(cleaned)
-
-    if easy_tags:
-        for k in ('genre', 'style'):
-            if easy_tags.get(k):
-                push(easy_tags.get(k))
-
-    raw_tags = getattr(raw, 'tags', None)
-    if not vals and raw_tags:
-        # MP4 / M4A
-        for k in ('\xa9gen', 'gnre'):
-            if k in raw_tags:
-                push(raw_tags[k])
-        # ID3v2 TCON
-        if hasattr(raw_tags, 'getall'):
-            for frame in raw_tags.getall('TCON'):
-                push(frame)
-        # Vorbis / FLAC / APEv2
-        for k, v in raw_tags.items():
-            kl = str(k).lower()
-            if kl in ('genre', 'style', 'tcon'):
-                push(v)
-
-    return ' / '.join(vals[:3])
-
-def first_val(tags, keys):
-    if not tags:
-        return ""
-    for k in keys:
-        v = tags.get(k)
-        if v:
-            return str(v[0]).strip() if isinstance(v, list) else str(v).strip()
-    return ""
-
-def has_art(raw):
-    if raw is None:
-        return False
-    try:
-        if hasattr(raw, 'pictures') and raw.pictures:
-            return True
-        if raw.tags:
-            if hasattr(raw.tags, 'getall') and (raw.tags.getall('APIC') or raw.tags.getall('PIC')):
-                return True
-            if 'covr' in raw.tags and raw.tags['covr']:
-                return True
-            for k in list(raw.tags.keys()):
-                kl = str(k).lower()
-                if kl in ('metadata_block_picture', 'coverart', 'wm/picture') or 'cover art' in kl:
-                    if raw.tags[k]:
-                        return True
-    except Exception:
-        pass
-    return False
-
-paths = json.loads(sys.stdin.read() or "[]")
-out = {}
-def _parse_rg_num(val):
-    if val is None:
-        return None
-    s = str(val).strip().lower().replace('db', '').strip()
-    try:
-        return float(s)
-    except Exception:
-        return None
-
-def extract_rg(raw):
-    res = {"rgTrackGain": None, "rgTrackPeak": None, "rgAlbumGain": None, "rgAlbumPeak": None}
-    if not raw or not getattr(raw, 'tags', None):
-        return res
-    keymap = {
-        'replaygain_track_gain': 'rgTrackGain',
-        'replaygain_track_peak': 'rgTrackPeak',
-        'replaygain_album_gain': 'rgAlbumGain',
-        'replaygain_album_peak': 'rgAlbumPeak',
-    }
-    try:
-        for k, v in raw.tags.items():
-            kl = str(k).lower()
-            if kl.startswith('txxx:'):
-                kl = kl[5:]
-            elif kl.startswith('----:com.apple.itunes:'):
-                kl = kl[len('----:com.apple.itunes:'):]
-            if kl in keymap:
-                val = v[0] if isinstance(v, (list, tuple)) and v else v
-                if hasattr(val, 'text') and val.text:
-                    val = val.text[0]
-                elif isinstance(val, bytes):
-                    val = val.decode('utf-8', 'ignore')
-                num = _parse_rg_num(val)
-                if num is not None:
-                    res[keymap[kl]] = round(num, 4)
-    except Exception:
-        pass
-    return res
-
-for p in paths:
-    try:
-        raw = mutagen.File(p)
-        easy = mutagen.File(p, easy=True)
-        tags = easy.tags if easy and easy.tags else {}
-        duration = float(getattr(getattr(raw, 'info', None), 'length', 0.0) or 0.0)
-        bitrate = int((getattr(getattr(raw, 'info', None), 'bitrate', 0) or 0) // 1000)
-        codec = os.path.splitext(p)[1].lstrip('.').upper()
-        title = first_val(tags, ['title']) or os.path.splitext(os.path.basename(p))[0]
-        artist = first_val(tags, ['artist', 'albumartist']) or 'Unknown Artist'
-        album = first_val(tags, ['album']) or 'Unknown Album'
-        genre = extract_genre(raw, tags)
-        year = first_val(tags, ['date', 'year'])[:4]
-        track_no = first_val(tags, ['tracknumber']).split('/')[0]
-        out[p] = {
-            "title": title,
-            "artist": artist,
-            "album": album,
-            "genre": genre,
-            "year": year,
-            "trackNo": track_no,
-            "duration": round(duration, 2),
-            "bitrate": bitrate,
-            "codec": codec,
-            "hasArt": has_art(raw),
-            **extract_rg(raw)
-        }
-    except Exception as e:
-        out[p] = {
-            "title": os.path.splitext(os.path.basename(p))[0],
-            "artist": "Unknown Artist",
-            "album": "Unknown Album",
-            "genre": "",
-            "year": "",
-            "trackNo": "",
-            "duration": 0,
-            "bitrate": 0,
-            "codec": os.path.splitext(p)[1].lstrip('.').upper(),
-            "hasArt": False,
-            "error": str(e)
-        }
-print(json.dumps(out))
-`;
-
-const PY_TAG_IO_SCRIPT = `
-import sys, json, os, base64, mimetypes
-import mutagen
-from mutagen.id3 import ID3, APIC, ID3NoHeaderError
-from mutagen.flac import FLAC, Picture
-from mutagen.mp4 import MP4, MP4Cover
-
-req = json.loads(sys.stdin.read() or "{}")
-mode = req.get("mode")
-
-def get_easy(path):
-    easy = mutagen.File(path, easy=True)
-    if easy is None:
-        raise RuntimeError("Unsupported audio format")
-    if easy.tags is None:
-        easy.add_tags()
-    return easy
-
-def first_val(tags, key):
-    v = tags.get(key)
-    if not v:
-        return ""
-    return str(v[0]).strip() if isinstance(v, list) else str(v).strip()
-
-def sniff_img_mime(data, fallback='image/jpeg'):
-    if not data:
-        return fallback
-    if data[:4] == bytes([0x89, 0x50, 0x4e, 0x47]):
-        return 'image/png'
-    if data[:3] == bytes([0xff, 0xd8, 0xff]):
-        return 'image/jpeg'
-    if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
-        return 'image/webp'
-    if data[:4] == b'GIF8':
-        return 'image/gif'
-    if data[:2] == b'BM':
-        return 'image/bmp'
-    return fallback if (fallback and '/' in str(fallback)) else 'image/jpeg'
-
-def extract_art(path):
-    raw = mutagen.File(path)
-    if raw is None:
-        return None
-    try:
-        if hasattr(raw, 'pictures') and raw.pictures:
-            pic = next((p for p in raw.pictures if getattr(p, 'type', None) == 3), raw.pictures[0])
-            mime = sniff_img_mime(pic.data, pic.mime or 'image/jpeg')
-            return f"data:{mime};base64,{base64.b64encode(pic.data).decode('ascii')}"
-        if raw.tags:
-            if hasattr(raw.tags, 'getall'):
-                apics = raw.tags.getall('APIC') or raw.tags.getall('PIC')
-                if apics:
-                    pic = next((p for p in apics if getattr(p, 'type', None) == 3), apics[0])
-                    mime = sniff_img_mime(pic.data, getattr(pic, 'mime', '') or 'image/jpeg')
-                    return f"data:{mime};base64,{base64.b64encode(pic.data).decode('ascii')}"
-            if 'covr' in raw.tags and raw.tags['covr']:
-                cov = bytes(raw.tags['covr'][0])
-                fmt_mime = 'image/png' if getattr(raw.tags['covr'][0], 'imageformat', None) == MP4Cover.FORMAT_PNG else 'image/jpeg'
-                mime = sniff_img_mime(cov, fmt_mime)
-                return f"data:{mime};base64,{base64.b64encode(cov).decode('ascii')}"
-            for k in list(raw.tags.keys()):
-                kl = str(k).lower()
-                if kl == 'metadata_block_picture' and raw.tags[k]:
-                    pic = Picture(base64.b64decode(raw.tags[k][0]))
-                    mime = sniff_img_mime(pic.data, pic.mime or 'image/jpeg')
-                    return f"data:{mime};base64,{base64.b64encode(pic.data).decode('ascii')}"
-                if kl == 'coverart' and raw.tags[k]:
-                    data = base64.b64decode(raw.tags[k][0])
-                    mime = sniff_img_mime(data, 'image/jpeg')
-                    return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
-                if 'cover art' in kl and raw.tags[k]:
-                    raw_val = bytes(raw.tags[k].value if hasattr(raw.tags[k], 'value') else raw.tags[k])
-                    sep = raw_val.find(bytes([0]))
-                    data = raw_val[sep + 1:] if sep >= 0 else raw_val
-                    mime = sniff_img_mime(data, 'image/jpeg')
-                    return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
-    except Exception:
-        return None
-    return None
-
-def apply_tags_and_art(p, t, art_action, img_bytes, mime, allow_clear_blank=True):
-    easy = get_easy(p)
-    mapping = {
-        "title": "title",
-        "artist": "artist",
-        "album": "album",
-        "genre": "genre",
-        "year": "date",
-        "trackNo": "tracknumber"
-    }
-    for k, mk in mapping.items():
-        if k in t:
-            val = str(t[k] if t[k] is not None else "").strip()
-            if val:
-                easy.tags[mk] = [val]
-            elif allow_clear_blank and mk in easy.tags:
-                del easy.tags[mk]
-    easy.save()
-
-    ext = os.path.splitext(p)[1].lower()
-    if art_action in ("set", "clear"):
-        if ext == ".mp3":
-            try:
-                id3 = ID3(p)
-            except ID3NoHeaderError:
-                id3 = ID3()
-            id3.delall("APIC")
-            if img_bytes:
-                id3.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=img_bytes))
-            id3.save(p)
-        elif ext == ".flac":
-            fl = FLAC(p)
-            fl.clear_pictures()
-            if img_bytes:
-                pic = Picture()
-                pic.type = 3
-                pic.mime = mime
-                pic.desc = "Cover"
-                pic.data = img_bytes
-                fl.add_picture(pic)
-            fl.save()
-        elif ext in (".m4a", ".mp4", ".aac"):
-            mp4 = MP4(p)
-            if img_bytes:
-                fmt = MP4Cover.FORMAT_PNG if "png" in mime else MP4Cover.FORMAT_JPEG
-                mp4["covr"] = [MP4Cover(img_bytes, imageformat=fmt)]
-            elif "covr" in mp4:
-                del mp4["covr"]
-            mp4.save()
-        elif ext in (".ogg", ".oga", ".opus"):
-            og = mutagen.File(p)
-            if og is not None:
-                if img_bytes:
-                    pic = Picture()
-                    pic.type = 3
-                    pic.mime = mime
-                    pic.desc = "Cover"
-                    pic.data = img_bytes
-                    og["metadata_block_picture"] = [base64.b64encode(pic.write()).decode("ascii")]
-                elif "metadata_block_picture" in og:
-                    del og["metadata_block_picture"]
-                og.save()
-
-if mode == "read":
-    p = req.get("path", "")
-    easy = get_easy(p)
-    tags = easy.tags or {}
-    print(json.dumps({
-        "ok": True,
-        "tags": {
-            "title": first_val(tags, "title"),
-            "artist": first_val(tags, "artist"),
-            "album": first_val(tags, "album"),
-            "genre": first_val(tags, "genre"),
-            "year": first_val(tags, "date")[:4],
-            "trackNo": first_val(tags, "tracknumber")
-        },
-        "artDataUrl": extract_art(p)
-    }))
-elif mode in ("write", "write_batch"):
-    paths = [req.get("path", "")] if mode == "write" else (req.get("paths") or [])
-    t = req.get("tags") or {}
-    art_action = req.get("artAction", "keep")
-    art_path = req.get("artPath", "")
-    img_bytes = None
-    mime = "image/jpeg"
-    if art_action == "set" and art_path and os.path.exists(art_path):
-        with open(art_path, "rb") as fh:
-            img_bytes = fh.read()
-        mime = mimetypes.guess_type(art_path)[0] or "image/jpeg"
-
-    updated = []
-    errors = []
-    for p in paths:
-        try:
-            apply_tags_and_art(p, t, art_action, img_bytes, mime, allow_clear_blank=(mode == "write"))
-            updated.append(p)
-        except Exception as e:
-            errors.append({"path": p, "error": str(e)})
-    print(json.dumps({"ok": len(updated) > 0 or len(errors) == 0, "updated": updated, "errors": errors}))
-else:
-    print(json.dumps({"ok": False, "error": "Unknown mode"}))
-`;
-
-let cachedPythonCmd = null;
-
-function resolvePythonCommand() {
-  if (cachedPythonCmd) return cachedPythonCmd;
-  const candidates = process.platform === 'win32'
-    ? [
-        { cmd: 'py', args: ['-3'] },
-        { cmd: 'python', args: [] },
-        { cmd: 'python3', args: [] }
-      ]
-    : process.platform === 'darwin'
-      ? [
-          { cmd: '/opt/homebrew/bin/python3', args: [] },
-          { cmd: '/usr/local/bin/python3', args: [] },
-          { cmd: 'python3', args: [] },
-          { cmd: 'python', args: [] }
-        ]
-      : [
-          { cmd: 'python3', args: [] },
-          { cmd: 'python', args: [] }
-        ];
-
-  const env = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' };
-  let fallback = null;
-  for (const c of candidates) {
-    try {
-      const checkMutagen = spawnSync(c.cmd, [...c.args, '-c', 'import mutagen'], {
-        stdio: 'ignore',
-        windowsHide: true,
-        env
-      });
-      if (checkMutagen.status === 0) {
-        cachedPythonCmd = c;
-        return c;
-      }
-      if (!fallback && !checkMutagen.error) {
-        const checkPy = spawnSync(c.cmd, [...c.args, '-c', 'import sys; print(sys.executable)'], {
-          stdio: 'pipe',
-          windowsHide: true,
-          timeout: 3000,
-          env
-        });
-        if (!checkPy.error && checkPy.status === 0 && String(checkPy.stdout || '').trim()) {
-          fallback = c;
-        }
-      }
-    } catch {}
-  }
-  cachedPythonCmd = fallback || (process.platform === 'win32' ? { cmd: 'python', args: [] } : { cmd: 'python3', args: [] });
-  return cachedPythonCmd;
-}
-
-let cachedPythonEnv = null;
-
-function getPythonEnvStatus(forceRefresh = false) {
-  if (forceRefresh) {
-    cachedPythonCmd = null;
-    cachedPythonEnv = null;
-  }
-  if (cachedPythonEnv) return cachedPythonEnv;
-  const py = resolvePythonCommand();
-  const env = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' };
-  let hasPython = false;
-  let hasMutagen = false;
-  let executable = '';
-  let error = '';
-  try {
-    const pyCheck = spawnSync(py.cmd, [...py.args, '-c', 'import sys; print(sys.executable)'], {
-      stdio: 'pipe',
-      windowsHide: true,
-      timeout: 3000,
-      env
-    });
-    if (!pyCheck.error && pyCheck.status === 0 && String(pyCheck.stdout || '').trim()) {
-      hasPython = true;
-      executable = String(pyCheck.stdout).trim().split(/\r?\n/)[0];
-      const mutCheck = spawnSync(py.cmd, [...py.args, '-c', 'import mutagen; print(getattr(mutagen, "__file__", "ok"))'], {
-        stdio: 'pipe',
-        windowsHide: true,
-        timeout: 3000,
-        env
-      });
-      if (!mutCheck.error && mutCheck.status === 0) {
-        hasMutagen = true;
-      } else {
-        error = String(mutCheck.stderr || mutCheck.error?.message || 'mutagen not installed').trim();
-      }
-    } else {
-      error = String(pyCheck.stderr || pyCheck.error?.message || `Python exited ${pyCheck.status}`).trim();
-    }
-  } catch (e) {
-    error = e && e.message ? e.message : String(e);
-  }
-  cachedPythonEnv = {
-    hasPython,
-    hasMutagen,
-    ok: hasPython && hasMutagen,
-    cmd: [py.cmd, ...py.args].join(' '),
-    executable,
-    platform: process.platform,
-    error: error.slice(0, 200)
-  };
-  return cachedPythonEnv;
-}
-
 function getDefaultMusicDir() {
   try {
     return app.getPath('music');
   } catch {
     return path.join(app.getPath('home'), 'Music');
   }
-}
-
-function runPythonJson(script, payload) {
-  return new Promise((resolve, reject) => {
-    const py = resolvePythonCommand();
-    const proc = spawn(py.cmd, [...py.args, '-c', script], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
-    });
-    let out = '';
-    let err = '';
-    proc.stdout.on('data', (d) => { out += d.toString(); });
-    proc.stderr.on('data', (d) => { err += d.toString(); });
-    proc.on('error', reject);
-    proc.on('close', (code) => {
-      if (code !== 0) return reject(new Error(err.trim() || `python3 exited ${code}`));
-      try {
-        resolve(JSON.parse(out.trim() || '{}'));
-      } catch (e) {
-        reject(new Error(`Invalid JSON from python3: ${e.message}`));
-      }
-    });
-    proc.stdin.end(JSON.stringify(payload));
-  });
 }
 
 function partialFileHash(filePath, size) {
@@ -543,24 +54,115 @@ function partialFileHash(filePath, size) {
   }
 }
 
-function walkLibraryFiles(dir, audioOut = [], playlistOut = []) {
+const WIN_SKIP_DIRS = new Set(['$recycle.bin', 'system volume information']);
+
+function walkLibraryFiles(dir, audioOut = [], playlistOut = [], visitedDirs = new Set(), errors = null) {
+  let realDir = dir;
+  try { realDir = fs.realpathSync(dir); } catch {}
+  const visitKey = process.platform === 'win32' ? realDir.toLowerCase() : realDir;
+  if (visitedDirs.has(visitKey)) return;
+  visitedDirs.add(visitKey);
+
   let entries;
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
+  } catch (err) {
+    if (Array.isArray(errors)) {
+      errors.push({ dir, error: err && err.message ? err.message : String(err) });
+    }
     return;
   }
   for (const ent of entries) {
     if (ent.name.startsWith('.')) continue;
+    if (process.platform === 'win32' && WIN_SKIP_DIRS.has(ent.name.toLowerCase())) continue;
     const full = path.join(dir, ent.name);
-    if (ent.isDirectory()) {
-      walkLibraryFiles(full, audioOut, playlistOut);
-    } else if (ent.isFile()) {
+    let isDir = ent.isDirectory();
+    let isFile = ent.isFile();
+    // On Windows (OneDrive Files On-Demand, NTFS junctions, DrivePool/WinFsp/SMB),
+    // reparse points often report UV_DIRENT_UNKNOWN where both isDirectory() and isFile() are false.
+    if ((!isDir && !isFile) || ent.isSymbolicLink()) {
+      try {
+        const st = fs.statSync(full);
+        isDir = st.isDirectory();
+        isFile = st.isFile();
+      } catch {
+        continue;
+      }
+    }
+    if (isDir) {
+      walkLibraryFiles(full, audioOut, playlistOut, visitedDirs, errors);
+    } else if (isFile) {
       const ext = path.extname(ent.name).toLowerCase();
       if (AUDIO_EXTS.has(ext)) audioOut.push(full);
       else if (PLAYLIST_EXTS.has(ext)) playlistOut.push(full);
     }
   }
+}
+
+function decodeXmlBuffer(buf) {
+  if (!buf || !buf.length) return '';
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return buf.subarray(2).toString('utf16le');
+  }
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    return buf.subarray(3).toString('utf8');
+  }
+  if (buf.includes(0)) {
+    return buf.toString('utf16le');
+  }
+  return buf.toString('utf8');
+}
+
+function decodeXmlEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>');
+}
+
+function parseWindowsLibraryMsUrls(buf, appRef = app) {
+  const xml = decodeXmlBuffer(buf);
+  const oneDriveBase = process.env.OneDrive || process.env.OneDriveConsumer || '';
+  const knownFolders = {
+    '{4BD8D571-6D19-48D3-BE97-422220080E43}': () => appRef.getPath('music'),
+    '{A0C69A99-21C8-4671-8703-7934162FCF1D}': () => oneDriveBase ? path.join(oneDriveBase, 'Music') : '',
+    '{3214FAB5-9757-4298-BB61-92A9DEAA44FF}': () => path.join(process.env.PUBLIC || 'C:\\Users\\Public', 'Music'),
+    '{FDD39AD0-238F-46AF-ADB4-6C85480369C7}': () => appRef.getPath('documents'),
+    '{374DE290-123F-4565-9164-39C4925E467B}': () => appRef.getPath('downloads'),
+    '{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}': () => appRef.getPath('desktop')
+  };
+  const out = [];
+  const re = /<url>([^<]+)<\/url>/gi;
+  let m;
+  while ((m = re.exec(xml)) !== null) {
+    const raw = decodeXmlEntities(m[1].trim());
+    let target = '';
+    if (/^knownfolder:/i.test(raw)) {
+      const guid = raw.slice('knownfolder:'.length).trim().toUpperCase();
+      if (knownFolders[guid]) {
+        try { target = knownFolders[guid](); } catch {}
+      }
+    } else if (/^file:\/\/\//i.test(raw)) {
+      try {
+        target = decodeURIComponent(raw.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
+      } catch {
+        target = raw.replace(/^file:\/\/\//i, '').replace(/\//g, '\\');
+      }
+    } else if (/^file:\/\//i.test(raw)) {
+      // UNC share: file://server/share/path -> \\server\share\path
+      try {
+        target = '\\\\' + decodeURIComponent(raw.slice('file://'.length)).replace(/\//g, '\\');
+      } catch {
+        target = '\\\\' + raw.slice('file://'.length).replace(/\//g, '\\');
+      }
+    } else if (/^[a-zA-Z]:[\\/]/.test(raw) || raw.startsWith('\\\\')) {
+      target = raw;
+    }
+    if (target && !out.includes(target)) out.push(target);
+  }
+  return out;
 }
 
 function parseM3uPaths(m3uPath) {
@@ -582,64 +184,6 @@ function parseM3uPaths(m3uPath) {
   return resolved;
 }
 
-
-const PY_WRITE_REPLAYGAIN = `
-import json, sys
-import mutagen
-from mutagen.id3 import ID3, TXXX, ID3NoHeaderError
-
-payload = json.loads(sys.stdin.read() or '[]')
-results = {}
-
-for item in payload:
-    p = item.get('path')
-    tg = item.get('rgTrackGain')
-    tp = item.get('rgTrackPeak')
-    ag = item.get('rgAlbumGain')
-    ap = item.get('rgAlbumPeak')
-    if not p:
-        continue
-    try:
-        raw = mutagen.File(p)
-        if raw is None:
-            results[p] = {"ok": False, "error": "Unsupported format"}
-            continue
-        vals = {}
-        if tg is not None: vals['REPLAYGAIN_TRACK_GAIN'] = f"{float(tg):+.2f} dB"
-        if tp is not None: vals['REPLAYGAIN_TRACK_PEAK'] = f"{float(tp):.6f}"
-        if ag is not None: vals['REPLAYGAIN_ALBUM_GAIN'] = f"{float(ag):+.2f} dB"
-        if ap is not None: vals['REPLAYGAIN_ALBUM_PEAK'] = f"{float(ap):.6f}"
-
-        cls = raw.__class__.__name__
-        if cls == 'MP4':
-            if raw.tags is None:
-                raw.add_tags()
-            for k, v in vals.items():
-                raw.tags[f'----:com.apple.itunes:{k}'] = [v.encode('utf-8')]
-            raw.save()
-        elif cls in ('MP3', 'WAVE', 'AIFF', 'DSF') or (raw.tags is not None and raw.tags.__class__.__name__ == 'ID3'):
-            try:
-                id3 = raw.tags if raw.tags is not None else ID3(p)
-            except ID3NoHeaderError:
-                raw.add_tags()
-                id3 = raw.tags
-            for k, v in vals.items():
-                id3.delall(f'TXXX:{k}')
-                id3.delall(f'TXXX:{k.lower()}')
-                id3.add(TXXX(encoding=3, desc=k, text=[v]))
-            raw.save()
-        else:
-            if raw.tags is None:
-                raw.add_tags()
-            for k, v in vals.items():
-                raw.tags[k] = [v]
-            raw.save()
-        results[p] = {"ok": True}
-    except Exception as e:
-        results[p] = {"ok": False, "error": str(e)}
-
-print(json.dumps(results))
-`;
 
 let cachedFfmpegCmd = null;
 function resolveFfmpegCommand() {
@@ -1052,6 +596,10 @@ class LibraryManager {
     this.watchers = new Map();
     this.scanTimer = null;
     this.scanning = false;
+    this._rescanPending = false;
+    this._forceRescanPending = false;
+    this._scanPromise = null;
+    this.lastScanSummary = null;
     this.preLibraryBounds = null;
     this.libraryExpanded = false;
     this.data = this._load();
@@ -1096,7 +644,8 @@ class LibraryManager {
       smartPlaylists: [...(this.data.smartPlaylists || DEFAULT_SMART_PLAYLISTS)],
       lastScanAt: this.data.lastScanAt,
       scanning: this.scanning,
-      tagEngine: getPythonEnvStatus(false)
+      lastScanSummary: this.lastScanSummary,
+      tagEngine: getTagEngineStatus()
     };
   }
 
@@ -1164,38 +713,16 @@ class LibraryManager {
       if (st.isDirectory()) return [resolved];
       // Windows virtual Library manifest (.library-ms) -> expand to real member folders
       if (process.platform === 'win32' && resolved.toLowerCase().endsWith('.library-ms')) {
-        const xml = fs.readFileSync(resolved, 'utf8');
-        const knownFolders = {
-          '{4BD8D571-6D19-48D3-BE97-422220080E43}': () => app.getPath('music'),
-          '{3214FAB5-9757-4298-BB61-92A9DEAA44FF}': () => path.join(process.env.PUBLIC || 'C:\\Users\\Public', 'Music'),
-          '{FDD39AD0-238F-46AF-ADB4-6C85480369C7}': () => app.getPath('documents'),
-          '{374DE290-123F-4565-9164-39C4925E467B}': () => app.getPath('downloads'),
-          '{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}': () => app.getPath('desktop')
-        };
+        const rawBuf = fs.readFileSync(resolved);
+        const candidates = parseWindowsLibraryMsUrls(rawBuf, app);
         const out = [];
-        const re = /<url>([^<]+)<\/url>/gi;
-        let m;
-        while ((m = re.exec(xml)) !== null) {
-          let raw = m[1].trim();
-          let target = '';
-          if (/^knownfolder:/i.test(raw)) {
-            const guid = raw.slice('knownfolder:'.length).trim().toUpperCase();
-            if (knownFolders[guid]) {
-              try { target = knownFolders[guid](); } catch {}
+        for (const target of candidates) {
+          const abs = path.resolve(target);
+          try {
+            if (fs.existsSync(abs) && fs.statSync(abs).isDirectory() && !out.includes(abs)) {
+              out.push(abs);
             }
-          } else if (/^file:\/\/\//i.test(raw)) {
-            target = decodeURIComponent(raw.replace(/^file:\/\/\//i, '')).replace(/\//g, '\\');
-          } else if (/^[a-zA-Z]:[\\/]/.test(raw) || raw.startsWith('\\\\')) {
-            target = raw;
-          }
-          if (target) {
-            const abs = path.resolve(target);
-            try {
-              if (fs.existsSync(abs) && fs.statSync(abs).isDirectory() && !out.includes(abs)) {
-                out.push(abs);
-              }
-            } catch {}
-          }
+          } catch {}
         }
         return out;
       }
@@ -1238,127 +765,216 @@ class LibraryManager {
     return snap;
   }
 
-  async scanAll() {
-    if (this.scanning) return this.getSnapshot();
-    this.scanning = true;
-    this._broadcast('lib:progress', { scanning: true, scanned: 0, total: 0 });
-    try {
-      const foundAudio = new Set();
-      const foundPlaylists = new Set();
-      for (const dir of this.data.watchDirs) {
-        if (!fs.existsSync(dir)) continue;
-        const aList = [];
-        const pList = [];
-        walkLibraryFiles(dir, aList, pList);
-        aList.forEach((f) => foundAudio.add(f));
-        pList.forEach((f) => foundPlaylists.add(f));
-      }
-
-      // Also discover playlists saved in ~/.config/bandcamp-hybrid-desktop/playlists
-      const cfgPlDir = path.join(this.configDir, 'playlists');
-      if (fs.existsSync(cfgPlDir)) {
-        const aList = [];
-        const pList = [];
-        walkLibraryFiles(cfgPlDir, aList, pList);
-        pList.forEach((f) => foundPlaylists.add(f));
-      }
-
-      for (const existingPath of Object.keys(this.data.tracks)) {
-        if (!foundAudio.has(existingPath) && !fs.existsSync(existingPath)) {
-          delete this.data.tracks[existingPath];
-        }
-      }
-
-      // Update M3U/M3U8 playlist list
-      const playlists = [];
-      for (const plPath of foundPlaylists) {
-        try {
-          const st = fs.statSync(plPath);
-          const count = parseM3uPaths(plPath).length;
-          playlists.push({
-            path: plPath,
-            name: path.basename(plPath, path.extname(plPath)),
-            trackCount: count,
-            mtimeMs: st.mtimeMs
-          });
-        } catch {}
-      }
-      playlists.sort((a, b) => a.name.localeCompare(b.name));
-      this.data.playlists = playlists;
-
-      const toScan = [];
-      const statsMap = new Map();
-      for (const f of foundAudio) {
-        let st;
-        try { st = fs.statSync(f); } catch { continue; }
-        statsMap.set(f, st);
-        const prev = this.data.tracks[f];
-        if (!prev || prev.mtimeMs !== st.mtimeMs || prev.size !== st.size) {
-          toScan.push(f);
-        }
-      }
-
-      const batchSize = 120;
-      let done = 0;
-      const now = Date.now();
-      for (let i = 0; i < toScan.length; i += batchSize) {
-        const batch = toScan.slice(i, i + batchSize);
-        let metaMap = {};
-        try {
-          metaMap = await runPythonJson(PY_SCAN_SCRIPT, batch) || {};
-        } catch (err) {
-          console.warn('[LibraryManager] Python tag scan failed; using filename fallback:', err && err.message ? err.message : err);
-        }
-        for (const f of batch) {
-          const st = statsMap.get(f);
-          const m = metaMap[f] || {};
-          const prev = this.data.tracks[f];
-          const parentAlbum = path.basename(path.dirname(f)) || 'Unknown Album';
-          const grandParentArtist = path.basename(path.dirname(path.dirname(f))) || 'Unknown Artist';
-          this.data.tracks[f] = {
-            path: f,
-            title: m.title || path.basename(f, path.extname(f)),
-            artist: m.artist || grandParentArtist,
-            album: m.album || parentAlbum,
-            genre: m.genre || '',
-            year: m.year || '',
-            trackNo: m.trackNo || '',
-            duration: Number(m.duration) || 0,
-            rgTrackGain: typeof m.rgTrackGain === 'number' ? m.rgTrackGain : null,
-            rgTrackPeak: typeof m.rgTrackPeak === 'number' ? m.rgTrackPeak : null,
-            rgAlbumGain: typeof m.rgAlbumGain === 'number' ? m.rgAlbumGain : null,
-            rgAlbumPeak: typeof m.rgAlbumPeak === 'number' ? m.rgAlbumPeak : null,
-            bitrate: Number(m.bitrate) || 0,
-            codec: m.codec || path.extname(f).slice(1).toUpperCase(),
-            hasArt: !!m.hasArt,
-            size: st ? st.size : 0,
-            mtimeMs: st ? st.mtimeMs : 0,
-            addedAt: prev ? prev.addedAt : now,
-            playCount: prev ? (prev.playCount || 0) : 0,
-            lastPlayedAt: prev ? (prev.lastPlayedAt || 0) : 0,
-            drScore: prev ? (prev.drScore ?? null) : null,
-            clippedSamples: prev ? (prev.clippedSamples ?? 0) : 0,
-            drPeakDb: prev ? (prev.drPeakDb ?? null) : null,
-            bpm: prev ? (prev.bpm ?? null) : null,
-            musicalKey: prev ? (prev.musicalKey || '') : '',
-            camelot: prev ? (prev.camelot || '') : '',
-            spectralStatus: prev ? (prev.spectralStatus || '') : '',
-            spectralCutoffKhz: prev ? (prev.spectralCutoffKhz ?? null) : null
-          };
-        }
-        done += batch.length;
-        this._broadcast('lib:progress', { scanning: true, scanned: done, total: toScan.length });
-      }
-
-      this.data.lastScanAt = Date.now();
-      this._save();
-    } finally {
-      this.scanning = false;
-      const snap = this.getSnapshot();
-      this._broadcast('lib:progress', { scanning: false, scanned: 0, total: 0 });
-      this._broadcast('lib:updated', snap);
+  async addDroppedPaths(rawPaths) {
+    const list = Array.isArray(rawPaths) ? rawPaths.filter((p) => typeof p === 'string' && p) : [];
+    if (!list.length) {
+      return { ok: false, addedDirs: [], totalTracks: Object.keys(this.data.tracks).length, snapshot: this.getSnapshot() };
     }
-    return this.getSnapshot();
+    const candidateDirs = [];
+    for (const p of list) {
+      const resolved = path.resolve(p);
+      if (!fs.existsSync(resolved)) continue;
+      try {
+        const st = fs.statSync(resolved);
+        if (st.isDirectory() || resolved.toLowerCase().endsWith('.library-ms')) {
+          candidateDirs.push(...this._resolveWatchTargets(resolved));
+        } else if (st.isFile() && AUDIO_EXTS.has(path.extname(resolved).toLowerCase())) {
+          candidateDirs.push(path.dirname(resolved));
+        }
+      } catch {}
+    }
+    const uniqueDirs = [...new Set(candidateDirs)];
+    const addedDirs = [];
+    for (const dir of uniqueDirs) {
+      if (!this.data.watchDirs.includes(dir)) {
+        this.data.watchDirs.push(dir);
+        addedDirs.push(dir);
+      }
+    }
+    if (addedDirs.length) {
+      this._save();
+      this._syncWatchers();
+    }
+    if (uniqueDirs.length) {
+      await this.scanAll();
+    }
+    const snap = this.getSnapshot();
+    return {
+      ok: uniqueDirs.length > 0,
+      addedDirs,
+      totalTracks: snap.tracks.length,
+      snapshot: snap
+    };
+  }
+
+  async scanAll(opts = {}) {
+    const reqForce = Boolean(opts && opts.forceRescan);
+    if (this.scanning) {
+      this._rescanPending = true;
+      if (reqForce) this._forceRescanPending = true;
+      return this._scanPromise || this.getSnapshot();
+    }
+    this.scanning = true;
+    this._forceRescanPending = reqForce;
+    this._scanPromise = (async () => {
+      try {
+        do {
+          const forceRescan = this._forceRescanPending;
+          this._rescanPending = false;
+          this._forceRescanPending = false;
+          this._broadcast('lib:progress', { scanning: true, scanned: 0, total: 0 });
+          const summary = {
+            dirsChecked: 0,
+            missingDirs: [],
+            unreadableDirs: [],
+            filesFound: 0,
+            scannedCount: 0,
+            totalIndexed: 0,
+            error: ''
+          };
+          try {
+            const foundAudio = new Set();
+            const foundPlaylists = new Set();
+            for (const dir of this.data.watchDirs) {
+              summary.dirsChecked++;
+              if (!fs.existsSync(dir)) {
+                summary.missingDirs.push(dir);
+                continue;
+              }
+              const aList = [];
+              const pList = [];
+              const dirErrors = [];
+              walkLibraryFiles(dir, aList, pList, new Set(), dirErrors);
+              if (dirErrors.length) summary.unreadableDirs.push(...dirErrors);
+              aList.forEach((f) => foundAudio.add(f));
+              pList.forEach((f) => foundPlaylists.add(f));
+            }
+            summary.filesFound = foundAudio.size;
+
+            // Also discover playlists saved in ~/.config/bandcamp-hybrid-desktop/playlists
+            const cfgPlDir = path.join(this.configDir, 'playlists');
+            if (fs.existsSync(cfgPlDir)) {
+              const aList = [];
+              const pList = [];
+              walkLibraryFiles(cfgPlDir, aList, pList);
+              pList.forEach((f) => foundPlaylists.add(f));
+            }
+
+            for (const existingPath of Object.keys(this.data.tracks)) {
+              if (!foundAudio.has(existingPath) && !fs.existsSync(existingPath)) {
+                delete this.data.tracks[existingPath];
+              }
+            }
+
+            // Update M3U/M3U8 playlist list
+            const playlists = [];
+            for (const plPath of foundPlaylists) {
+              try {
+                const st = fs.statSync(plPath);
+                const count = parseM3uPaths(plPath).length;
+                playlists.push({
+                  path: plPath,
+                  name: path.basename(plPath, path.extname(plPath)),
+                  trackCount: count,
+                  mtimeMs: st.mtimeMs
+                });
+              } catch {}
+            }
+            playlists.sort((a, b) => a.name.localeCompare(b.name));
+            this.data.playlists = playlists;
+
+            const pyOk = true;
+            const toScan = [];
+            const statsMap = new Map();
+            for (const f of foundAudio) {
+              let st;
+              try { st = fs.statSync(f); } catch { continue; }
+              statsMap.set(f, st);
+              const prev = this.data.tracks[f];
+              const needsTagUpgrade = pyOk && prev && (
+                prev.tagFallback ||
+                (Number(prev.duration || 0) === 0 && Number(prev.bitrate || 0) === 0)
+              );
+              if (forceRescan || !prev || prev.mtimeMs !== st.mtimeMs || prev.size !== st.size || needsTagUpgrade) {
+                toScan.push(f);
+              }
+            }
+            summary.scannedCount = toScan.length;
+
+            const batchSize = 120;
+            let done = 0;
+            const now = Date.now();
+            for (let i = 0; i < toScan.length; i += batchSize) {
+              const batch = toScan.slice(i, i + batchSize);
+              let metaMap = {};
+              try {
+                metaMap = await scanAudioFiles(batch) || {};
+              } catch (err) {
+                console.warn('[LibraryManager] Tag scan failed; using filename fallback:', err && err.message ? err.message : err);
+              }
+              for (const f of batch) {
+                const st = statsMap.get(f);
+                const m = metaMap[f] || {};
+                const prev = this.data.tracks[f];
+                const parentAlbum = path.basename(path.dirname(f)) || 'Unknown Album';
+                const grandParentArtist = path.basename(path.dirname(path.dirname(f))) || 'Unknown Artist';
+                this.data.tracks[f] = {
+                  path: f,
+                  title: m.title || path.basename(f, path.extname(f)),
+                  artist: m.artist || grandParentArtist,
+                  album: m.album || parentAlbum,
+                  genre: m.genre || '',
+                  year: m.year || '',
+                  trackNo: m.trackNo || '',
+                  duration: Number(m.duration) || 0,
+                  rgTrackGain: typeof m.rgTrackGain === 'number' ? m.rgTrackGain : null,
+                  rgTrackPeak: typeof m.rgTrackPeak === 'number' ? m.rgTrackPeak : null,
+                  rgAlbumGain: typeof m.rgAlbumGain === 'number' ? m.rgAlbumGain : null,
+                  rgAlbumPeak: typeof m.rgAlbumPeak === 'number' ? m.rgAlbumPeak : null,
+                  bitrate: Number(m.bitrate) || 0,
+                  codec: m.codec || path.extname(f).slice(1).toUpperCase(),
+                  hasArt: !!m.hasArt,
+                  size: st ? st.size : 0,
+                  mtimeMs: st ? st.mtimeMs : 0,
+                  addedAt: prev ? prev.addedAt : now,
+                  playCount: prev ? (prev.playCount || 0) : 0,
+                  lastPlayedAt: prev ? (prev.lastPlayedAt || 0) : 0,
+                  drScore: prev ? (prev.drScore ?? null) : null,
+                  clippedSamples: prev ? (prev.clippedSamples ?? 0) : 0,
+                  drPeakDb: prev ? (prev.drPeakDb ?? null) : null,
+                  bpm: prev ? (prev.bpm ?? null) : null,
+                  musicalKey: prev ? (prev.musicalKey || '') : '',
+                  camelot: prev ? (prev.camelot || '') : '',
+                  spectralStatus: prev ? (prev.spectralStatus || '') : '',
+                  spectralCutoffKhz: prev ? (prev.spectralCutoffKhz ?? null) : null,
+                  tagFallback: !pyOk || Boolean(m.error) || (!m.title && !m.duration && !m.bitrate)
+                };
+              }
+              done += batch.length;
+              this._broadcast('lib:progress', { scanning: true, scanned: done, total: toScan.length });
+              await new Promise((r) => setImmediate(r));
+            }
+
+            summary.totalIndexed = Object.keys(this.data.tracks).length;
+            this.data.lastScanAt = Date.now();
+            this._save();
+          } catch (err) {
+            summary.error = err && err.message ? err.message : String(err);
+            console.warn('[LibraryManager] scanAll error:', summary.error);
+          }
+          this.lastScanSummary = summary;
+        } while (this._rescanPending);
+      } finally {
+        this.scanning = false;
+        this._rescanPending = false;
+        this._scanPromise = null;
+        const snap = this.getSnapshot();
+        this._broadcast('lib:progress', { scanning: false, scanned: 0, total: 0 });
+        this._broadcast('lib:updated', snap);
+      }
+      return this.getSnapshot();
+    })();
+    return this._scanPromise;
   }
 
   async rescanFiles(filePaths) {
@@ -1366,9 +982,9 @@ class LibraryManager {
     if (!existing.length) return;
     let metaMap = {};
     try {
-      metaMap = await runPythonJson(PY_SCAN_SCRIPT, existing) || {};
+      metaMap = await scanAudioFiles(existing) || {};
     } catch (err) {
-      console.warn('[LibraryManager] Python rescan failed; using filename fallback:', err && err.message ? err.message : err);
+      console.warn('[LibraryManager] Tag rescan failed; using filename fallback:', err && err.message ? err.message : err);
     }
     for (const filePath of existing) {
       const st = fs.statSync(filePath);
@@ -1540,12 +1156,11 @@ class LibraryManager {
   }
 
   async readTags(filePath) {
-    return runPythonJson(PY_TAG_IO_SCRIPT, { mode: 'read', path: filePath });
+    return readTrackTags(filePath);
   }
 
   async writeTags({ path: filePath, tags, artAction, artPath }) {
-    const res = await runPythonJson(PY_TAG_IO_SCRIPT, {
-      mode: 'write',
+    const res = await writeTrackTags({
       path: filePath,
       tags,
       artAction: artAction || 'keep',
@@ -1556,8 +1171,7 @@ class LibraryManager {
   }
 
   async writeTagsBatch({ paths, tags, artAction, artPath }) {
-    const res = await runPythonJson(PY_TAG_IO_SCRIPT, {
-      mode: 'write_batch',
+    const res = await writeTrackTagsBatch({
       paths: paths || [],
       tags: tags || {},
       artAction: artAction || 'keep',
@@ -1977,7 +1591,7 @@ class LibraryManager {
         }));
 
         try {
-          const writeRes = await runPythonJson(PY_WRITE_REPLAYGAIN, writeItems);
+          const writeRes = await writeReplayGainTags(writeItems);
           for (const item of writeItems) {
             if (writeRes && writeRes[item.path]?.ok) {
               const t = byPath.get(item.path);
@@ -2045,10 +1659,20 @@ class LibraryManager {
       const musicLibMs = path.join(appData, 'Microsoft', 'Windows', 'Libraries', 'Music.library-ms');
       let targets = fs.existsSync(musicLibMs) ? this._resolveWatchTargets(musicLibMs) : [];
       if (!targets.length) {
-        try {
-          const fallbackMusic = app.getPath('music');
-          if (fallbackMusic && fs.existsSync(fallbackMusic)) targets = [path.resolve(fallbackMusic)];
-        } catch {}
+        const fallbacks = [];
+        try { fallbacks.push(app.getPath('music')); } catch {}
+        const oneDriveBase = process.env.OneDrive || process.env.OneDriveConsumer || '';
+        if (oneDriveBase) fallbacks.push(path.join(oneDriveBase, 'Music'));
+        else if (process.env.USERPROFILE) fallbacks.push(path.join(process.env.USERPROFILE, 'OneDrive', 'Music'));
+        for (const fb of fallbacks) {
+          if (!fb) continue;
+          try {
+            const abs = path.resolve(fb);
+            if (fs.existsSync(abs) && fs.statSync(abs).isDirectory() && !targets.includes(abs)) {
+              targets.push(abs);
+            }
+          } catch {}
+        }
       }
       if (!targets.length) {
         return { ok: false, added: 0, message: 'No folders found in Windows Music Library.', snapshot: this.getSnapshot() };
@@ -2063,18 +1687,22 @@ class LibraryManager {
       if (added > 0) {
         this._save();
         this._syncWatchers();
+      }
+      if (added > 0 || Object.keys(this.data.tracks).length === 0) {
         await this.scanAll();
       }
+      const total = Object.keys(this.data.tracks).length;
       const msg = added > 0
-        ? `Imported ${added} folder(s) from Windows Music Library.`
-        : `All ${targets.length} Windows Music Library folder(s) are already watched.`;
+        ? `Imported ${added} folder(s) from Windows Music Library (${total} track(s) indexed).`
+        : `All ${targets.length} Windows Music Library folder(s) are already watched (${total} track(s) indexed).`;
       return { ok: true, added, dirs: targets, message: msg, snapshot: this.getSnapshot() };
     });
     ipcMain.handle('lib:add-watch-path', (_e, dirPath) => this.addWatchDir(dirPath));
+    ipcMain.handle('lib:add-dropped-paths', (_e, rawPaths) => this.addDroppedPaths(rawPaths));
     ipcMain.handle('lib:remove-watch-folder', (_e, dirPath) => this.removeWatchDir(dirPath));
-    ipcMain.handle('lib:rescan', () => this.scanAll());
+    ipcMain.handle('lib:rescan', (_e, opts) => this.scanAll(opts || {}));
     ipcMain.handle('lib:check-python-env', () => {
-      const status = getPythonEnvStatus(true);
+      const status = getTagEngineStatus();
       this._broadcast('lib:updated', this.getSnapshot());
       return status;
     });
@@ -2092,10 +1720,23 @@ class LibraryManager {
       for (const tr of tracks) {
         const hit = lookup(tr.localPath || tr.filePath || tr.path);
         if (!hit) continue;
+        if (Number.isFinite(Number(hit.duration)) && Number(hit.duration) > 0 && !(Number(tr.duration) > 0)) {
+          tr.duration = Number(hit.duration);
+        }
         if (hit.genre && !tr.genre) tr.genre = hit.genre;
-        if (hit.spectralStatus && !tr.spectralStatus) tr.spectralStatus = hit.spectralStatus;
-        if (hit.spectralCutoffKhz != null && tr.spectralCutoffKhz == null) {
-          tr.spectralCutoffKhz = hit.spectralCutoffKhz;
+        if (hit.year && !tr.year) tr.year = hit.year;
+        if (hit.albumArtist && !tr.albumArtist) tr.albumArtist = hit.albumArtist;
+        if (Number.isFinite(Number(hit.bitrate)) && Number(hit.bitrate) > 0 && !(Number(tr.bitrate) > 0)) {
+          tr.bitrate = Number(hit.bitrate);
+        }
+        for (const k of [
+          'rgTrackGain', 'rgTrackPeak', 'rgAlbumGain', 'rgAlbumPeak',
+          'lufs', 'truePeak', 'drScore', 'bpm', 'musicalKey', 'camelot',
+          'spectralStatus', 'spectralCutoffKhz', 'playCount', 'lastPlayedAt'
+        ]) {
+          if (hit[k] !== undefined && hit[k] !== null && hit[k] !== '' && (tr[k] === undefined || tr[k] === null || tr[k] === '')) {
+            tr[k] = hit[k];
+          }
         }
       }
       return tracks;
@@ -2392,32 +2033,8 @@ class LibraryManager {
       return out;
     });
 
-    const runZipPy = (script, args = []) => new Promise((resolve, reject) => {
-      const { execFile } = require('node:child_process');
-      const pyBin = process.platform === 'win32' ? 'python' : 'python3';
-      execFile(pyBin, ['-c', script, ...args], { maxBuffer: 4 * 1024 * 1024, timeout: 60000 }, (err, stdout, stderr) => {
-        if (err) return reject(new Error(stderr || err.message));
-        try { resolve(JSON.parse(stdout || '{}')); }
-        catch (e) { reject(new Error(e.message)); }
-      });
-    });
-
     ipcMain.handle('lib:inspect-zip', async (_e, zipPath) => {
-      if (!zipPath || !fs.existsSync(zipPath)) return { ok: false, hasAudio: false };
-      const pyInspect = [
-        'import sys, json, zipfile, os',
-        'AUDIO = {".flac",".mp3",".wav",".ogg",".oga",".opus",".m4a",".aac",".aiff",".aif"}',
-        'p = sys.argv[1]',
-        'try:',
-        '    with zipfile.ZipFile(p, "r") as z:',
-        '        names = [n for n in z.namelist() if not n.endswith("/")]',
-        '        audio = [n for n in names if os.path.splitext(n)[1].lower() in AUDIO]',
-        '        print(json.dumps({"ok": True, "hasAudio": bool(audio), "audioCount": len(audio), "totalFiles": len(names)}))',
-        'except Exception as e:',
-        '    print(json.dumps({"ok": False, "hasAudio": False, "error": str(e)}))'
-      ].join('\n');
-      try { return await runZipPy(pyInspect, [zipPath]); }
-      catch (err) { return { ok: false, hasAudio: false, error: String(err?.message || err) }; }
+      return inspectAudioZip(zipPath);
     });
 
     ipcMain.handle('lib:unzip-to-music', async (_e, { zipPath, targetDir } = {}) => {
@@ -2429,36 +2046,11 @@ class LibraryManager {
       const folderName = path.basename(zipPath, path.extname(zipPath)).replace(/[<>:"/\\|?*]/g, '_').trim() || 'Extracted Album';
       const destDir = path.join(baseDir, folderName);
 
-      const pyExtract = [
-        'import sys, json, zipfile, os',
-        'ALLOWED = {".flac",".mp3",".wav",".ogg",".oga",".opus",".m4a",".aac",".aiff",".aif",".jpg",".jpeg",".png",".webp",".lrc",".txt",".pdf"}',
-        'zp, dest = sys.argv[1], sys.argv[2]',
-        'os.makedirs(dest, exist_ok=True)',
-        'extracted = 0',
-        'with zipfile.ZipFile(zp, "r") as z:',
-        '    for info in z.infolist():',
-        '        if info.is_dir(): continue',
-        '        ext = os.path.splitext(info.filename)[1].lower()',
-        '        if ext not in ALLOWED: continue',
-        '        clean_rel = os.path.normpath(info.filename).lstrip("/\\\\")',
-        '        if clean_rel.startswith(".."): continue',
-        '        out_p = os.path.join(dest, clean_rel)',
-        '        os.makedirs(os.path.dirname(out_p), exist_ok=True)',
-        '        with z.open(info, "r") as src, open(out_p, "wb") as dst:',
-        '            dst.write(src.read())',
-        '        extracted += 1',
-        'print(json.dumps({"ok": True, "extracted": extracted, "destDir": dest}))'
-      ].join('\n');
-
-      try {
-        const res = await runZipPy(pyExtract, [zipPath, destDir]);
-        if (res.ok && typeof this.scanAll === 'function') {
-          try { await this.scanAll(); } catch { /* ignore */ }
-        }
-        return res;
-      } catch (err) {
-        return { ok: false, error: String(err?.message || err) };
+      const res = extractAudioZip(zipPath, destDir);
+      if (res.ok && typeof this.scanAll === 'function') {
+        try { await this.scanAll(); } catch { /* ignore */ }
       }
+      return res;
     });
 
     ipcMain.handle('lib:pick-cover-image', async () => {
@@ -2592,4 +2184,4 @@ class LibraryManager {
   }
 }
 
-module.exports = { LibraryManager };
+module.exports = { LibraryManager, walkLibraryFiles, parseWindowsLibraryMsUrls, decodeXmlBuffer };

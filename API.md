@@ -563,13 +563,13 @@ Handled in `library-manager.js`.
 
 | Method | IPC Channel | Purpose |
 | --- | --- | --- |
-| `getSnapshot()` | `lib:get-snapshot` | `{ watchDirs, tracks, playlists, smartPlaylists, lastScanAt, scanning, tagEngine }`. |
+| `getSnapshot()` | `lib:get-snapshot` | `{ watchDirs, tracks, playlists, smartPlaylists, lastScanAt, scanning, lastScanSummary, tagEngine }`. `lastScanSummary` reports `{ dirsChecked, missingDirs, unreadableDirs, filesFound, scannedCount, totalIndexed, error }`; `tagEngine` reports `{ ok: true, engine: 'native-js', reader: 'music-metadata', writer: 'node-taglib-sharp', ... }`. |
 | `resolveTracks(filePaths)` | `lib:resolve-tracks` | Builds playable track objects and backfills missing `duration`, `genre`, `year`, `albumArtist`, `bitrate`, ReplayGain, `lufs`, `truePeak`, `drScore`, `bpm`, `musicalKey`, `camelot`, `spectralStatus`, `spectralCutoffKhz`, `playCount`, and `lastPlayedAt` from SQLite. |
 | `recordPlay(track)` | `lib:record-play` | Increments play count and updates `lastPlayedAt`. |
-| `addWatchFolder()` / `addWatchPath(dir)` / `removeWatchFolder(dir)` / `importWindowsMusicLibrary()` | `lib:*-watch-*` | Manage watched music folders. |
-| `rescan()` / `pruneMissing()` / `findDuplicates()` | `lib:rescan` / `lib:prune-missing` / `lib:find-duplicates` | Library scanning and hygiene. |
+| `addWatchFolder()` / `addWatchPath(dir)` / `addDroppedPaths(paths)` / `removeWatchFolder(dir)` / `importWindowsMusicLibrary()` | `lib:*-watch-*` / `lib:add-dropped-paths` | Manage watched music folders (supports directories, audio file parent dirs, OneDrive/reparse points, and UTF-16LE `.library-ms` manifests). |
+| `rescan(opts?)` / `pruneMissing()` / `findDuplicates()` | `lib:rescan` / `lib:prune-missing` / `lib:find-duplicates` | Library scanning (`{ forceRescan?: boolean }`) and hygiene. |
 | `loadM3uPlaylist(m3uPath)` / `saveSmartPlaylist(rule)` / `deleteSmartPlaylist(id)` | `lib:load-m3u-playlist` / `lib:*-smart-playlist` | M3U and smart playlist management. |
-| `readTags(filePath)` / `writeTags(payload)` / `writeTagsBatch(payload)` / `pickCoverImage()` | `lib:*-tags*` / `lib:pick-cover-image` | Python `mutagen` tag & cover art editing. |
+| `readTags(filePath)` / `writeTags(payload)` / `writeTagsBatch(payload)` / `pickCoverImage()` | `lib:*-tags*` / `lib:pick-cover-image` | Built-in pure-JS tag & cover art I/O (`tag-engine.js`: `music-metadata` + `node-taglib-sharp` — no Python required). |
 | `analyzeAudiophile({ path, force })` | `lib:analyze-audiophile` | Single-pass `ffmpeg` (`ebur128=peak=true,astats`) returning `{ lufs, truePeak, lra, crestFactor, rmsDb, dcOffset, noiseFloorDb }`. |
 | `inspectSpectrum(filePath)` | `lib:inspect-spectrum` | Generates an `ffmpeg` spectrogram PNG data URL. |
 | `analyzeDR(opts)` / `analyzeBpmKey(opts)` / `analyzeBatch(opts)` / `analyzeSingleIfMissing(payload)` / `cancelBatchAnalysis()` / `getHardwareProfile(profile)` | `lib:analyze-*` / `lib:get-hw-profile` | Dynamic Range, BPM/Camelot, hardware-aware multi-worker batch analysis, and lazy on-play analysis. |
@@ -577,7 +577,7 @@ Handled in `library-manager.js`.
 | `previewOrganize(opts)` / `organizeFiles(opts)` | `lib:*-organize*` | Pattern-based file organizer. |
 | `mbSearch(opts)` / `mbReleaseDetails(releaseId)` / `mbDownloadCover(releaseId)` | `lib:mb-*` | MusicBrainz auto-tagging & cover fetch. |
 | `pickOutputDir()` / `transcodeFiles(opts)` / `cancelTranscode()` | `lib:pick-output-dir` / `lib:*-transcode` | Batch `ffmpeg` transcoder. |
-| `revealInFolder(path)` / `trashFile(path)` / `checkPythonEnv()` / `setWindowLayout(opts)` | `lib:*` | OS/UI utilities. |
+| `revealInFolder(path)` / `trashFile(path)` / `checkPythonEnv()` / `setWindowLayout(opts)` | `lib:*` | OS/UI utilities (`checkPythonEnv()` is retained as a backwards-compatible alias returning `getTagEngineStatus()`). |
 | `onUpdated(cb)` / `onProgress(cb)` / `onBatchAnalysisProgress(cb)` / `onBpmKeyProgress(cb)` / `onDRProgress(cb)` / `onReplayGainProgress(cb)` / `onTranscodeProgress(cb)` | `lib:*` | Live progress and snapshot events (each returns an unsubscribe function). |
 
 ### 4.6 Embedded Bandcamp Tab, Detached Lyrics, Album Art & Importers
@@ -622,6 +622,8 @@ db.saveWaveform(cacheKey, peaksArray);
 closeAllDbs(); // Called automatically on app 'will-quit'
 ```
 
+> **Built-In Pure-JS Helper Modules:** Alongside `db-manager.js`, OmniDeck bundles **`tag-engine.js`** (`music-metadata` + `node-taglib-sharp` for concurrent metadata scanning, cover art, lyrics, tag editing, and ReplayGain writing) and **`zip-utils.js`** (`adm-zip` for audio zip inspection/extraction, Winamp `.wsz` skin parsing, and `.odplugin` installation with strict zip-slip path traversal rejection). No external Python runtime is required.
+
 ---
 
 ## 6. Plugin Architecture, Bundled Seeding & Load/Unload Lifecycle
@@ -640,8 +642,9 @@ OmniDeck ships 5 flagship plugins inside `bundled-plugins/` in the repo (package
 `auto-dj-cockpit`, `command-palette`, `true-peak-meter`, `device-dsp-profiles`, and `milkdrop-studio`.
 
 On startup, `PluginManager.seedBundledPlugins()` copies each bundled plugin into `<userData>/plugins/<id>/` using recursive `fs.readFileSync`/`fs.writeFileSync` (safe inside `app.asar`) and records its ID in SQLite `meta.plugins_bundled_seeded_json`:
-- **Never overwrites user edits:** If `<userData>/plugins/<id>/` already exists, it is simply marked as seeded.
-- **Never resurrects uninstalls:** If an ID is already in `plugins_bundled_seeded_json` and the folder is gone, OmniDeck leaves it uninstalled.
+- **Preserves same-version user edits:** If `<userData>/plugins/<id>/` already exists at the same or newer version, it is left untouched and marked as seeded.
+- **Auto-upgrades newer bundled versions:** Using `compareSemver()`, if the bundled `manifest.json` version is strictly higher than the installed copy, the installed copy is updated automatically on startup.
+- **Never resurrects uninstalls:** If an ID is already in `plugins_bundled_seeded_json` and the folder is gone, OmniDeck leaves it uninstalled even when a newer bundled version ships.
 
 ### 6.2 Directory Structure
 
@@ -760,7 +763,7 @@ When the user toggles, installs, uninstalls, or clicks **↻ Reload Plugins** (o
 | `getErrors()` | Returns `{ [pluginId]: errorMessage }` for plugins that failed to load. |
 | `listInstalled()` | Calls `deckBridge.plugins.list()` to inspect all installed plugins (enabled and disabled). |
 | `setEnabled(id, enabled)` | Persists enabled/disabled state in SQLite (`plugins_disabled_json`) and hot-reloads. |
-| `installPlugin(archivePath?)` | Installs a `.zip` / `.odplugin` archive (via Python `zipfile`, with zip-slip protection) and hot-reloads. |
+| `installPlugin(archivePath?)` | Installs a `.zip` / `.odplugin` archive (via built-in `zip-utils.js` / `adm-zip`, with strict zip-slip path traversal protection) and hot-reloads. |
 | `uninstallPlugin(id)` | Deletes `<userData>/plugins/<id>/`, clears its disabled flag, and hot-reloads. |
 | `openPluginsDir()` | Opens `<userData>/plugins/` in the OS file manager. |
 

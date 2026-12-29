@@ -1,7 +1,7 @@
 {
   "id": "true-peak-meter",
   "name": "True-Peak Meter & Master Bypass",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "OmniDeck Studio",
   "description": "4x oversampled stereo True-Peak (dBTP) meter, latchable ISP clip counter, limiter gain reduction bar, and click-free Master A/B Bypass.",
   "main": "index.js",

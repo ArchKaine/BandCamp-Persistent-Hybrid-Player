@@ -34,13 +34,14 @@ npm run check && npm test
 npm start
 ```
 
+Library indexing, tag & cover editing, ReplayGain writing, embedded lyrics, Winamp `.wsz` skins, and `.odplugin`/`.zip` installs are **built in** (pure JS via `music-metadata`, `node-taglib-sharp`, and `adm-zip` — **no Python required**).
+
 | Optional Tool | Unlocks |
 | --- | --- |
-| **Python 3 + `mutagen`** | Library indexing, tag editor, Regex batch cleanup, embedded lyrics, ReplayGain writing, `.odplugin`/`.zip` installs *(auto-discovered on Win/Mac/Linux)* |
 | **`ffmpeg`** | Audio Lab (LUFS/True Peak/LRA/spectrograms), TT-DR, BPM/Camelot, Fake-FLAC detection, format transcoder, fast waveforms *(auto-discovered incl. WinGet/Homebrew)* |
 | **PipeWire CLI (`wpctl`/`pactl`)** | Linux event-driven hardware volume sync for Fletcher–Munson **Contour (`AUTO`)** |
 
-See **[Installation & Dependencies](MANUAL.md#1-getting-started--installation)** in `MANUAL.md` for per-OS install commands, macOS Accessibility setup, and Linux `projectM 4.x` build scripts.
+See **[Installation & Dependencies](MANUAL.md#1-getting-started--installation)** in `MANUAL.md` for per-OS install commands, macOS unsigned `.zip` launch steps & Accessibility setup, and Linux `projectM 4.x` build scripts.
 
 ---
 
@@ -56,7 +57,7 @@ See **[Installation & Dependencies](MANUAL.md#1-getting-started--installation)**
 
 ## Pre-Bundled Flagship Plugins
 
-Shipped in `bundled-plugins/` and automatically seeded into `<userData>/plugins/` once on first launch (user edits preserved; uninstalls respected):
+Shipped in `bundled-plugins/` and automatically seeded into `<userData>/plugins/` on first launch (and auto-upgraded when a newer bundled version ships, while preserving same-version user edits and respecting uninstalls):
 
 | Plugin | Panel / Trigger | What It Adds |
 | --- | --- | --- |
@@ -90,7 +91,8 @@ Full shortcut & mouse-gesture table: **[MANUAL.md §9](MANUAL.md#9-complete-keyb
 ## Building & Testing
 
 ```bash
-npm run check && npm test   # 20 JS syntax checks + zero-dependency node:test suite
+npm run check && npm test   # 22 JS syntax checks + 18 zero-dependency node:test tests
+npm run dist:all            # build-all.sh: Linux AppImage+RPM, Win Setup+Portable, macOS x64/arm64 zip
 npm run dist:linux          # dist/*.AppImage + dist/*.rpm
 npm run dist:win            # dist/*-setup.exe + dist/*-portable.exe
 npm run dist:mac            # dist/*.dmg + dist/*.zip

@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OmniDeck Studio &amp; BCH_Player.js — Hybrid Audiophile Music Player</title>
-  <meta name="description" content="Hybrid local FLAC/lossless desktop deck with studio audio analysis &amp; Smart Auto-DJ, paired with a standalone persistent Bandcamp userscript." />
+  <title>OmniDeck Studio &amp; BCH_Player.js — Cross-Platform Audiophile Music Player</title>
+  <meta name="description" content="Cross-platform desktop music player for Linux, Windows, and macOS with BSP tiling workspaces, mastering 10-band EQ &amp; DSP rack, zero-setup pure-JS library tagging, Audio Lab, Smart Auto-DJ, 5 bundled flagship plugins, and persistent Bandcamp playback." />
   <style>
     :root {
       --bg: #0b0e14;
@@ -162,7 +162,10 @@
       </a>
       <nav class="nav-links">
         <a href="#studio">Desktop Deck</a>
+        <a href="#plugins">Plugins</a>
         <a href="#userscript">BCH_Player.js</a>
+        <a href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/blob/main/MANUAL.md" target="_blank" rel="noopener">Manual</a>
+        <a href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/blob/main/API.md" target="_blank" rel="noopener">API</a>
         <a href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/releases" target="_blank" rel="noopener">Releases</a>
         <a href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player" target="_blank" rel="noopener">GitHub</a>
       </nav>
@@ -171,12 +174,13 @@
 
   <main class="wrap">
     <div class="hero">
-      <span class="pill" id="version-pill">v4.0.0 · MIT Licensed</span>
+      <span class="pill" id="version-pill">v5.0.1 · Linux · Windows · macOS · MIT</span>
       <h1>Local FLAC Studio Deck.<br />Persistent Bandcamp Player.</h1>
       <p>
-        <strong>OmniDeck Studio</strong> pairs a hardware-adaptive local lossless music library,
-        audio analysis suite, and harmonic Smart Auto-DJ with <strong>BCH_Player.js</strong> — a
-        standalone userscript for uninterrupted Bandcamp listening and discography playback.
+        <strong>OmniDeck Studio</strong> pairs a cross-platform BSP-tiling desktop player,
+        mastering 10-band EQ &amp; DSP rack, zero-setup pure-JS library engine, Audio Lab, and
+        Smart Auto-DJ with <strong>BCH_Player.js</strong> — a standalone userscript for
+        uninterrupted Bandcamp listening.
       </p>
 
       <div class="cta-row">
@@ -185,6 +189,9 @@
         </a>
         <a class="btn btn-script" href="https://raw.githubusercontent.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/main/BCH_Player.js" target="_blank" rel="noopener">
           ⚡ Install BCH_Player.js (v1.9.0)
+        </a>
+        <a class="btn" href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/blob/main/MANUAL.md" target="_blank" rel="noopener">
+          Read Manual
         </a>
         <a class="btn" href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player" target="_blank" rel="noopener">
           View Source
@@ -199,32 +206,61 @@
     <section id="studio">
       <div class="sec-head">
         <h2>OmniDeck Studio (Desktop)</h2>
-        <p>Built on Electron with zero third-party runtime npm dependencies and optional system tool integration (FFmpeg, Mutagen, projectM).</p>
+        <p>Built on Electron for Linux, Windows &amp; macOS with a built-in pure-JS tag &amp; archive engine (zero Python required) and optional FFmpeg / projectM integration.</p>
       </div>
       <div class="grid">
         <div class="card">
-          <h3>Audio Analysis Suite <span class="tag">FFmpeg</span></h3>
-          <p>Per-track Dynamic Range (TT-DR) scoring, clipping detection, BPM &amp; Camelot musical key estimation, full spectrogram inspection, and a headless Fake-FLAC frequency cutoff scanner.</p>
+          <h3>BSP Tiling &amp; Bandcamp Tab <span class="tag">Alt+1–5</span></h3>
+          <p>Switch between Classic, Studio, Library, Focus, and a full-width embedded Bandcamp tab with ↗ Pop Out / ↙ Pop In, corner-drag splits, Pane Locking, Windowshade, and Theater Mode.</p>
         </div>
         <div class="card">
-          <h3>Studio Metering <span class="tag">Real-Time</span></h3>
-          <p>Analysis Mode featuring a configurable RTA with Peak Hold trace, Lissajous Vectorscope, and Phase Correlation meter alongside optional projectM MilkDrop visuals.</p>
+          <h3>Mastering EQ &amp; DSP Rack <span class="tag">Real-Time</span></h3>
+          <p>10-band EQ with Tilt/Scale macros, Alt-hold Band Solo, RMS Auto-Gain, live RTA, PipeWire-synced Contour, 4× oversampled Analog Glue, Sensory De-Fizz, IR Convolver, and Master A/B Bypass.</p>
         </div>
         <div class="card">
-          <h3>Harmonic Smart Auto-DJ <span class="tag">Camelot</span></h3>
-          <p>Matches BPM (including half/double-time) and Camelot Wheel keys with TF-IDF genre graphs, anti-drift seed anchoring, repeat cooldowns, and session skip learning.</p>
+          <h3>Dual-Deck &amp; Smart Auto-DJ <span class="tag">Camelot</span></h3>
+          <p>Equal-power &amp; BPM-synced crossfade, album-aware gapless bypass, dead-air outro trim, TF-IDF genre graphs, Camelot harmonic flow, repeat cooldowns, and persistent Clean Masters exemptions.</p>
         </div>
         <div class="card">
-          <h3>Hardware-Adaptive Engine <span class="tag">Parallel</span></h3>
-          <p>Auto-tunes parallel FFmpeg analysis workers (up to 6x) and progressive tracklist rendering to your CPU threads and RAM — no 500-track cap.</p>
+          <h3>Zero-Setup Library &amp; Audio Lab <span class="tag">SQLite</span></h3>
+          <p>Built-in pure-JS tag, cover, lyrics, ReplayGain &amp; zip engine (<code>music-metadata</code> + <code>node-taglib-sharp</code> + <code>adm-zip</code> — no Python needed), OneDrive &amp; <code>.library-ms</code> support, Smart Search, TT-DR, LUFS/True Peak, Fake-FLAC scanner, and FFmpeg transcoder.</p>
         </div>
         <div class="card">
-          <h3>Local FLAC &amp; Artwork <span class="tag">Lossless</span></h3>
-          <p>High-resolution local library management with disk-backed cover caching, on-demand embedded artwork extraction, and case-insensitive folder cover fallback.</p>
+          <h3>MilkDrop &amp; projectM Studio <span class="tag">WebGL2</span></h3>
+          <p>Zero-setup embedded MilkDrop 2 (Butterchurn) inside any BSP tile, plus a Winamp-style remote and searchable <code>.milk</code> preset browser for native <code>libprojectM 4.x</code>.</p>
         </div>
         <div class="card">
-          <h3>Lightweight Updates <span class="tag">GitHub</span></h3>
-          <p>Non-blocking GitHub Releases check with a subtle dismissible titlebar badge — works cleanly on AppImage, RPM, and source installs without telemetry.</p>
+          <h3>Hybrid Updates &amp; Native OS <span class="tag">Zero Telemetry</span></h3>
+          <p>In-app <code>electron-updater</code> delta updates on Linux AppImage &amp; Windows NSIS, direct asset fallback on RPM / Portable / unsigned macOS, MPRIS2 / SMTC / Now Playing, and strict local privacy.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="plugins">
+      <div class="sec-head">
+        <h2>5 Pre-Bundled Flagship Plugins</h2>
+        <p>Auto-seeded on first launch and auto-upgraded on newer releases — edits preserved, uninstalls respected. Build your own with <a href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/blob/main/API.md" target="_blank" rel="noopener">API.md</a>.</p>
+      </div>
+      <div class="grid">
+        <div class="card">
+          <h3>Auto-DJ Cockpit <span class="tag">Panel</span></h3>
+          <p>Energy Arc steering, BPM sparkline, Camelot flow dots, per-slot Lock/Swap, instant <code>↻ Reroll</code>, High DR / Clean Masters / Deep Cuts / Era Lock, and artist exemptions.</p>
+        </div>
+        <div class="card">
+          <h3>Command Palette <span class="tag">Ctrl+K</span></h3>
+          <p>Keyboard-first fuzzy launcher for panels, playback, EQ presets, DSP toggles, Auto-DJ steering, projectM controls, and Preferences.</p>
+        </div>
+        <div class="card">
+          <h3>True-Peak Meter &amp; Bypass <span class="tag">dBTP</span></h3>
+          <p>4× Catmull-Rom inter-sample true-peak stereo meters with GPU-composited <code>clip-path</code> fills, ISP clip latch, limiter GR bar, headroom, and 1-click Master A/B Bypass.</p>
+        </div>
+        <div class="card">
+          <h3>Per-Device DSP Profiles <span class="tag">Output</span></h3>
+          <p>Save and automatically switch EQ, AutoEQ, Crossfeed, Mono, Balance, De-Fizz, and IR Convolver profiles per audio output device.</p>
+        </div>
+        <div class="card">
+          <h3>MilkDrop &amp; projectM Studio <span class="tag">Visuals</span></h3>
+          <p>Embedded WebGL2 MilkDrop 2 (Butterchurn) visualizer with auto-cycle, shuffle, and favorites alongside native <code>libprojectM 4.x</code> remote control.</p>
         </div>
       </div>
     </section>
@@ -236,12 +272,12 @@
       </div>
       <div class="split">
         <div class="panel">
-          <h3>OmniDeck Studio v4.0.0</h3>
+          <h3>OmniDeck Studio v5.0.1</h3>
           <ul>
-            <li><strong>Hybrid Playback:</strong> Seamlessly mix local FLAC/MP3 libraries with Bandcamp streams.</li>
-            <li><strong>Studio DSP &amp; Meters:</strong> Parametric/graphic EQ, ReplayGain, RTA, Vectorscope, Phase meter.</li>
-            <li><strong>Library Hygiene:</strong> Duplicate finder, missing genre/ReplayGain scans, and M3U8 export.</li>
-            <li><strong>Zero Bloat:</strong> Pure Electron + Node built-ins; 100% MIT licensed.</li>
+            <li><strong>Hybrid Playback:</strong> Seamlessly mix local lossless libraries with embedded or popped-out Bandcamp streams.</li>
+            <li><strong>Zero-Setup Tag &amp; Zip Engine:</strong> Built-in pure-JS <code>music-metadata</code>, <code>node-taglib-sharp</code>, and <code>adm-zip</code> — no Python required.</li>
+            <li><strong>Studio DSP &amp; Plugins:</strong> Mastering EQ, IR Convolver, Analog Glue, Audio Lab, and 5 pre-bundled flagship plugins.</li>
+            <li><strong>Cross-Platform &amp; Open Source:</strong> Linux (AppImage/RPM), Windows (Setup/Portable), macOS (DMG/ZIP); MIT licensed.</li>
           </ul>
         </div>
         <div class="panel">
@@ -258,8 +294,8 @@
   </main>
 
   <footer class="wrap">
-    <span>OmniDeck Studio &amp; BCH_Player.js — Released under the <a href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>.</span>
-    <span>Optional external tools: FFmpeg, Python 3 + Mutagen, projectM.</span>
+    <span>OmniDeck Studio &amp; BCH_Player.js — <a href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/blob/main/MANUAL.md" target="_blank" rel="noopener">Manual</a> · <a href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/blob/main/API.md" target="_blank" rel="noopener">API</a> · <a href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>.</span>
+    <span>Optional external tools: FFmpeg, PipeWire CLI (Linux), native projectM 4.x.</span>
   </footer>
 
   <script>

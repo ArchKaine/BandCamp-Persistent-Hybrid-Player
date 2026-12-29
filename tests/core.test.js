@@ -320,3 +320,354 @@ test('auto-updater config: package.json publish block, version bump, and CI meta
   assert.ok(wf.includes('dist/*.blockmap'), 'CI workflow missing dist/*.blockmap');
   assert.ok(wf.includes('--publish never'), 'CI workflow missing --publish never');
 });
+
+test('track timing invariants: library enrichment, durationchange, and unified timing helper', () => {
+  const libJs = fs.readFileSync(path.join(ROOT, 'library-manager.js'), 'utf8');
+  const enrichBlock = libJs.match(/const enrichTracksFromIndex = \(tracks\) => \{[\s\S]*?\n    \};/)?.[0] || '';
+  assert.ok(enrichBlock.includes('hit.duration') && enrichBlock.includes('tr.duration'), 'enrichTracksFromIndex must backfill duration');
+  for (const field of ['bpm', 'camelot', 'lufs', 'drScore']) {
+    assert.ok(enrichBlock.includes(`'${field}'`), `enrichTracksFromIndex must backfill ${field}`);
+  }
+
+  const deckJs = fs.readFileSync(path.join(ROOT, 'deck.js'), 'utf8');
+  assert.ok(deckJs.includes("onActiveAudio('durationchange'"), 'deck.js must listen for durationchange');
+  assert.ok(deckJs.includes('function getPlaybackTiming()'), 'deck.js must define getPlaybackTiming()');
+  assert.ok(deckJs.includes('const { cur, dur } = getPlaybackTiming();'), 'updateTimeReadouts and Theater syncTime must use getPlaybackTiming()');
+  assert.ok(deckJs.includes('window.__syncTheaterTime'), 'Theater Mode must expose __syncTheaterTime');
+});
+
+test('windows UI/perf invariants: safe CSS containment, resilient library scan, BSP panel guard, cached EQ rect', () => {
+  const wsCss = fs.readFileSync(path.join(ROOT, 'workspace-layout.css'), 'utf8');
+  assert.ok(!wsCss.includes('contain: strict'), 'workspace-layout.css must not use contain: strict');
+  assert.ok(!wsCss.includes('will-change: contents'), 'workspace-layout.css must not use will-change: contents');
+
+  const libMgr = fs.readFileSync(path.join(ROOT, 'library-manager.js'), 'utf8');
+  assert.ok(libMgr.includes('isSymbolicLink()'), 'walkLibraryFiles must follow symlinks/junctions safely');
+  assert.ok(libMgr.includes("require('./tag-engine')"), 'library-manager.js must use built-in tag-engine.js');
+  assert.ok(libMgr.includes("require('./zip-utils')"), 'library-manager.js must use built-in zip-utils.js');
+  assert.ok(libMgr.includes('needsTagUpgrade'), 'scanAll must re-tag fallback-indexed tracks');
+  assert.ok(!/runPythonJson|PY_SCAN_SCRIPT|PY_TAG_IO_SCRIPT|PY_WRITE_REPLAYGAIN|runZipPy/.test(libMgr), 'library-manager.js must not retain Python runners');
+
+  const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  assert.ok(mainJs.includes("require('./tag-engine')"), 'main.js must use built-in tag-engine.js');
+  assert.ok(mainJs.includes("require('./zip-utils')"), 'main.js must use built-in zip-utils.js');
+  assert.ok(!/runPyJson|import mutagen|zipfile\.ZipFile/.test(mainJs), 'main.js must not invoke Python or mutagen');
+  const pmJs = fs.readFileSync(path.join(ROOT, 'plugin-manager.js'), 'utf8');
+  assert.ok(pmJs.includes("require('./zip-utils')"), 'plugin-manager.js must use built-in zip-utils.js');
+  assert.ok(!/zipfile\.ZipFile|python-env/.test(pmJs), 'plugin-manager.js must not invoke Python');
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.ok(pkg.build.files.includes('tag-engine.js'), 'package.json build.files must include tag-engine.js');
+  assert.ok(pkg.build.files.includes('zip-utils.js'), 'package.json build.files must include zip-utils.js');
+  assert.ok(!pkg.build.files.includes('python-env.js'), 'package.json build.files must not include removed python-env.js');
+
+  const deckJs = fs.readFileSync(path.join(ROOT, 'deck.js'), 'utf8');
+  assert.ok(deckJs.includes("const inBsp = document.body.classList.contains('ws-bsp-active');"), 'renderPanelsAndChrome must not toggle .hidden in BSP mode');
+  assert.ok(deckJs.includes('if (!fromRtaTick || eqCurveCachedW < 10 || eqCurveCachedH < 10)'), 'drawEqCurve must cache size across RTA ticks');
+  assert.ok(deckJs.includes('function isEqPanelVisible()'), 'deck.js must define isEqPanelVisible()');
+  assert.ok(!/eqRtaLastAt\s*<\s*32|vizLastFrameAt\s*<\s*32|analysisLastFrameAt\s*<\s*32/.test(deckJs), 'deck.js must NOT throttle rAF with 32ms frame-skip caps');
+
+  const tpmJs = fs.readFileSync(path.join(ROOT, 'bundled-plugins/true-peak-meter/index.js'), 'utf8');
+  assert.ok(!/now\s*-\s*lastFrameAt\s*<\s*33/.test(tpmJs), 'true-peak-meter must NOT throttle rAF with 33ms frame-skip cap');
+  assert.ok(!/transition:\s*width/.test(tpmJs), 'true-peak-meter must NOT apply CSS width transitions fighting rAF');
+  assert.ok(tpmJs.includes('clip-path: inset('), 'true-peak-meter must use GPU-composited clip-path fills');
+
+  const libUi = fs.readFileSync(path.join(ROOT, 'library-ui.js'), 'utf8');
+  assert.ok(libUi.includes('id="lib-add-folder"') && libUi.includes('id="lib-rescan-btn"'), 'library-ui.js must expose direct Add Folder and Rescan buttons');
+  assert.ok(deckJs.includes('bridge.library.addDroppedPaths'), 'deck.js drop handler must route drops onto #library-panel to addDroppedPaths');
+  assert.ok(libMgr.includes("ipcMain.handle('lib:add-dropped-paths'"), 'library-manager.js must register lib:add-dropped-paths IPC');
+});
+
+test('plugin-manager: auto-upgrades bundled plugins when version bumps without resurrecting uninstalled ones', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnideck-plug-upg-'));
+  try {
+    const dbm = getDbManager(tmpDir);
+    const fakeBundled = path.join(tmpDir, 'bundled');
+    const pDir = path.join(fakeBundled, 'demo-plug');
+    fs.mkdirSync(pDir, { recursive: true });
+    fs.writeFileSync(path.join(pDir, 'manifest.json'), JSON.stringify({
+      id: 'demo-plug', name: 'Demo', version: '1.0.0', main: 'index.js'
+    }));
+    fs.writeFileSync(path.join(pDir, 'index.js'), '// v1.0.0');
+
+    // Initial seed at 1.0.0
+    new PluginManager({ configDir: tmpDir, bundledDir: fakeBundled, getDb: () => dbm });
+    const instJs = path.join(tmpDir, 'plugins', 'demo-plug', 'index.js');
+    assert.equal(fs.readFileSync(instJs, 'utf8'), '// v1.0.0');
+
+    // Same version with user edit stays untouched
+    fs.writeFileSync(instJs, '// user-edit');
+    new PluginManager({ configDir: tmpDir, bundledDir: fakeBundled, getDb: () => dbm });
+    assert.equal(fs.readFileSync(instJs, 'utf8'), '// user-edit');
+
+    // Bump bundled version to 1.0.1 -> auto-upgrades installed copy
+    fs.writeFileSync(path.join(pDir, 'manifest.json'), JSON.stringify({
+      id: 'demo-plug', name: 'Demo', version: '1.0.1', main: 'index.js'
+    }));
+    fs.writeFileSync(path.join(pDir, 'index.js'), '// v1.0.1');
+    new PluginManager({ configDir: tmpDir, bundledDir: fakeBundled, getDb: () => dbm });
+    assert.equal(fs.readFileSync(instJs, 'utf8'), '// v1.0.1');
+
+    // Uninstall -> even bumping bundled to 1.0.2 must NOT resurrect it
+    fs.rmSync(path.join(tmpDir, 'plugins', 'demo-plug'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(pDir, 'manifest.json'), JSON.stringify({
+      id: 'demo-plug', name: 'Demo', version: '1.0.2', main: 'index.js'
+    }));
+    new PluginManager({ configDir: tmpDir, bundledDir: fakeBundled, getDb: () => dbm });
+    assert.equal(fs.existsSync(path.join(tmpDir, 'plugins', 'demo-plug')), false);
+  } finally {
+    closeAllDbs();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('library-manager: walkLibraryFiles handles UV_DIRENT_UNKNOWN reparse points, symlinks, and errors', () => {
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  let libMod;
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') {
+      return {
+        app: { getPath: (k) => `/fake/${k}` },
+        dialog: {},
+        shell: {},
+        screen: {},
+        BrowserWindow: { getAllWindows: () => [] },
+        ipcMain: { handle: () => {} }
+      };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  try {
+    delete require.cache[require.resolve('../library-manager')];
+    libMod = require('../library-manager');
+  } finally {
+    Module._load = origLoad;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnideck-walk-test-'));
+  try {
+    const subDir = path.join(tmpDir, 'Album');
+    fs.mkdirSync(subDir);
+    const flacPath = path.join(subDir, '01 - Song.flac');
+    const aiffPath = path.join(subDir, '02 - Track.aiff');
+    fs.writeFileSync(flacPath, 'x');
+    fs.writeFileSync(aiffPath, 'x');
+
+    // Simulate UV_DIRENT_UNKNOWN (OneDrive Files On-Demand / NTFS reparse point)
+    const origReaddir = fs.readdirSync;
+    fs.readdirSync = (dir, opts) => {
+      const ents = origReaddir(dir, opts);
+      if (path.resolve(dir) === path.resolve(tmpDir) && opts && opts.withFileTypes) {
+        return ents.map((e) => ({
+          name: e.name,
+          isDirectory: () => false,
+          isFile: () => false,
+          isSymbolicLink: () => false
+        }));
+      }
+      return ents;
+    };
+    const audioOut = [];
+    const plOut = [];
+    const errs = [];
+    try {
+      libMod.walkLibraryFiles(tmpDir, audioOut, plOut, new Set(), errs);
+    } finally {
+      fs.readdirSync = origReaddir;
+    }
+    assert.ok(audioOut.includes(flacPath), 'walkLibraryFiles must discover .flac inside UV_DIRENT_UNKNOWN directory');
+    assert.ok(audioOut.includes(aiffPath), 'walkLibraryFiles must discover .aiff files');
+    assert.equal(errs.length, 0);
+
+    // Non-existent dir records error instead of throwing
+    const errs2 = [];
+    libMod.walkLibraryFiles(path.join(tmpDir, 'nope'), [], [], new Set(), errs2);
+    assert.equal(errs2.length, 1);
+
+    // UTF-16LE .library-ms XML with entities & OneDrive KnownFolder GUID
+    const prevOneDrive = process.env.OneDrive;
+    process.env.OneDrive = 'C:\\Users\\Test\\OneDrive';
+    try {
+      const xml = [
+        '<?xml version="1.0" encoding="UTF-16"?>',
+        '<libraryDescription>',
+        '<searchConnectorDescriptionList>',
+        '<searchConnectorDescription><simpleLocation><url>knownfolder:{A0C69A99-21C8-4671-8703-7934162FCF1D}</url></simpleLocation></searchConnectorDescription>',
+        '<searchConnectorDescription><simpleLocation><url>file:///D:/My%20Music/Rock%20&amp;%20Roll</url></simpleLocation></searchConnectorDescription>',
+        '<searchConnectorDescription><simpleLocation><url>file://NAS/Media/FLAC</url></simpleLocation></searchConnectorDescription>',
+        '</searchConnectorDescriptionList>',
+        '</libraryDescription>'
+      ].join('\n');
+      const utf16Buf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(xml, 'utf16le')]);
+      const fakeApp = { getPath: () => 'C:\\Users\\Test\\Music' };
+      const urls = libMod.parseWindowsLibraryMsUrls(utf16Buf, fakeApp);
+      assert.deepEqual(urls, [
+        path.join('C:\\Users\\Test\\OneDrive', 'Music'),
+        'D:\\My Music\\Rock & Roll',
+        '\\\\NAS\\Media\\FLAC'
+      ]);
+    } finally {
+      if (prevOneDrive === undefined) delete process.env.OneDrive;
+      else process.env.OneDrive = prevOneDrive;
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('zip-utils: inspects, extracts, parses .wsz, installs plugins, and blocks zip-slip', () => {
+  const AdmZip = require('adm-zip');
+  const {
+    inspectAudioZip,
+    extractAudioZip,
+    parseWszSkin,
+    extractPluginArchive,
+    resolveSafeEntryPath
+  } = require('../zip-utils');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnideck-zip-test-'));
+  try {
+    // 1. Audio zip inspect + extract
+    const albumZip = path.join(tmpDir, 'album.zip');
+    const az = new AdmZip();
+    az.addFile('01 - Intro.flac', Buffer.from('fakeflac'));
+    az.addFile('cover.jpg', Buffer.from('fakejpg'));
+    az.addFile('ignored.exe', Buffer.from('nope'));
+    az.addFile('escape.flac', Buffer.from('bad'));
+    az.getEntry('escape.flac').entryName = '../escape.flac';
+    az.writeZip(albumZip);
+
+    const info = inspectAudioZip(albumZip);
+    assert.equal(info.ok, true);
+    assert.equal(info.hasAudio, true);
+    assert.equal(info.audioCount, 2);
+
+    const dest = path.join(tmpDir, 'out');
+    const extRes = extractAudioZip(albumZip, dest);
+    assert.equal(extRes.ok, true);
+    assert.equal(extRes.extracted, 2); // flac + jpg only (exe skipped, ../escape blocked)
+    assert.equal(fs.existsSync(path.join(dest, '01 - Intro.flac')), true);
+    assert.equal(fs.existsSync(path.join(dest, 'cover.jpg')), true);
+    assert.equal(fs.existsSync(path.join(dest, 'ignored.exe')), false);
+    assert.equal(fs.existsSync(path.join(tmpDir, 'escape.flac')), false);
+    assert.equal(resolveSafeEntryPath(dest, '../../etc/passwd'), null);
+
+    // 2. Winamp .wsz parser
+    const wszPath = path.join(tmpDir, 'demo.wsz');
+    const wz = new AdmZip();
+    wz.addFile('Skin/PLEDIT.TXT', Buffer.from('[Text]\nNormal=#00ff00\nCurrent=#ffffff\n', 'latin1'));
+    wz.addFile('Skin/VISCOLOR.TXT', Buffer.from('0,0,0\n255,128,0\n', 'latin1'));
+    wz.writeZip(wszPath);
+    const wsz = parseWszSkin(wszPath);
+    assert.equal(wsz.ok, true);
+    assert.equal(wsz.pledit.normal, '#00ff00');
+    assert.deepEqual(wsz.visColors, ['#000000', '#ff8000']);
+
+    // 3. Safe plugin archive install
+    const goodPlug = path.join(tmpDir, 'good.odplugin');
+    const pz = new AdmZip();
+    pz.addFile('my-plug/manifest.json', Buffer.from(JSON.stringify({ id: 'my-plug', name: 'My Plug', version: '1.0.0', main: 'index.js' })));
+    pz.addFile('my-plug/index.js', Buffer.from('// ok'));
+    pz.writeZip(goodPlug);
+    const plugsDest = path.join(tmpDir, 'plugins');
+    const inst = extractPluginArchive(goodPlug, plugsDest);
+    assert.equal(inst.ok, true);
+    assert.equal(inst.id, 'my-plug');
+    assert.equal(fs.existsSync(path.join(plugsDest, 'my-plug', 'index.js')), true);
+
+    // 4. Reject unsafe plugin archive with traversal entry
+    const badPlug = path.join(tmpDir, 'bad.odplugin');
+    const bz = new AdmZip();
+    bz.addFile('evil.js', Buffer.from('boom'));
+    bz.getEntry('evil.js').entryName = '../evil.js';
+    bz.writeZip(badPlug);
+    const badInst = extractPluginArchive(badPlug, plugsDest);
+    assert.equal(badInst.ok, false);
+    assert.match(badInst.error, /unsafe path/i);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('tag-engine: reads, writes tags, cover art, and ReplayGain without Python', async () => {
+  const { spawnSync } = require('node:child_process');
+  const {
+    getTagEngineStatus,
+    scanAudioFiles,
+    readTrackTags,
+    writeTrackTags,
+    writeReplayGainTags,
+    extractEmbeddedArt
+  } = require('../tag-engine');
+
+  const st = getTagEngineStatus();
+  assert.equal(st.ok, true);
+  assert.equal(st.engine, 'native-js');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnideck-tag-test-'));
+  try {
+    // 1x1 PNG test cover
+    const pngPath = path.join(tmpDir, 'cover.png');
+    const pngBuf = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    fs.writeFileSync(pngPath, pngBuf);
+
+    const targets = [];
+    for (const [name, args] of [
+      ['sample.flac', ['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.3', '-c:a', 'flac']],
+      ['sample.mp3', ['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.3', '-c:a', 'libmp3lame', '-b:a', '128k']]
+    ]) {
+      const outPath = path.join(tmpDir, name);
+      const r = spawnSync('ffmpeg', [...args, outPath], { stdio: 'ignore' });
+      if (r.status === 0 && fs.existsSync(outPath)) targets.push(outPath);
+    }
+
+    if (!targets.length) {
+      // Minimal valid 128kbps 44.1kHz mono MPEG-1 Layer III frame (fallback when ffmpeg unavailable)
+      const frame = Buffer.alloc(417);
+      frame[0] = 0xff; frame[1] = 0xfb; frame[2] = 0x90; frame[3] = 0xc4;
+      const mp3Path = path.join(tmpDir, 'fallback.mp3');
+      fs.writeFileSync(mp3Path, Buffer.concat([frame, frame, frame, frame]));
+      targets.push(mp3Path);
+    }
+
+    for (const fp of targets) {
+      const wRes = await writeTrackTags({
+        path: fp,
+        tags: { title: 'Test Anthem', artist: "Dragon's Forge", album: 'Steel', genre: 'Metal', year: '2026', trackNo: '3' },
+        artAction: 'set',
+        artPath: pngPath
+      });
+      assert.equal(wRes.ok, true, `writeTrackTags failed for ${path.basename(fp)}: ${JSON.stringify(wRes.errors)}`);
+
+      const rgRes = await writeReplayGainTags([{
+        path: fp,
+        rgTrackGain: -6.25,
+        rgTrackPeak: 0.912345,
+        rgAlbumGain: -5.5,
+        rgAlbumPeak: 0.987654
+      }]);
+      assert.equal(rgRes[fp]?.ok, true, `writeReplayGainTags failed for ${path.basename(fp)}: ${rgRes[fp]?.error}`);
+
+      const scanned = await scanAudioFiles([fp]);
+      const meta = scanned[fp];
+      assert.equal(meta.title, 'Test Anthem');
+      assert.equal(meta.artist, "Dragon's Forge");
+      assert.equal(meta.album, 'Steel');
+      assert.equal(meta.genre, 'Metal');
+      assert.equal(meta.year, '2026');
+      assert.equal(meta.trackNo, '3');
+      assert.equal(meta.hasArt, true);
+      assert.ok(meta.rgTrackGain !== null && Math.abs(meta.rgTrackGain - (-6.25)) < 0.02, `rgTrackGain mismatch for ${path.basename(fp)}: ${meta.rgTrackGain}`);
+      assert.ok(meta.rgAlbumGain !== null && Math.abs(meta.rgAlbumGain - (-5.5)) < 0.02, `rgAlbumGain mismatch for ${path.basename(fp)}: ${meta.rgAlbumGain}`);
+
+      const readBack = await readTrackTags(fp);
+      assert.equal(readBack.ok, true);
+      assert.equal(readBack.tags.title, 'Test Anthem');
+      assert.ok(readBack.artDataUrl && readBack.artDataUrl.startsWith('data:image/png;base64,'));
+
+      const art = await extractEmbeddedArt(fp);
+      assert.ok(art && art.mime === 'image/png' && art.buffer.length > 0);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

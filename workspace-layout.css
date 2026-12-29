@@ -470,19 +470,9 @@ body.ws-bsp-active .ws-root {
   width: 58px !important;
 }
 
-/* --- Compositor & Paint Isolation --- */
+/* --- Compositor & Paint Isolation (safe for Windows ANGLE/DirectComposition) --- */
 .ws-leaf {
-  contain: layout style paint;
-}
-.ws-leaf-body {
-  contain: strict;
-}
-#viz-canvas,
-#shade-meter,
-#analysis-panel canvas {
-  transform: translateZ(0);
-  will-change: contents;
-  contain: strict;
+  contain: layout style;
 }
 
 /* --- Locked Pane & Gutter Styling --- */

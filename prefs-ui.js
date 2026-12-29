@@ -120,7 +120,7 @@
       pane.innerHTML = `
         <div class="prefs-section">
           <div class="prefs-section-title">Watched Music Folders</div>
-          <div class="prefs-hint">Folders listed here are indexed incrementally via mutagen and watched automatically for changes.</div>
+          <div class="prefs-hint">Folders listed here are indexed incrementally via the built-in tag engine and watched automatically for changes.</div>
           <div class="prefs-folder-list" id="prefs-folders">
             ${(libSnap.watchDirs || []).length
               ? libSnap.watchDirs.map((d) => `
@@ -136,18 +136,8 @@
             ${/win/i.test(navigator.platform || navigator.userAgent) ? '<button class="lib-btn" id="p-import-win-lib" title="Import all member folders from Windows Music Library (.library-ms)">Import Windows Music Library</button>' : ''}
             <button class="lib-btn" id="p-rescan">Rescan Now</button>
             <button class="lib-btn" id="p-prune">Prune Missing Files</button>
-            <button class="lib-btn" id="p-check-py" title="Re-test Python 3 and mutagen availability without restarting">Check Python / mutagen</button>
           </div>
-          <div class="prefs-hint" id="p-py-status" style="margin-top:6px;">${
-            (() => {
-              const te = libSnap && libSnap.tagEngine;
-              if (!te) return 'Tag engine: checking...';
-              if (te.ok) return `✅ Tag engine ready (${te.cmd}${te.executable ? ' — ' + te.executable : ''})`;
-              const isWin = te.platform === 'win32' || /win/i.test(navigator.platform || navigator.userAgent);
-              const cmd = isWin ? 'py -m pip install mutagen' : 'pip3 install mutagen';
-              return `⚠ ${!te.hasPython ? 'Python 3 not found' : 'mutagen not installed'} — using filename fallback. Run: ${cmd}`;
-            })()
-          }</div>
+          <div class="prefs-hint" id="p-py-status" style="margin-top:6px;">✅ Built-in Tag Engine ready (<code>music-metadata</code> + <code>node-taglib-sharp</code> — no Python required)</div>
         </div>
         <div class="prefs-section">
           <div class="prefs-section-title">Session Behavior</div>
@@ -301,9 +291,21 @@
       });
       pane.querySelector('#p-add-folder').addEventListener('click', async () => {
         if (!bridge.library) return;
-        setStatus('Scanning added folder...');
+        const prevDirs = (libSnap?.watchDirs || []).length;
+        setStatus('Selecting & scanning folder...');
         libSnap = await bridge.library.addWatchFolder();
-        setStatus('Watch folder added.');
+        const dirs = (libSnap?.watchDirs || []).length;
+        const count = (libSnap?.tracks || []).length;
+        const sum = libSnap?.lastScanSummary;
+        if (dirs === prevDirs && count === 0) {
+          setStatus('No folder selected.');
+        } else if (sum?.error) {
+          setStatus(`Scan error: ${sum.error}`);
+        } else if (sum?.unreadableDirs?.length) {
+          setStatus(`Indexed ${count} track(s) (${sum.unreadableDirs.length} folder(s) unreadable).`);
+        } else {
+          setStatus(`Indexed ${count} track(s) from ${dirs} watched folder(s).`);
+        }
         renderPane();
       });
       const winLibBtn = pane.querySelector('#p-import-win-lib');
@@ -317,21 +319,15 @@
           renderPane();
         });
       }
-      pane.querySelector('#p-check-py')?.addEventListener('click', async () => {
-        if (!bridge.library?.checkPythonEnv) return;
-        setStatus('Checking Python 3 and mutagen...');
-        const te = await bridge.library.checkPythonEnv();
-        if (libSnap) libSnap.tagEngine = te;
-        setStatus(te && te.ok
-          ? `Python + mutagen detected (${te.cmd}).`
-          : (!te?.hasPython ? 'Python 3 not found on PATH.' : 'Python found, but mutagen is not installed.'));
-        renderPane();
-      });
       pane.querySelector('#p-rescan').addEventListener('click', async () => {
         if (!bridge.library) return;
         setStatus('Rescanning library...');
         libSnap = await bridge.library.rescan();
-        setStatus('Library rescan complete.');
+        const count = (libSnap?.tracks || []).length;
+        const sum = libSnap?.lastScanSummary;
+        setStatus(sum?.error
+          ? `Scan error: ${sum.error}`
+          : `Library rescan complete: ${count} track(s) indexed.`);
         renderPane();
       });
       pane.querySelector('#p-prune').addEventListener('click', async () => {

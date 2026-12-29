@@ -4,7 +4,7 @@
  * <userData>/plugins/<plugin-id>/manifest.json
  * ============================================================================ */
 const { ipcMain, dialog, shell } = require('electron');
-const { spawn, spawnSync } = require('node:child_process');
+const { extractPluginArchive } = require('./zip-utils');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -14,6 +14,19 @@ const VALID_ID_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const RESERVED_IDS = new Set([
   'eq', 'queue', 'library', 'analysis', 'lyrics', 'audio-lab', 'dsp-rack'
 ]);
+
+function compareSemver(a, b) {
+  const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
 
 function copyDirRecursive(srcDir, destDir) {
   fs.mkdirSync(destDir, { recursive: true });
@@ -26,37 +39,6 @@ function copyDirRecursive(srcDir, destDir) {
       fs.writeFileSync(destPath, fs.readFileSync(srcPath));
     }
   }
-}
-
-function resolvePythonCmd() {
-  const candidates = process.platform === 'win32'
-    ? [
-        { cmd: 'py', args: ['-3'] },
-        { cmd: 'python3', args: [] },
-        { cmd: 'python', args: [] }
-      ]
-    : process.platform === 'darwin'
-      ? [
-          { cmd: '/opt/homebrew/bin/python3', args: [] },
-          { cmd: '/usr/local/bin/python3', args: [] },
-          { cmd: 'python3', args: [] },
-          { cmd: 'python', args: [] }
-        ]
-      : [
-          { cmd: 'python3', args: [] },
-          { cmd: 'python', args: [] }
-        ];
-  for (const c of candidates) {
-    try {
-      const r = spawnSync(c.cmd, [...c.args, '--version'], {
-        stdio: 'ignore',
-        windowsHide: true,
-        timeout: 3000
-      });
-      if (r.status === 0) return c;
-    } catch {}
-  }
-  return candidates[candidates.length - 1];
 }
 
 function resolveInside(baseDir, relPath) {
@@ -135,6 +117,18 @@ class PluginManager {
 
         const destDir = path.join(this.pluginsDir, id);
         if (fs.existsSync(destDir)) {
+          let installedVer = '0.0.0';
+          try {
+            const instManifestPath = path.join(destDir, 'manifest.json');
+            if (fs.existsSync(instManifestPath)) {
+              const instManifest = JSON.parse(fs.readFileSync(instManifestPath, 'utf8'));
+              installedVer = String(instManifest?.version || '0.0.0');
+            }
+          } catch {}
+          if (compareSemver(manifest.version, installedVer) > 0) {
+            copyDirRecursive(srcDir, destDir);
+            newlySeeded.push(id);
+          }
           if (!seeded.has(id)) {
             seeded.add(id);
             changed = true;
@@ -336,58 +330,11 @@ class PluginManager {
       return { ok: false, error: 'Archive file not found.' };
     }
 
-    const pyScript = [
-      'import json, os, shutil, sys, tempfile, zipfile',
-      'archive, dest_root = sys.argv[1], sys.argv[2]',
-      'with tempfile.TemporaryDirectory() as tmp:',
-      '    with zipfile.ZipFile(archive, "r") as zf:',
-      '        for info in zf.infolist():',
-      '            target = os.path.realpath(os.path.join(tmp, info.filename))',
-      '            if not target.startswith(os.path.realpath(tmp) + os.sep) and target != os.path.realpath(tmp):',
-      '                raise ValueError("Unsafe path in archive: " + info.filename)',
-      '        zf.extractall(tmp)',
-      '    manifest_dir = None',
-      '    for root, _dirs, files in os.walk(tmp):',
-      '        if "manifest.json" in files:',
-      '            manifest_dir = root',
-      '            break',
-      '    if not manifest_dir:',
-      '        raise ValueError("Archive does not contain a manifest.json")',
-      '    with open(os.path.join(manifest_dir, "manifest.json"), "r", encoding="utf-8") as f:',
-      '        m = json.load(f)',
-      '    pid = str(m.get("id", "")).strip()',
-      '    if not pid or "/" in pid or "\\\\" in pid or pid in (".", ".."):',
-      '        raise ValueError("Invalid plugin id in manifest.json")',
-      '    out_dir = os.path.join(dest_root, pid)',
-      '    if os.path.exists(out_dir):',
-      '        shutil.rmtree(out_dir)',
-      '    shutil.copytree(manifest_dir, out_dir)',
-      '    print(json.dumps({"ok": True, "id": pid}))'
-    ].join('\n');
-
-    const py = resolvePythonCmd();
-    return await new Promise((resolve) => {
-      const proc = spawn(py.cmd, [...py.args, '-c', pyScript, targetFile, this.pluginsDir], { windowsHide: true });
-      let stdout = '';
-      let stderr = '';
-      proc.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
-      proc.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
-      proc.on('error', (err) => {
-        resolve({ ok: false, error: `Python archive installer unavailable: ${err?.message || err}` });
-      });
-      proc.on('close', (code) => {
-        if (code !== 0) {
-          resolve({ ok: false, error: (stderr || `Installer exited with code ${code}`).trim() });
-          return;
-        }
-        try {
-          const parsed = JSON.parse(stdout.trim());
-          resolve({ ok: true, id: parsed.id, plugins: this.listForRenderer() });
-        } catch {
-          resolve({ ok: true, plugins: this.listForRenderer() });
-        }
-      });
-    });
+    const extracted = extractPluginArchive(targetFile, this.pluginsDir);
+    if (!extracted.ok) {
+      return { ok: false, error: extracted.error || 'Failed to extract plugin archive.' };
+    }
+    return { ok: true, id: extracted.id, plugins: this.listForRenderer() };
   }
 
   listForRenderer() {

@@ -2592,7 +2592,6 @@ body.shaded .shade-bar {
   left: 50%;
   width: 0%;
   background: var(--accent, #4ade80);
-  transition: width 60ms linear, left 60ms linear;
 }
 .analysis-metrics {
   display: flex;

@@ -418,13 +418,15 @@
         bcRafId = 0;
         return;
       }
-      if (bcViz) {
-        try { bcViz.render(); } catch {}
-      } else {
-        const now = performance.now();
-        if (now - bcInitAttemptAt > 750) {
-          bcInitAttemptAt = now;
-          ensureBcVisualizer();
+      if (!document.hidden) {
+        if (bcViz) {
+          try { bcViz.render(); } catch {}
+        } else {
+          const now = performance.now();
+          if (now - bcInitAttemptAt > 750) {
+            bcInitAttemptAt = now;
+            ensureBcVisualizer();
+          }
         }
       }
       bcRafId = requestAnimationFrame(bcRenderLoop);

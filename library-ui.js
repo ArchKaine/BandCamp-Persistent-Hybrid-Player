@@ -24,17 +24,9 @@
       el.style.display = 'none';
       return;
     }
-    const isWin = te.platform === 'win32' || /win/i.test(navigator.platform || navigator.userAgent);
-    const fixCmd = !te.hasPython
-      ? (isWin ? 'Install Python 3 (check "Add python.exe to PATH"), then run: py -m pip install mutagen' : 'Install Python 3 and mutagen')
-      : (isWin ? 'py -m pip install mutagen' : (te.platform === 'darwin' ? 'pip3 install mutagen' : 'install python3-mutagen'));
-    const reason = !te.hasPython
-      ? 'Python 3 was not found on PATH'
-      : 'Python mutagen library is missing';
     el.innerHTML = `
-      <span>⚠ <strong>Tag scanner fallback:</strong> ${reason} — tracks are indexed from filenames/folders only. Fix: <code>${fixCmd}</code></span>
+      <span>⚠ <strong>Tag engine warning:</strong> ${esc(te.error || 'Metadata engine reported an issue — using filename fallback.')}</span>
       <span style="display:inline-flex;gap:6px;flex-shrink:0;">
-        <button class="lib-btn" id="lib-env-recheck" style="padding:2px 7px;font-size:11px;">Re-check</button>
         <button class="lib-btn" id="lib-env-dismiss" title="Dismiss for this session" style="padding:2px 6px;font-size:11px;">✕</button>
       </span>
     `;
@@ -44,22 +36,6 @@
       envBannerDismissed = true;
       el.hidden = true;
       el.style.display = 'none';
-    });
-    el.querySelector('#lib-env-recheck')?.addEventListener('click', async () => {
-      const btn = el.querySelector('#lib-env-recheck');
-      if (btn) btn.textContent = 'Checking...';
-      if (lib && lib.checkPythonEnv) {
-        const res = await lib.checkPythonEnv();
-        snapshot.tagEngine = res;
-        if (res && res.ok) {
-          envBannerDismissed = false;
-          renderEnvBanner();
-          if (lib.rescan) snapshot = await lib.rescan();
-          render();
-          return;
-        }
-      }
-      renderEnvBanner();
     });
   }
   let statusText = '';
@@ -498,6 +474,8 @@
       <div class="lib-resize-handle" id="lib-resize-handle" title="Drag to resize Library panel"></div>
       <div class="lib-topbar">
         <input class="lib-search" id="lib-search" type="search" placeholder="Search... (try: unplayed, lossless, year:1995-2005, dur:>10m, rg:missing, -metal)" title="Smart Search: diacritic-insensitive | Operators: unplayed, played, lossless, year:1995-2005, format:flac, dur:>10m, plays:>5, rg:missing, genre:missing, artist:, album:, title:, -exclude" />
+        <button class="lib-btn" id="lib-add-folder" title="Add a music folder to the Media Library">+ Add Folder</button>
+        <button class="lib-btn" id="lib-rescan-btn" title="Rescan watched music folders">↻ Rescan</button>
         <button class="lib-btn" id="lib-view-btn" title="Customize visible columns and row density">☷ View</button>
         <button class="lib-btn" id="lib-open-prefs" title="Manage watched folders, rescan, and library settings (Ctrl+P)">⚙ Settings</button>
         <span class="lib-status" id="lib-status"></span>
@@ -571,6 +549,35 @@
     panel.querySelector('#lib-search').addEventListener('input', (e) => {
       searchQuery = e.target.value.trim().toLowerCase();
       if (bridge.saveDeckPrefs) bridge.saveDeckPrefs({ librarySearch: searchQuery });
+      render();
+    });
+
+    panel.querySelector('#lib-add-folder')?.addEventListener('click', async () => {
+      if (!lib?.addWatchFolder) return;
+      statusText = 'Selecting folder...';
+      renderStatus();
+      const prevCount = (snapshot.watchDirs || []).length;
+      snapshot = await lib.addWatchFolder();
+      const sum = snapshot.lastScanSummary;
+      if ((snapshot.watchDirs || []).length === prevCount && !snapshot.tracks.length) {
+        statusText = 'No folder selected.';
+      } else if (sum && sum.error) {
+        statusText = `Scan error: ${sum.error}`;
+      } else {
+        statusText = `Indexed ${snapshot.tracks.length} track(s) from ${(snapshot.watchDirs || []).length} folder(s).`;
+      }
+      render();
+    });
+
+    panel.querySelector('#lib-rescan-btn')?.addEventListener('click', async () => {
+      if (!lib?.rescan) return;
+      statusText = 'Rescanning watched folders...';
+      renderStatus();
+      snapshot = await lib.rescan();
+      const sum = snapshot.lastScanSummary;
+      statusText = sum?.error
+        ? `Scan error: ${sum.error}`
+        : `Rescan complete: ${snapshot.tracks.length} track(s) indexed.`;
       render();
     });
 
@@ -958,10 +965,10 @@
       });
     } else if (smartView === 'all' || smartView.startsWith('sp:')) {
       list.sort((a, b) =>
-        a.artist.localeCompare(b.artist) ||
-        a.album.localeCompare(b.album) ||
+        String(a.artist || 'Unknown Artist').localeCompare(String(b.artist || 'Unknown Artist')) ||
+        String(a.album || 'Unknown Album').localeCompare(String(b.album || 'Unknown Album')) ||
         (parseInt(a.trackNo, 10) || 0) - (parseInt(b.trackNo, 10) || 0) ||
-        a.title.localeCompare(b.title)
+        String(a.title || '').localeCompare(String(b.title || ''))
       );
     }
     return list;
@@ -1082,7 +1089,10 @@
 
     // Artists pane
     const artistCounts = new Map();
-    for (const t of base) artistCounts.set(t.artist, (artistCounts.get(t.artist) || 0) + 1);
+    for (const t of base) {
+      const aName = String(t.artist || 'Unknown Artist');
+      artistCounts.set(aName, (artistCounts.get(aName) || 0) + 1);
+    }
     const artists = [...artistCounts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
     if (selectedArtist !== '__ALL__' && !artistCounts.has(selectedArtist)) selectedArtist = '__ALL__';
 
@@ -1116,8 +1126,6 @@
             { label: `🔄 Transcode Format (ffmpeg)… (${paths.length})`, action: () => openTranscodeModal(paths, `Artist: ${art}`) },
             { label: `📈 Scan Dynamic Range (DR) (${paths.length})`, action: () => runDRScan(paths) },
             { label: `🎵 Analyze BPM & Key (${paths.length})`, action: () => runBpmKeyScan(paths) },
-            { label: `⚡ Analyze All (DR + BPM/Key + Spec) (${paths.length})`, action: () => runBatchAnalysis(paths) },
-            { label: `⚡ Analyze All (DR + BPM/Key + Spec) (${paths.length})`, action: () => runBatchAnalysis(paths) },
             { label: `⚡ Analyze All (DR + BPM/Key + Spec) (${paths.length})`, action: () => runBatchAnalysis(paths) }
           ]);
         });
@@ -1125,9 +1133,12 @@
     });
 
     // Albums pane
-    const albumSource = selectedArtist === '__ALL__' ? base : base.filter((t) => t.artist === selectedArtist);
+    const albumSource = selectedArtist === '__ALL__' ? base : base.filter((t) => String(t.artist || 'Unknown Artist') === selectedArtist);
     const albumCounts = new Map();
-    for (const t of albumSource) albumCounts.set(t.album, (albumCounts.get(t.album) || 0) + 1);
+    for (const t of albumSource) {
+      const alName = String(t.album || 'Unknown Album');
+      albumCounts.set(alName, (albumCounts.get(alName) || 0) + 1);
+    }
     const albums = [...albumCounts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
     if (selectedAlbum !== '__ALL__' && !albumCounts.has(selectedAlbum)) selectedAlbum = '__ALL__';
 
@@ -1159,8 +1170,6 @@
             { label: `🔄 Transcode Format (ffmpeg)… (${paths.length})`, action: () => openTranscodeModal(paths, `Album: ${alb}`) },
             { label: `📈 Scan Dynamic Range (DR) (${paths.length})`, action: () => runDRScan(paths) },
             { label: `🎵 Analyze BPM & Key (${paths.length})`, action: () => runBpmKeyScan(paths) },
-            { label: `⚡ Analyze All (DR + BPM/Key + Spec) (${paths.length})`, action: () => runBatchAnalysis(paths) },
-            { label: `⚡ Analyze All (DR + BPM/Key + Spec) (${paths.length})`, action: () => runBatchAnalysis(paths) },
             { label: `⚡ Analyze All (DR + BPM/Key + Spec) (${paths.length})`, action: () => runBatchAnalysis(paths) },
             {
               label: '💾 Export Album M3U8',
@@ -1213,9 +1222,35 @@
     };
 
     tracksEl.scrollTop = 0;
+    let emptyHtml = '';
+    if (!visibleTracksCache.length) {
+      if (!snapshot.watchDirs.length) {
+        emptyHtml = `<div style="padding:14px;color:#9ca3af;">No watched folders configured — click <b>+ Add Folder</b> above or drag music folders here to index your library.</div>`;
+      } else if (!snapshot.tracks.length) {
+        const sum = snapshot.lastScanSummary;
+        const notes = [];
+        if (sum?.error) notes.push(`Scan error: ${esc(sum.error)}`);
+        if (sum?.missingDirs?.length) notes.push(`Missing folder(s): ${sum.missingDirs.map(esc).join(', ')}`);
+        if (sum?.unreadableDirs?.length) notes.push(`Unreadable folder(s): ${sum.unreadableDirs.slice(0, 3).map((e) => `${esc(e.dir)} (${esc(e.error)})`).join(', ')}`);
+        if (sum && sum.filesFound === 0) notes.push('0 supported audio files were found in the watched folder(s).');
+        else if (sum && sum.filesFound > 0) notes.push(`Found ${sum.filesFound} audio file(s) — click ↻ Rescan to refresh.`);
+        emptyHtml = `<div style="padding:14px;color:#9ca3af;line-height:1.5;">
+          <div><b>Watched folder(s):</b> ${snapshot.watchDirs.map(esc).join(' · ')}</div>
+          ${notes.length ? `<div style="margin-top:4px;color:#fbbf24;">${notes.join('<br>')}</div>` : '<div style="margin-top:4px;">No tracks indexed yet — click <b>↻ Rescan</b> or check Settings.</div>'}
+          <div style="margin-top:8px;display:flex;gap:6px;">
+            <button class="lib-btn" id="lib-empty-add">+ Add Folder</button>
+            <button class="lib-btn" id="lib-empty-rescan">↻ Rescan Now</button>
+          </div>
+        </div>`;
+      } else {
+        emptyHtml = `<div style="padding:14px;color:#9ca3af;">No matching tracks.</div>`;
+      }
+    }
     tracksEl.innerHTML = visibleTracksCache.length
       ? visibleTracksCache.slice(0, renderedTrackCount).map((t, idx) => renderTrackRowHtml(t, idx)).join('')
-      : `<div style="padding:14px;color:#9ca3af;">${!snapshot.watchDirs.length ? 'No watched folders configured — open <b>⚙ Settings (Ctrl+P)</b> to add your music folder.' : 'No matching tracks.'}</div>`;
+      : emptyHtml;
+    tracksEl.querySelector('#lib-empty-add')?.addEventListener('click', () => panel.querySelector('#lib-add-folder')?.click());
+    tracksEl.querySelector('#lib-empty-rescan')?.addEventListener('click', () => panel.querySelector('#lib-rescan-btn')?.click());
 
     if (!tracksEl.__progScrollWired) {
       tracksEl.__progScrollWired = true;
@@ -2219,13 +2254,21 @@
     }
   });
 
+  function isLibraryVisible() {
+    return Boolean((document.body.classList.contains('ws-bsp-active') && panel.closest('.ws-leaf-body')) || !panel.hidden);
+  }
+
   lib.onUpdated((snap) => {
     snapshot = snap;
-    if (!panel.hidden) render();
+    if (isLibraryVisible()) render();
   });
   lib.onProgress((p) => {
     statusText = p.scanning ? `Scanning ${p.scanned}/${p.total || '?'}...` : '';
     renderStatus();
+  });
+  window.addEventListener('omnideck:workspace-views', (ev) => {
+    const views = ev?.detail?.views || [];
+    if (views.includes('library') || isLibraryVisible()) render();
   });
 
   async function openSpectrumModal(filePath) {
@@ -2409,9 +2452,11 @@
       panel.style.setProperty('--lib-height', `${Math.round(p.libraryHeight)}px`);
       panel.style.height = `${Math.round(p.libraryHeight)}px`;
     }
-    const wantOpen = Boolean(p.libraryOpen);
-    panel.hidden = !wantOpen;
-    toggleBtn.classList.toggle('active', wantOpen);
+    if (!document.body.classList.contains('ws-bsp-active')) {
+      const wantOpen = Boolean(p.libraryOpen);
+      panel.hidden = !wantOpen;
+      toggleBtn.classList.toggle('active', wantOpen);
+    }
     applySelectionIfReady();
   }
   window.__syncLibraryFromPrefs = applyHydratedPrefs;

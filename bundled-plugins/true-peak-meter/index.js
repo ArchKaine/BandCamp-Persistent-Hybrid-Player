@@ -20,9 +20,9 @@
       .tpm-ab-btn.dry { border-color: rgba(245,158,11,0.7); background: rgba(245,158,11,0.22); color: var(--text, inherit); }
       .tpm-meter-row { display: flex; align-items: center; gap: 8px; font-family: var(--font-mono, monospace); font-size: 11px; }
       .tpm-bar-bg { flex: 1; height: 12px; border-radius: 4px; background: var(--bg-inset, rgba(0,0,0,0.38)); overflow: hidden; position: relative; border: 1px solid var(--border, rgba(255,255,255,0.08)); }
-      .tpm-bar-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #22c55e 0%, #eab308 78%, #ef4444 96%); transition: width 0.04s linear; }
+      .tpm-bar-fill { height: 100%; width: 100%; background: linear-gradient(90deg, #22c55e 0%, #eab308 78%, #ef4444 96%); clip-path: inset(0 100% 0 0); will-change: clip-path; }
       .tpm-bar-hold { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text, #fff); opacity: 0.85; left: 0%; }
-      .tpm-gr-fill { height: 100%; width: 0%; margin-left: auto; background: #f97316; transition: width 0.05s linear; }
+      .tpm-gr-fill { height: 100%; width: 100%; background: #f97316; clip-path: inset(0 0 0 100%); will-change: clip-path; }
       .tpm-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; font-family: var(--font-mono, monospace); }
       .tpm-stat { background: var(--bg-elevated, rgba(0,0,0,0.24)); border: 1px solid var(--border, rgba(255,255,255,0.08)); border-radius: var(--radius-sm, 6px); padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; }
       .tpm-stat-k { font-size: 9.5px; color: var(--text-muted, #939cad); text-transform: uppercase; }
@@ -34,7 +34,7 @@
     document.head.appendChild(style);
   }
 
-  // 4x Catmull-Rom cubic interpolation for inter-sample true-peak estimation
+  // 4x Catmull-Rom cubic interpolation for inter-sample true-peak estimation (zero per-frame allocations)
   function estimateTruePeak(buf) {
     let maxAbs = 0;
     const n = buf.length;
@@ -44,18 +44,22 @@
     }
     for (let i = 1; i < n - 2; i++) {
       const y0 = buf[i - 1], y1 = buf[i], y2 = buf[i + 1], y3 = buf[i + 2];
-      for (const t of [0.25, 0.5, 0.75]) {
-        const t2 = t * t;
-        const t3 = t2 * t;
-        const v = 0.5 * (
-          (2 * y1) +
-          (-y0 + y2) * t +
-          (2 * y0 - 5 * y1 + 4 * y2 - y3) * t2 +
-          (-y0 + 3 * y1 - 3 * y2 + y3) * t3
-        );
-        const av = Math.abs(v);
-        if (av > maxAbs) maxAbs = av;
-      }
+      const a0 = 2 * y1;
+      const a1 = -y0 + y2;
+      const a2 = 2 * y0 - 5 * y1 + 4 * y2 - y3;
+      const a3 = -y0 + 3 * y1 - 3 * y2 + y3;
+
+      // t = 0.25 (t^2 = 0.0625, t^3 = 0.015625)
+      const v1 = Math.abs(0.5 * (a0 + a1 * 0.25 + a2 * 0.0625 + a3 * 0.015625));
+      if (v1 > maxAbs) maxAbs = v1;
+
+      // t = 0.5 (t^2 = 0.25, t^3 = 0.125)
+      const v2 = Math.abs(0.5 * (a0 + a1 * 0.5 + a2 * 0.25 + a3 * 0.125));
+      if (v2 > maxAbs) maxAbs = v2;
+
+      // t = 0.75 (t^2 = 0.5625, t^3 = 0.421875)
+      const v3 = Math.abs(0.5 * (a0 + a1 * 0.75 + a2 * 0.5625 + a3 * 0.421875));
+      if (v3 > maxAbs) maxAbs = v3;
     }
     return maxAbs;
   }
@@ -154,7 +158,34 @@
     window.addEventListener('omnideck:dsp-updated', onDspUpdate);
     syncBypassBtn();
 
-    function tick() {
+    const lFill = el('#tpm-l-fill');
+    const lHold = el('#tpm-l-hold');
+    const rFill = el('#tpm-r-fill');
+    const rHold = el('#tpm-r-hold');
+    const grFill = el('#tpm-gr-fill');
+    const lVal = el('#tpm-l-val');
+    const rVal = el('#tpm-r-val');
+    const grVal = el('#tpm-gr-val');
+    const maxTpEl = el('#tpm-max-tp');
+    const clipsEl = el('#tpm-clips');
+    const headroomEl = el('#tpm-headroom');
+    const clipCard = el('#tpm-clip-card');
+    const peakCard = el('#tpm-peak-card');
+
+    let prevFrameAt = 0;
+    let lastTextAt = 0;
+
+    function tick(nowTs) {
+      rafId = requestAnimationFrame(tick);
+      if (document.hidden) {
+        prevFrameAt = 0;
+        return;
+      }
+      const now = nowTs || performance.now();
+      const dt = prevFrameAt ? Math.min(50, Math.max(4, now - prevFrameAt)) : 16.667;
+      prevFrameAt = now;
+      const holdDrop = dt * 0.0072;
+
       const dsp = window.OmniDeckDSP;
       const ans = dsp?.getAnalysers?.();
       const aL = ans?.left;
@@ -171,37 +202,39 @@
         const frameMax = Math.max(tpL, tpR);
 
         if (tpL > holdL) holdL = tpL;
-        else holdL = Math.max(-96, holdL - 0.12);
+        else holdL = Math.max(-96, holdL - holdDrop);
         if (tpR > holdR) holdR = tpR;
-        else holdR = Math.max(-96, holdR - 0.12);
+        else holdR = Math.max(-96, holdR - holdDrop);
 
         if (frameMax > maxTp) maxTp = frameMax;
-        const now = performance.now();
         if (frameMax > 0.0 && now - lastClipAt > 120) {
           clipCount++;
           lastClipAt = now;
         }
 
-        el('#tpm-l-fill').style.width = `${dbToPct(tpL)}%`;
-        el('#tpm-l-hold').style.left = `${dbToPct(holdL)}%`;
-        el('#tpm-l-val').textContent = tpL <= -90 ? '-∞ dBTP' : `${tpL.toFixed(1)} dBTP`;
-
-        el('#tpm-r-fill').style.width = `${dbToPct(tpR)}%`;
-        el('#tpm-r-hold').style.left = `${dbToPct(holdR)}%`;
-        el('#tpm-r-val').textContent = tpR <= -90 ? '-∞ dBTP' : `${tpR.toFixed(1)} dBTP`;
+        const pctL = dbToPct(tpL);
+        const pctR = dbToPct(tpR);
+        lFill.style.clipPath = `inset(0 ${100 - pctL}% 0 0)`;
+        lHold.style.left = `${dbToPct(holdL)}%`;
+        rFill.style.clipPath = `inset(0 ${100 - pctR}% 0 0)`;
+        rHold.style.left = `${dbToPct(holdR)}%`;
 
         const gr = Math.min(0, Number(dsp?.getLimiterReduction?.() || 0));
-        el('#tpm-gr-fill').style.width = `${Math.min(100, (Math.abs(gr) / 18) * 100)}%`;
-        el('#tpm-gr-val').textContent = `${gr.toFixed(1)} dB`;
+        const grPct = Math.min(100, (Math.abs(gr) / 18) * 100);
+        grFill.style.clipPath = `inset(0 0 0 ${100 - grPct}%)`;
 
-        el('#tpm-max-tp').textContent = maxTp <= -90 ? '-∞ dBTP' : `${maxTp.toFixed(2)} dBTP`;
-        el('#tpm-clips').textContent = String(clipCount);
-        el('#tpm-headroom').textContent = maxTp <= -90 ? '—' : `${(0 - maxTp).toFixed(2)} dB`;
-        el('#tpm-clip-card').classList.toggle('clip', clipCount > 0);
-        el('#tpm-peak-card').classList.toggle('clip', maxTp > -0.1);
+        if (now - lastTextAt >= 100) {
+          lastTextAt = now;
+          lVal.textContent = tpL <= -90 ? '-∞ dBTP' : `${tpL.toFixed(1)} dBTP`;
+          rVal.textContent = tpR <= -90 ? '-∞ dBTP' : `${tpR.toFixed(1)} dBTP`;
+          grVal.textContent = `${gr.toFixed(1)} dB`;
+          maxTpEl.textContent = maxTp <= -90 ? '-∞ dBTP' : `${maxTp.toFixed(2)} dBTP`;
+          clipsEl.textContent = String(clipCount);
+          headroomEl.textContent = maxTp <= -90 ? '—' : `${(0 - maxTp).toFixed(2)} dB`;
+          clipCard.classList.toggle('clip', clipCount > 0);
+          peakCard.classList.toggle('clip', maxTp > -0.1);
+        }
       }
-
-      rafId = requestAnimationFrame(tick);
     }
 
     rafId = requestAnimationFrame(tick);

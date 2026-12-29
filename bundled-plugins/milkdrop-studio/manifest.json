@@ -1,7 +1,7 @@
 {
   "id": "milkdrop-studio",
   "name": "MilkDrop & projectM Studio",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "OmniDeck Studio",
   "description": "Embedded WebGL2 MilkDrop 2 (Butterchurn) inside a BSP tile plus full Winamp-style remote control & searchable .milk preset browser for OmniDeck's native libprojectM 4.x host.",
   "main": "index.js",

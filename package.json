@@ -7,14 +7,15 @@
   "scripts": {
     "start": "electron .",
     "start:x11": "electron . --ozone-platform=x11",
-    "check": "node --check main.js && node --check deck-prefs-schema.js && node --check autodj-core.js && node --check db-manager.js && node --check preload.js && node --check deck-preload.js && node --check gm-shim.js && node --check deck.js && node --check library-manager.js && node --check library-ui.js && node --check BCH_Player.js && node --check browser-enhancer.js && node --check prefs-ui.js && node --check audio-lab.js && node --check dsp-rack.js && node --check plugin-manager.js && node --check plugin-loader.js && node --check keybinds.js && node --check slider-controls.js && node --check workspace-layout.js",
+    "check": "node --check main.js && node --check tag-engine.js && node --check zip-utils.js && node --check deck-prefs-schema.js && node --check autodj-core.js && node --check db-manager.js && node --check preload.js && node --check deck-preload.js && node --check gm-shim.js && node --check deck.js && node --check library-manager.js && node --check library-ui.js && node --check BCH_Player.js && node --check browser-enhancer.js && node --check prefs-ui.js && node --check audio-lab.js && node --check dsp-rack.js && node --check plugin-manager.js && node --check plugin-loader.js && node --check keybinds.js && node --check slider-controls.js && node --check workspace-layout.js",
     "test": "node --test tests/*.test.js",
     "install-launcher": "bash ./install-launcher.sh",
     "install-projectm": "bash ./install-projectm.sh",
     "dist": "electron-builder",
     "dist:linux": "electron-builder --linux",
     "dist:win": "electron-builder --win",
-    "dist:mac": "electron-builder --mac"
+    "dist:mac": "electron-builder --mac",
+    "dist:all": "bash ./build-all.sh"
   },
   "devDependencies": {
     "electron": "^45.8.2",
@@ -29,6 +30,8 @@
     },
     "files": [
       "main.js",
+      "tag-engine.js",
+      "zip-utils.js",
       "deck-prefs-schema.js",
       "autodj-core.js",
       "preload.js",
@@ -113,8 +116,11 @@
   },
   "license": "MIT",
   "dependencies": {
+    "adm-zip": "^0.7.2",
     "butterchurn": "^2.6.7",
     "butterchurn-presets": "^2.4.7",
-    "electron-updater": "^6.8.11"
+    "electron-updater": "^6.8.11",
+    "music-metadata": "^13.11.0",
+    "node-taglib-sharp": "^6.0.3"
   }
 }

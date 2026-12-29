@@ -23,51 +23,8 @@ const { Readable } = require('node:stream');
 const { getDbManager, closeAllDbs } = require('./db-manager');
 const { DEFAULT_DECK_PREFS, applyDeckPrefsPatch } = require('./deck-prefs-schema');
 
-let cachedMainPython = null;
-function resolveMainPython() {
-  if (cachedMainPython) return cachedMainPython;
-  const candidates = process.platform === 'win32'
-    ? [
-        { cmd: 'py', args: ['-3'] },
-        { cmd: 'python3', args: [] },
-        { cmd: 'python', args: [] }
-      ]
-    : process.platform === 'darwin'
-      ? [
-          { cmd: '/opt/homebrew/bin/python3', args: [] },
-          { cmd: '/usr/local/bin/python3', args: [] },
-          { cmd: 'python3', args: [] },
-          { cmd: 'python', args: [] }
-        ]
-      : [
-          { cmd: 'python3', args: [] },
-          { cmd: 'python', args: [] }
-        ];
-  let fallback = null;
-  for (const c of candidates) {
-    try {
-      const mRes = spawnSync(c.cmd, [...c.args, '-c', 'import mutagen'], {
-        stdio: 'ignore',
-        windowsHide: true,
-        timeout: 3000
-      });
-      if (mRes.status === 0) {
-        cachedMainPython = c;
-        return c;
-      }
-      if (!fallback) {
-        const vRes = spawnSync(c.cmd, [...c.args, '--version'], {
-          stdio: 'ignore',
-          windowsHide: true,
-          timeout: 3000
-        });
-        if (vRes.status === 0) fallback = c;
-      }
-    } catch {}
-  }
-  cachedMainPython = fallback || candidates[candidates.length - 1];
-  return cachedMainPython;
-}
+const { extractEmbeddedArt, extractEmbeddedLyrics } = require('./tag-engine');
+const { inspectAudioZip, parseWszSkin } = require('./zip-utils');
 
 const PARTITION = 'persist:bandcamp';
 const BANDCAMP_HOME = 'https://bandcamp.com/';
@@ -95,7 +52,8 @@ const ALLOWED_XHR_HOSTS = [
 ];
 
 const AUDIO_EXTENSIONS = new Set([
-  '.mp3', '.flac', '.ogg', '.oga', '.opus', '.wav', '.m4a', '.aac', '.webm'
+  '.mp3', '.flac', '.ogg', '.oga', '.opus', '.wav', '.m4a', '.aac', '.webm',
+  '.mp4', '.m4b', '.aiff', '.aif', '.alac'
 ]);
 
 const MIME_MAP = {
@@ -109,6 +67,11 @@ const MIME_MAP = {
   '.opus': 'audio/ogg; codecs=opus',
   '.wav': 'audio/wav',
   '.m4a': 'audio/mp4',
+  '.m4b': 'audio/mp4',
+  '.mp4': 'audio/mp4',
+  '.alac': 'audio/mp4',
+  '.aiff': 'audio/aiff',
+  '.aif': 'audio/aiff',
   '.aac': 'audio/aac',
   '.webm': 'audio/webm',
   '.jpg': 'image/jpeg',
@@ -921,64 +884,17 @@ function findFolderCoverCaseInsensitive(audioPath) {
   return null;
 }
 
-function extractEmbeddedArtViaMutagen(audioPath) {
-  return new Promise((resolve) => {
-    const pyCode = `
-import sys, os, base64, json
-p = sys.argv[1]
-try:
-    from mutagen import File
-    from mutagen.flac import Picture
-except Exception:
-    sys.exit(0)
-try:
-    f = File(p)
-    if not f:
-        sys.exit(0)
-    data = None
-    mime = 'image/jpeg'
-    if hasattr(f, 'pictures') and f.pictures:
-        pic = f.pictures[0]
-        data, mime = pic.data, (pic.mime or mime)
-    elif hasattr(f, 'tags') and f.tags:
-        tags = f.tags
-        for k in list(tags.keys()):
-            if k.startswith('APIC'):
-                ap = tags[k]
-                if getattr(ap, 'data', None):
-                    data, mime = ap.data, (getattr(ap, 'mime', None) or mime)
-                    break
-        if data is None and 'covr' in tags and tags['covr']:
-            c = tags['covr'][0]
-            data = bytes(c)
-            if getattr(c, 'imageformat', None) == 14:
-                mime = 'image/png'
-        if data is None and 'metadata_block_picture' in tags and tags['metadata_block_picture']:
-            raw = base64.b64decode(tags['metadata_block_picture'][0])
-            pic = Picture(raw)
-            data, mime = pic.data, (pic.mime or mime)
-    if data:
-        sys.stdout.write(json.dumps({'mime': mime, 'b64': base64.b64encode(data).decode('ascii')}))
-except Exception:
-    pass
-`;
-    const py = resolveMainPython();
-    const cp = require('child_process');
-    cp.execFile(py.cmd, [...py.args, '-c', pyCode, audioPath], { maxBuffer: 18 * 1024 * 1024, timeout: 6000, windowsHide: true }, (err, stdout) => {
-      if (err || !stdout) return resolve(null);
-      try {
-        const parsed = JSON.parse(stdout);
-        if (!parsed?.b64) return resolve(null);
-        const buf = Buffer.from(parsed.b64, 'base64');
-        const url = saveEmbeddedArtBuffer(audioPath, parsed.mime || 'image/jpeg', buf);
-        if (url && url.startsWith('bc-local://art/')) {
-          const h = url.slice('bc-local://art/'.length);
-          return resolve(localArtMap.get(h) || null);
-        }
-      } catch {}
-      resolve(null);
-    });
-  });
+async function extractEmbeddedArtViaMutagen(audioPath) {
+  try {
+    const art = await extractEmbeddedArt(audioPath);
+    if (!art || !art.buffer || !art.buffer.length) return null;
+    const url = saveEmbeddedArtBuffer(audioPath, art.mime || 'image/jpeg', art.buffer);
+    if (url && url.startsWith('bc-local://art/')) {
+      const h = url.slice('bc-local://art/'.length);
+      return localArtMap.get(h) || null;
+    }
+  } catch {}
+  return null;
 }
 
 let activeLibraryManager = null;
@@ -1168,7 +1084,7 @@ async function resolveTrackArtOnDemand(audioPath) {
   if (trackArtInflight.has(audioPath)) return trackArtInflight.get(audioPath);
 
   const job = (async () => {
-    // 1. Try embedded art via mutagen (FLAC, MP3, M4A, Opus, Ogg)
+    // 1. Try embedded art via built-in tag engine (FLAC, MP3, M4A, Opus, Ogg)
     const embedded = await extractEmbeddedArtViaMutagen(audioPath);
     if (embedded && fs.existsSync(embedded)) return embedded;
     // 2. Fallback to case-insensitive sibling (or multi-disc parent) folder cover
@@ -4602,16 +4518,6 @@ ipcMain.handle('deck:get-app-update', () => {
   });
 
   // --- Lyrics, Winamp .wsz Skin, and Winamp .eqf EQ Preset Handlers ---
-  const runPyJson = (script, args = []) => new Promise((resolve, reject) => {
-    const { execFile } = require('node:child_process');
-    const py = resolveMainPython();
-    execFile(py.cmd, [...py.args, '-c', script, ...args], { maxBuffer: 8 * 1024 * 1024, timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
-      if (err) return reject(new Error(stderr || err.message));
-      try { resolve(JSON.parse(stdout || '{}')); }
-      catch (e) { reject(new Error(`Invalid JSON from python: ${e.message}`)); }
-    });
-  });
-
   const parseLrcLines = (rawText) => {
     const lines = [];
     const re = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
@@ -4649,87 +4555,8 @@ ipcMain.handle('deck:get-app-update', () => {
       }
     } catch { /* fall through to embedded tags */ }
 
-    const pyLyrics = [
-      'import sys, json',
-      'try:',
-      '    import mutagen',
-      'except Exception:',
-      '    print(json.dumps({"ok": False, "error": "mutagen not installed"})); sys.exit(0)',
-      'p = sys.argv[1]',
-      'text = ""',
-      'synced = []',
-      'def to_str(v):',
-      '    if v is None: return ""',
-      '    if isinstance(v, (bytes, bytearray)):',
-      '        return v.decode("utf-8", errors="replace")',
-      '    if hasattr(v, "value"):',
-      '        return to_str(v.value)',
-      '    if isinstance(v, list):',
-      '        return "\\n".join(s for s in (to_str(x) for x in v) if s)',
-      '    return str(v)',
-      'try:',
-      '    f = mutagen.File(p)',
-      '    if f is not None and f.tags is not None:',
-      '        tags = f.tags',
-      '        keys = list(tags.keys())',
-      '        # 1. ID3v2 SYLT (native synced lyrics, ms timestamps when format == 2)',
-      '        for k in keys:',
-      '            if str(k).startswith("SYLT"):',
-      '                frame = tags[k]',
-      '                if getattr(frame, "format", 2) == 2 and getattr(frame, "text", None):',
-      '                    rows = []',
-      '                    for item in frame.text:',
-      '                        if isinstance(item, (tuple, list)) and len(item) >= 2:',
-      '                            line_txt = to_str(item[0]).strip()',
-      '                            ms = item[1]',
-      '                            if isinstance(ms, (int, float)):',
-      '                                rows.append({"time": round(ms / 1000.0, 3), "text": line_txt})',
-      '                    if rows:',
-      '                        rows.sort(key=lambda r: r["time"])',
-      '                        synced = rows',
-      '                        text = "\\n".join(r["text"] for r in rows if r["text"])',
-      '                        break',
-      '        # 2. ID3v2 USLT (unsynced / embedded LRC)',
-      '        if not text:',
-      '            for k in keys:',
-      '                if str(k).startswith("USLT"):',
-      '                    val = to_str(getattr(tags[k], "text", tags[k])).strip()',
-      '                    if val: text = val; break',
-      '        # 3. ID3v2 TXXX lyric frames',
-      '        if not text:',
-      '            for k in keys:',
-      '                if str(k).startswith("TXXX"):',
-      '                    desc = str(getattr(tags[k], "desc", "")).strip().lower()',
-      '                    if desc in ("lyrics", "unsyncedlyrics", "unsynced lyrics", "syncedlyrics", "synced lyrics") or desc.startswith("lyrics"):',
-      '                        val = to_str(getattr(tags[k], "text", tags[k])).strip()',
-      '                        if val: text = val; break',
-      '        # 4. MP4 / M4A (\xa9lyr + freeform com.apple.iTunes atoms)',
-      '        if not text:',
-      '            for k in keys:',
-      '                kl = str(k).lower()',
-      '                if k == "\\xa9lyr" or (kl.startswith("----:com.apple.itunes:") and ("lyric" in kl)):',
-      '                    val = to_str(tags[k]).strip()',
-      '                    if val: text = val; break',
-      '        # 5. Vorbis / FLAC / Opus / APEv2 / WMA (case-insensitive + language suffixes)',
-      '        if not text:',
-      '            exact_pref = ("syncedlyrics", "lyrics", "unsyncedlyrics", "unsynced lyrics", "wm/lyrics", "wm/lyrics_synchronised")',
-      '            key_map = {str(k).strip().lower(): k for k in keys}',
-      '            for target in exact_pref:',
-      '                if target in key_map:',
-      '                    val = to_str(tags[key_map[target]]).strip()',
-      '                    if val: text = val; break',
-      '            if not text:',
-      '                for kl, orig_k in key_map.items():',
-      '                    if kl.startswith(("lyrics-", "lyrics:", "unsyncedlyrics-", "unsyncedlyrics:", "syncedlyrics-", "syncedlyrics:")):',
-      '                        val = to_str(tags[orig_k]).strip()',
-      '                        if val: text = val; break',
-      'except Exception as e:',
-      '    print(json.dumps({"ok": False, "error": str(e)})); sys.exit(0)',
-      'print(json.dumps({"ok": bool(text.strip() or synced), "text": text.strip(), "synced": synced}))'
-    ].join('\n');
-
     try {
-      const res = await runPyJson(pyLyrics, [filePath]);
+      const res = await extractEmbeddedLyrics(filePath);
       if (res.ok && (res.text || (Array.isArray(res.synced) && res.synced.length))) {
         const synced = (Array.isArray(res.synced) && res.synced.length)
           ? res.synced
@@ -4761,36 +4588,9 @@ ipcMain.handle('deck:get-app-update', () => {
     }
     if (!fs.existsSync(filePath)) return { ok: false, error: 'Skin file not found.' };
 
-    const pyWsz = [
-      'import sys, json, zipfile, re',
-      'p = sys.argv[1]',
-      'pledit = {}; vis = []',
-      'with zipfile.ZipFile(p, "r") as z:',
-      '    names = z.namelist()',
-      '    def find_file(target):',
-      '        t = target.lower()',
-      '        for n in names:',
-      '            if n.lower().split("/")[-1] == t: return n',
-      '        return None',
-      '    pf = find_file("pledit.txt")',
-      '    if pf:',
-      '        raw = z.read(pf).decode("latin-1", errors="ignore")',
-      '        for line in raw.splitlines():',
-      '            m = re.match(r"^\\s*([A-Za-z]+)\\s*=\\s*(.+?)\\s*$", line)',
-      '            if m: pledit[m.group(1).lower()] = m.group(2).strip()',
-      '    vf = find_file("viscolor.txt")',
-      '    if vf:',
-      '        raw = z.read(vf).decode("latin-1", errors="ignore")',
-      '        for line in raw.splitlines():',
-      '            m = re.match(r"^\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})", line)',
-      '            if m:',
-      '                r, g, b = [max(0, min(255, int(x))) for x in m.groups()]',
-      '                vis.append(f"#{r:02x}{g:02x}{b:02x}")',
-      'print(json.dumps({"ok": True, "pledit": pledit, "visColors": vis}))'
-    ].join('\n');
-
     try {
-      const data = await runPyJson(pyWsz, [filePath]);
+      const data = parseWszSkin(filePath);
+      if (!data.ok) return { ok: false, error: data.error || 'Could not parse skin archive.' };
       const name = path.basename(filePath, path.extname(filePath));
       return { ok: true, name, filePath, pledit: data.pledit || {}, visColors: data.visColors || [] };
     } catch (err) {
@@ -5084,31 +4884,14 @@ ipcMain.handle('deck:get-app-update', () => {
           if (seenZips.get(zipPath) === sig) return;
           seenZips.set(zipPath, sig);
 
-          const pyCheck = [
-            'import sys, json, zipfile, os',
-            'AUDIO = {".flac",".mp3",".wav",".ogg",".oga",".opus",".m4a",".aac",".aiff",".aif"}',
-            'try:',
-            '    with zipfile.ZipFile(sys.argv[1], "r") as z:',
-            '        audio = [n for n in z.namelist() if not n.endswith("/") and os.path.splitext(n)[1].lower() in AUDIO]',
-            '        print(json.dumps({"ok": True, "audioCount": len(audio)}))',
-            'except Exception:',
-            '    print(json.dumps({"ok": False, "audioCount": 0}))'
-          ].join('\n');
-          const { execFile } = require('node:child_process');
-          const py = resolveMainPython();
-          execFile(py.cmd, [...py.args, '-c', pyCheck, zipPath], { timeout: 8000, windowsHide: true }, (err, stdout) => {
-            if (err) return;
-            try {
-              const info = JSON.parse(stdout || '{}');
-              if (info.ok && info.audioCount > 0 && mainWindow && !mainWindow.isDestroyed()) {
-                mainWindow.webContents.send('bc:download-zip-detected', {
-                  zipPath,
-                  fileName: path.basename(zipPath),
-                  audioCount: info.audioCount
-                });
-              }
-            } catch { /* ignore */ }
-          });
+          const info = inspectAudioZip(zipPath);
+          if (info.ok && info.audioCount > 0 && mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('bc:download-zip-detected', {
+              zipPath,
+              fileName: path.basename(zipPath),
+              audioCount: info.audioCount
+            });
+          }
         };
 
         const zipTimers = new Map();

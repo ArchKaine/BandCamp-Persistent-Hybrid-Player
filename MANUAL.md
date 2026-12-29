@@ -55,24 +55,24 @@ Platform-specific optional commands:
 * **Native controlled `libprojectM 4.x` host (Linux):** `bash ./build-projectm-host.sh`
 * **Build native installers (output to `dist/`):**
   ```bash
+  npm run dist:all     # build-all.sh: Linux AppImage+RPM, Win Setup+Portable, macOS x64/arm64 zip
   npm run dist:linux   # AppImage + RPM
   npm run dist:win     # NSIS (-setup.exe) + Portable (-portable.exe)
   npm run dist:mac     # DMG + ZIP
   ```
+  `./build-all.sh` also accepts `--clean`, `--skip-checks`, `--linux`, `--win`, `--mac`, and `--mac-arch <both|x64|arm64>`.
 
 ### Optional Dependencies & Cross-Platform Auto-Discovery
 
 OmniDeck Studio runs and plays music right out of the box, and automatically discovers these tools to unlock library indexing, tagging, analysis, transcoding, and hardware-synced DSP:
 
-#### Python 3 + `mutagen` (Tagging, Library Scan, Embedded Lyrics, ReplayGain, Plugin ZIP Installer)
+#### Built-In Tag & Archive Engine (Zero Setup Required)
 
-OmniDeck probes `py -3` → `python3` → `python` on Windows, `/opt/homebrew/bin/python3` → `/usr/local/bin/python3` → `python3` → `python` on macOS, and `python3` → `python` on Linux—preferring the first interpreter with `mutagen` installed.
+OmniDeck Studio bundles a **pure-JavaScript** metadata and archive engine directly inside the app (`tag-engine.js` and `zip-utils.js`) — **no Python, `mutagen`, or native build tools are required** on Linux, Windows, or macOS:
 
-* **Linux (Nobara / Fedora):** `sudo dnf install python3-mutagen`
-* **Linux (Ubuntu / Debian):** `sudo apt install python3-mutagen`
-* **Linux (Arch):** `sudo pacman -S python-mutagen`
-* **Windows:** Install Python from **python.org** (enable **Add python.exe to PATH**), then run `py -m pip install mutagen`
-* **macOS:** `brew install python && pip3 install mutagen`
+* **`music-metadata`:** Fast streaming reader for library scanning, duration/bitrate, embedded cover art, embedded lyrics (`SYLT`, `USLT`, `TXXX`, `©lyr`, Vorbis/WMA), and ReplayGain tags.
+* **`node-taglib-sharp`:** Pure TypeScript/JS TagLib# port for safely writing tags, embedded cover art, and ReplayGain across MP3, FLAC, Ogg, Opus, M4A/MP4, WAV, and AIFF.
+* **`adm-zip`:** In-process archive handling for Winamp `.wsz` skins, Bandcamp `.zip` downloads, and `.odplugin` plugin installs with strict zip-slip path traversal protection.
 
 #### `ffmpeg` (Audio Lab, DR / BPM / Key / Fake-FLAC Analysis, Transcoder, Fast Waveforms)
 
@@ -90,6 +90,11 @@ Included by default on modern PipeWire desktops (Nobara, Fedora, KDE Plasma, Ubu
 
 #### macOS Notes
 
+* **Running an unsigned Linux-built `.zip` release:** Drag **`OmniDeck Studio.app`** into `/Applications`, then clear the quarantine attribute and apply a local ad-hoc signature (required on Apple Silicon):
+  ```bash
+  xattr -cr "/Applications/OmniDeck Studio.app"
+  codesign --force --deep --sign - "/Applications/OmniDeck Studio.app"
+  ```
 * Grant **Accessibility** permission under **System Settings → Privacy & Security** so global keyboard shortcuts work when OmniDeck is unfocused.
 * Standard macOS menu bar roles (`Edit`: Undo, Redo, Cut, Copy, Paste, Select All) and Dock click restoration are built in.
 * For external native projectM visualizations with system audio, configure a virtual loopback device (such as BlackHole) in **Audio MIDI Setup**—or simply use the built-in **MilkDrop** panel (no loopback required).
@@ -176,7 +181,7 @@ Local audio automatically generates a 140-bar waveform for click/drag seeking:
 
 Press `Ctrl+Y` (`Cmd+Y` on macOS) or click **LYRICS** to open the **Detached Lyrics Window** (`OmniDeck — Lyrics`)—a separate native OS window with a **📌 Pin** (always-on-top) toggle. *(In Classic mode and Focus preset, Lyrics displays inline; Theater Mode includes an optional full-height Lyrics column.)*
 
-Detects sibling `.lrc` sidecar files automatically and reads embedded lyrics via `mutagen` across:
+Detects sibling `.lrc` sidecar files automatically and reads embedded lyrics via the built-in tag engine (`music-metadata`) across:
 
 * **ID3v2 (`MP3`, `AIFF`, `WAV`):** Native synced **`SYLT`** frames (millisecond timestamps), **`USLT`**, and custom **`TXXX`** lyric frames (`TXXX:LYRICS`, `TXXX:UNSYNCEDLYRICS`, `TXXX:SYNCEDLYRICS`).
 * **Vorbis & APEv2 (`FLAC`, `Ogg`, `Opus`, `WavPack`, `APE`):** Case-insensitive `LYRICS`, `UNSYNCEDLYRICS`, `SYNCEDLYRICS`, and language-suffixed keys (`LYRICS-ENG`, `UNSYNCEDLYRICS:ENG`).
@@ -320,7 +325,9 @@ Open the library with **LIBRARY**, **Studio (`Alt+2`)**, **Library (`Alt+3`)**, 
 
 ### Automatic Library Management & Hardware-Adaptive Engine
 
-* Watch one or more root music folders with incremental `mtime`/size indexing and live `fs.watch` monitoring (plus one-click **Import Windows Music Library** on Windows).
+* Watch one or more root music folders with incremental `mtime`/size indexing and live `fs.watch` monitoring. Click **`+ Add Folder`** or **`↻ Rescan`** right in the Library toolbar, **drag & drop** folders, audio files, or `.library-ms` files onto the Media Library panel, or use one-click **Import Windows Music Library** on Windows.
+* Supports **Windows OneDrive Files On-Demand**, NTFS junctions, reparse points (`UV_DIRENT_UNKNOWN`), and UTF-16LE `Music.library-ms` manifests (including OneDrive Music & UNC shares).
+* Indexes `.mp3`, `.flac`, `.ogg`, `.oga`, `.opus`, `.wav`, `.m4a`, `.aac`, `.webm`, `.mp4`, `.m4b`, `.aiff`, `.aif`, `.alac`, `.wma`, `.wv`, and `.ape`. If a watched folder is empty or unreadable, the Library view displays inline scan diagnostics directly in the empty state.
 * Backed by **`omnideck.db`** (`node:sqlite`, WAL mode, diff-only track writes). Legacy `library-index.json` and `waveform-cache.json` from v4.x are automatically backed up into `json-backup-pre-sqlite-*` and imported on first run.
 * **Hardware-Adaptive Performance Profile (`Ctrl+P` → Library):** `Auto`, `Power Saver`, `Balanced`, or `High Performance` scales parallel `ffmpeg` workers and unlimited progressive tracklist rendering to your CPU cores and RAM.
 
@@ -368,7 +375,7 @@ Right-click any Artist, Album, or selection → **🔄 Transcode Format (ffmpeg)
 
 ### Tag Editing, Regex Batch Cleanup, MusicBrainz & Auto-Organize
 
-* **Standard & Batch Tag Editor (`mutagen`):** Edit Artist, Album, Album Artist, Title, Genre, Track/Disc numbers, Year, and embedded cover art across single tracks, albums, artists, or multi-selections (`MP3`, `FLAC`, `Ogg`, `Opus`, `M4A`).
+* **Standard & Batch Tag Editor (Built-In Tag Engine — `music-metadata` + `node-taglib-sharp`):** Edit Artist, Album, Album Artist, Title, Genre, Track/Disc numbers, Year, and embedded cover art across single tracks, albums, artists, or multi-selections (`MP3`, `FLAC`, `Ogg`, `Opus`, `M4A`, `WAV`, `AIFF`) with no external tools.
 * **Regex Batch Tag Cleanup (`✨ Regex Tag Cleanup...`):** Live before/after diff preview before writing a single byte. One-click presets: **Strip `[FLAC]` / `(24-bit)`**, **Strip leading `01 - ` track numbers**, **Strip `(Remastered)`**, **`_` → Spaces**, **Smart Title Case**, and **Swap Artist ↔ Title**, plus custom Regex Find/Replace across Title, Artist, Album, Genre, or All fields.
 * **MusicBrainz Auto-Tagging (`🔎 Auto-Tag via MusicBrainz...`):** Search releases, preview tracklists and Cover Art Archive artwork, and choose exactly which fields to write back.
 * **Auto File Organization (`📁 Auto-Organize / Rename Files...`):** Customize templates such as `{artist}/{album}/{track} - {title}` with dry-run preview, conflict detection, move/rename, and automatic library rescan.
@@ -476,8 +483,8 @@ OmniDeck Studio collects **zero** analytics, telemetry, usage statistics, or tra
 
 ### Troubleshooting
 
-* **Tag editor / Library scan says Python or `mutagen` missing:** Install `mutagen` into your system Python (see [Section 1](#optional-dependencies--cross-platform-auto-discovery)) and click **Check Python Env** in **Preferences → Library**. On Windows, make sure the `py` launcher or `python.exe` is on `PATH`.
+* **Media Library shows 0 tracks or missing folders:** No Python install is needed—check the inline scan diagnostics shown directly inside the empty Library panel (missing folders, unreadable directory errors, or supported files found), click **`↻ Rescan`**, and confirm folder permissions. On Windows, you can drag folders directly onto the Library panel or click **Import Windows Music Library** (supports OneDrive & `.library-ms` manifests).
 * **`ffmpeg` analysis or transcoder fails:** Verify `ffmpeg -version` works in your terminal (or on Windows/macOS install via WinGet / Homebrew—OmniDeck checks those default directories automatically on restart).
-* **No track lengths on previously scanned MP3/M4A files:** Re-run a Library scan so `mutagen` populates exact durations in `omnideck.db`; queued tracks backfill `duration` from the index automatically.
+* **No track lengths on previously scanned MP3/M4A files:** Re-run a Library scan (`↻ Rescan`) so the built-in tag engine populates exact durations in `omnideck.db`; queued tracks backfill `duration` from the index automatically.
 * **Linux projectM shows visuals without reacting to music:** Open the **Visualizer & projectM** popover (`Alt+V`) and click **Rebind Audio**, or click **PipeWire Graph** (`qpwgraph`) to route OmniDeck's output sink monitor into projectM.
-* **Windows SmartScreen / macOS Gatekeeper warning on unsigned installers:** Current release builds are unsigned (`CSC_IDENTITY_AUTO_DISCOVERY: false`). On Windows choose *More info → Run anyway*; on macOS right-click → *Open* (or allow in **Privacy & Security**).
+* **Windows SmartScreen / macOS Gatekeeper warning on unsigned installers:** Current release builds are unsigned (`CSC_IDENTITY_AUTO_DISCOVERY: false`). On Windows choose *More info → Run anyway*; on macOS for `.zip` builds run `xattr -cr "/Applications/OmniDeck Studio.app" && codesign --force --deep --sign - "/Applications/OmniDeck Studio.app"`, or right-click → *Open* (Privacy & Security).
