@@ -211,15 +211,160 @@ const APP_UPDATE_RELEASES_API = 'https://api.github.com/repos/ArchKaine/BandCamp
 const APP_UPDATE_PKG_FALLBACK = 'https://raw.githubusercontent.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/main/package.json';
 const APP_RELEASES_PAGE = 'https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/releases';
 const APP_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+let autoUpdaterRef = null;
+let autoUpdaterInitialized = false;
 let appUpdateTimer = null;
 let appUpdateState = {
   available: false,
   currentVersion: app.getVersion(),
   latestVersion: app.getVersion(),
   releaseUrl: APP_RELEASES_PAGE,
+  assetUrl: '',
+  assetName: '',
+  canAutoUpdate: false,
+  status: 'idle',
+  progress: 0,
+  bytesPerSecond: 0,
+  error: '',
   checkedAt: 0,
   dismissedVersion: ''
 };
+
+function isAutoUpdateSupported() {
+  if (!app.isPackaged) return false;
+  if (process.platform === 'linux') return Boolean(process.env.APPIMAGE);
+  if (process.platform === 'win32') {
+    return !process.env.PORTABLE_EXECUTABLE_FILE && !process.env.PORTABLE_EXECUTABLE_DIR;
+  }
+  if (process.platform === 'darwin') {
+    return Boolean(process.env.OMNIDECK_ENABLE_MAC_AUTOUPDATE);
+  }
+  return false;
+}
+
+function pickBestReleaseAsset(assets) {
+  if (!Array.isArray(assets) || !assets.length) return { url: '', name: '' };
+  const valid = assets.filter((a) => {
+    const u = String(a?.browser_download_url || '');
+    return u.startsWith('https://github.com/ArchKaine/') && a?.name;
+  });
+  const findFirst = (pred) => valid.find((a) => pred(String(a.name).toLowerCase()));
+  let pick = null;
+  if (process.platform === 'linux') {
+    pick = process.env.APPIMAGE
+      ? findFirst((n) => n.endsWith('.appimage'))
+      : (findFirst((n) => n.endsWith('.rpm')) || findFirst((n) => n.endsWith('.appimage')));
+  } else if (process.platform === 'darwin') {
+    const archHint = process.arch === 'arm64' ? 'arm64' : 'x64';
+    pick = findFirst((n) => n.endsWith('.dmg') && n.includes(archHint))
+      || findFirst((n) => n.endsWith('.dmg'))
+      || findFirst((n) => n.endsWith('.zip') && n.includes(archHint))
+      || findFirst((n) => n.endsWith('.zip'));
+  } else if (process.platform === 'win32') {
+    const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE || process.env.PORTABLE_EXECUTABLE_DIR);
+    pick = isPortable
+      ? (findFirst((n) => n.endsWith('-portable.exe')) || findFirst((n) => n.endsWith('.exe')))
+      : (findFirst((n) => n.endsWith('-setup.exe')) || findFirst((n) => n.endsWith('.exe')));
+  }
+  return pick
+    ? { url: String(pick.browser_download_url), name: String(pick.name) }
+    : { url: '', name: '' };
+}
+
+function initAutoUpdater() {
+  if (autoUpdaterInitialized) return;
+  autoUpdaterInitialized = true;
+  appUpdateState.canAutoUpdate = isAutoUpdateSupported();
+  if (!appUpdateState.canAutoUpdate) return;
+  try {
+    const { autoUpdater } = require('electron-updater');
+    autoUpdater.autoDownload = false;
+    autoUpdater.autoInstallOnAppQuit = true;
+
+    autoUpdater.on('checking-for-update', () => {
+      appUpdateState.status = 'checking';
+      appUpdateState.error = '';
+      broadcastAppUpdateState();
+    });
+
+    autoUpdater.on('update-available', (info) => {
+      const ver = String(info?.version || '').replace(/^v/i, '').trim();
+      const dismissedVersion = String(settings?.dismissedAppUpdateVersion || '');
+      appUpdateState = {
+        ...appUpdateState,
+        available: Boolean(ver && ver !== dismissedVersion),
+        currentVersion: app.getVersion(),
+        latestVersion: ver || app.getVersion(),
+        releaseUrl: ver ? `${APP_RELEASES_PAGE}/tag/v${ver}` : APP_RELEASES_PAGE,
+        status: 'available',
+        progress: 0,
+        bytesPerSecond: 0,
+        error: '',
+        checkedAt: Date.now(),
+        dismissedVersion,
+        canAutoUpdate: true
+      };
+      broadcastAppUpdateState();
+    });
+
+    autoUpdater.on('update-not-available', () => {
+      appUpdateState = {
+        ...appUpdateState,
+        available: false,
+        currentVersion: app.getVersion(),
+        latestVersion: app.getVersion(),
+        status: 'up-to-date',
+        progress: 0,
+        bytesPerSecond: 0,
+        error: '',
+        checkedAt: Date.now(),
+        canAutoUpdate: true
+      };
+      broadcastAppUpdateState();
+    });
+
+    autoUpdater.on('download-progress', (p) => {
+      appUpdateState = {
+        ...appUpdateState,
+        status: 'downloading',
+        progress: Math.max(0, Math.min(100, Math.round(Number(p?.percent || 0)))),
+        bytesPerSecond: Math.round(Number(p?.bytesPerSecond || 0)),
+        error: ''
+      };
+      broadcastAppUpdateState();
+    });
+
+    autoUpdater.on('update-downloaded', (info) => {
+      const ver = String(info?.version || appUpdateState.latestVersion || '').replace(/^v/i, '').trim();
+      appUpdateState = {
+        ...appUpdateState,
+        available: true,
+        latestVersion: ver || appUpdateState.latestVersion,
+        status: 'downloaded',
+        progress: 100,
+        bytesPerSecond: 0,
+        error: '',
+        canAutoUpdate: true
+      };
+      broadcastAppUpdateState();
+    });
+
+    autoUpdater.on('error', (err) => {
+      appUpdateState = {
+        ...appUpdateState,
+        status: 'error',
+        bytesPerSecond: 0,
+        error: String(err?.message || err || 'Update error')
+      };
+      broadcastAppUpdateState();
+    });
+
+    autoUpdaterRef = autoUpdater;
+  } catch (err) {
+    console.warn('[AppUpdate] electron-updater unavailable:', err?.message || err);
+    appUpdateState.canAutoUpdate = false;
+  }
+}
 
 function compareAppSemver(a, b) {
   const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
@@ -238,18 +383,38 @@ function broadcastAppUpdateState() {
 }
 
 async function checkAppUpdate(force = false) {
+  initAutoUpdater();
   const now = Date.now();
   if (isCheckingAppUpdate) return appUpdateState;
+  if (appUpdateState.status === 'downloading' || appUpdateState.status === 'downloaded') {
+    return appUpdateState;
+  }
   if (!force && appUpdateState.checkedAt && (now - appUpdateState.checkedAt) < APP_UPDATE_INTERVAL_MS) {
     return appUpdateState;
   }
   isCheckingAppUpdate = true;
   const currentVersion = app.getVersion();
   const dismissedVersion = String(settings?.dismissedAppUpdateVersion || '');
+  appUpdateState.status = 'checking';
+  appUpdateState.error = '';
+  broadcastAppUpdateState();
+
   try {
+    if (autoUpdaterRef && appUpdateState.canAutoUpdate) {
+      try {
+        await autoUpdaterRef.checkForUpdates();
+        if (appUpdateState.status !== 'error') {
+          return appUpdateState;
+        }
+      } catch (err) {
+        console.warn('[AppUpdate] electron-updater check failed, falling back to GitHub API:', err?.message || err);
+      }
+    }
+
     const ses = session.fromPartition(PARTITION);
     let latestVersion = '';
     let releaseUrl = APP_RELEASES_PAGE;
+    let asset = { url: '', name: '' };
 
     try {
       const res = await ses.fetch(APP_UPDATE_RELEASES_API, {
@@ -265,6 +430,7 @@ async function checkAppUpdate(force = false) {
           if (data.html_url && String(data.html_url).startsWith('https://github.com/ArchKaine/')) {
             releaseUrl = String(data.html_url);
           }
+          asset = pickBestReleaseAsset(data.assets);
         }
       }
     } catch {}
@@ -281,16 +447,31 @@ async function checkAppUpdate(force = false) {
 
     const isNewer = Boolean(latestVersion && compareAppSemver(latestVersion, currentVersion) > 0);
     appUpdateState = {
+      ...appUpdateState,
       available: isNewer && latestVersion !== dismissedVersion,
       currentVersion,
       latestVersion: latestVersion || currentVersion,
       releaseUrl,
+      assetUrl: asset.url,
+      assetName: asset.name,
+      canAutoUpdate: isAutoUpdateSupported(),
+      status: isNewer ? 'available' : 'up-to-date',
+      progress: 0,
+      bytesPerSecond: 0,
+      error: '',
       checkedAt: Date.now(),
       dismissedVersion
     };
     broadcastAppUpdateState();
   } catch (err) {
     console.warn('[AppUpdate] Check failed:', err?.message || err);
+    appUpdateState = {
+      ...appUpdateState,
+      status: 'error',
+      error: String(err?.message || err || 'Update check failed'),
+      checkedAt: Date.now()
+    };
+    broadcastAppUpdateState();
   } finally {
     isCheckingAppUpdate = false;
   }
@@ -298,6 +479,7 @@ async function checkAppUpdate(force = false) {
 }
 
 function scheduleAppUpdateChecks() {
+  initAutoUpdater();
   if (appUpdateTimer) return;
   setTimeout(() => { checkAppUpdate(false); }, 8000);
   appUpdateTimer = setInterval(() => { checkAppUpdate(false); }, APP_UPDATE_INTERVAL_MS);
@@ -4266,12 +4448,46 @@ ipcMain.handle('deck:get-app-update', () => {
     return appUpdateState;
   });
   ipcMain.handle('deck:open-app-update', () => {
-    const target = String(appUpdateState.releaseUrl || APP_RELEASES_PAGE);
+    const target = String(appUpdateState.assetUrl || appUpdateState.releaseUrl || APP_RELEASES_PAGE);
     if (target.startsWith('https://github.com/ArchKaine/')) {
       shell.openExternal(target);
       return true;
     }
     return false;
+  });
+
+  ipcMain.handle('deck:download-app-update', async () => {
+    initAutoUpdater();
+    if (autoUpdaterRef && appUpdateState.canAutoUpdate) {
+      if (appUpdateState.status === 'downloading' || appUpdateState.status === 'downloaded') {
+        return { ok: true, mode: 'auto', status: appUpdateState.status };
+      }
+      appUpdateState.status = 'downloading';
+      appUpdateState.progress = 0;
+      appUpdateState.error = '';
+      broadcastAppUpdateState();
+      autoUpdaterRef.downloadUpdate().catch((err) => {
+        appUpdateState.status = 'error';
+        appUpdateState.error = String(err?.message || err || 'Download failed');
+        broadcastAppUpdateState();
+      });
+      return { ok: true, mode: 'auto' };
+    }
+    const target = String(appUpdateState.assetUrl || appUpdateState.releaseUrl || APP_RELEASES_PAGE);
+    if (target.startsWith('https://github.com/ArchKaine/')) {
+      shell.openExternal(target);
+      return { ok: true, mode: 'external', url: target };
+    }
+    return { ok: false, error: 'No valid download URL available.' };
+  });
+
+  ipcMain.handle('deck:install-app-update', () => {
+    if (autoUpdaterRef && appUpdateState.status === 'downloaded') {
+      isQuitting = true;
+      setImmediate(() => autoUpdaterRef.quitAndInstall(false, true));
+      return { ok: true };
+    }
+    return { ok: false, error: 'No downloaded update is ready to install.' };
   });
 
   ipcMain.handle('deck:update-settings', (_event, patch) => {

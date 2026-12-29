@@ -8301,7 +8301,7 @@
 
   init();
 
-  // --- Lightweight GitHub App Update Badge ---
+  // --- Hybrid App Update Badge (electron-updater + GitHub Release fallback) ---
   (function initAppUpdateBadge() {
     const btn = $('tb-update-btn');
     if (!btn || !bridge?.getAppUpdate) return;
@@ -8309,9 +8309,24 @@
 
     const renderUpdateBadge = (info) => {
       latestInfo = info || null;
-      if (info && info.available && info.latestVersion) {
-        btn.textContent = `⬆ v${info.latestVersion}`;
-        btn.title = `OmniDeck Studio v${info.latestVersion} available (current v${info.currentVersion}) — Click to open · Shift+Click to dismiss`;
+      if (!info) {
+        btn.hidden = true;
+        return;
+      }
+      if (info.status === 'downloading') {
+        const pct = Math.max(0, Math.min(100, Math.round(Number(info.progress || 0))));
+        btn.textContent = `⬇ ${pct}%`;
+        btn.title = `Downloading OmniDeck Studio v${info.latestVersion} (${pct}%)…`;
+        btn.hidden = false;
+      } else if (info.status === 'downloaded') {
+        btn.textContent = `↻ Restart v${info.latestVersion}`;
+        btn.title = `OmniDeck Studio v${info.latestVersion} downloaded — Click to restart and install`;
+        btn.hidden = false;
+      } else if (info.available && info.latestVersion) {
+        btn.textContent = info.canAutoUpdate ? `⬇ v${info.latestVersion}` : `⬆ v${info.latestVersion}`;
+        btn.title = info.canAutoUpdate
+          ? `OmniDeck Studio v${info.latestVersion} available (current v${info.currentVersion}) — Click to download in-app · Shift+Click to dismiss`
+          : `OmniDeck Studio v${info.latestVersion} available (current v${info.currentVersion}) — Click to download${info.assetName ? ' ' + info.assetName : ''} · Shift+Click to dismiss`;
         btn.hidden = false;
       } else {
         btn.hidden = true;
@@ -8319,12 +8334,18 @@
     };
 
     btn.addEventListener('click', (e) => {
-      if (e.shiftKey) {
+      if (e.shiftKey && latestInfo?.status !== 'downloading' && latestInfo?.status !== 'downloaded') {
         bridge.dismissAppUpdate?.(latestInfo?.latestVersion);
         btn.hidden = true;
         return;
       }
-      bridge.openAppUpdate?.();
+      if (latestInfo?.status === 'downloaded') {
+        bridge.installAppUpdate?.();
+      } else if (latestInfo?.status === 'downloading') {
+        return;
+      } else {
+        bridge.downloadAppUpdate?.();
+      }
     });
 
     bridge.onAppUpdate?.(renderUpdateBadge);

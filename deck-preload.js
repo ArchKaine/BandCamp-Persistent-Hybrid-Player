@@ -230,6 +230,8 @@ contextBridge.exposeInMainWorld('deckBridge', {
   checkAppUpdate: () => ipcRenderer.invoke('deck:check-app-update'),
   dismissAppUpdate: (ver) => ipcRenderer.invoke('deck:dismiss-app-update', ver),
   openAppUpdate: () => ipcRenderer.invoke('deck:open-app-update'),
+  downloadAppUpdate: () => ipcRenderer.invoke('deck:download-app-update'),
+  installAppUpdate: () => ipcRenderer.invoke('deck:install-app-update'),
   onAppUpdate: (cb) => {
     const handler = (_e, info) => cb(info);
     ipcRenderer.on('deck:app-update', handler);

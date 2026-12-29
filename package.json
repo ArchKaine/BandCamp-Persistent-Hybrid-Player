@@ -1,6 +1,6 @@
 {
   "name": "bandcamp-hybrid-desktop",
-  "version": "5.0.0",
+  "version": "5.0.1",
   "desktopName": "io.github.archkaine.BandcampPlayer.desktop",
   "description": "OmniDeck Studio — cross-platform (Linux, Windows, macOS) frameless music player with 10-band EQ & DSP, Multi-Tab Queues, Winamp .wsz/.eqf import, Lyrics Drawer, Waveform Scrubber, Theater Mode, Media Library with ffmpeg transcoder, Regex tag cleanup, MusicBrainz auto-tagging, Offline Stats, projectM visualizer, and Bandcamp bridge",
   "main": "main.js",
@@ -97,7 +97,14 @@
       ],
       "category": "public.app-category.music",
       "icon": "icon.png"
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "ArchKaine",
+        "repo": "BandCamp-Persistent-Hybrid-Player"
+      }
+    ]
   },
   "homepage": "https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player",
   "author": {
@@ -107,6 +114,7 @@
   "license": "MIT",
   "dependencies": {
     "butterchurn": "^2.6.7",
-    "butterchurn-presets": "^2.4.7"
+    "butterchurn-presets": "^2.4.7",
+    "electron-updater": "^6.8.11"
   }
 }

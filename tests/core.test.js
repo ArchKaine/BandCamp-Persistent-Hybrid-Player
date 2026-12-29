@@ -302,3 +302,21 @@ test('plugin-manager: seeds bundled plugins once and respects user edits & unins
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('auto-updater config: package.json publish block, version bump, and CI metadata', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.version, '5.0.1');
+  assert.ok(pkg.dependencies && pkg.dependencies['electron-updater'], 'electron-updater missing from dependencies');
+  assert.ok(Array.isArray(pkg.build?.publish) && pkg.build.publish.length >= 1, 'build.publish missing');
+  const ghPub = pkg.build.publish.find((p) => p.provider === 'github');
+  assert.deepEqual(ghPub, {
+    provider: 'github',
+    owner: 'ArchKaine',
+    repo: 'BandCamp-Persistent-Hybrid-Player'
+  });
+
+  const wf = fs.readFileSync(path.join(ROOT, '.github/workflows/build-release.yml'), 'utf8');
+  assert.ok(wf.includes('dist/*.yml'), 'CI workflow missing dist/*.yml');
+  assert.ok(wf.includes('dist/*.blockmap'), 'CI workflow missing dist/*.blockmap');
+  assert.ok(wf.includes('--publish never'), 'CI workflow missing --publish never');
+});

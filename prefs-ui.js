@@ -7,6 +7,8 @@
   let libSnap = { watchDirs: [], tracks: [], playlists: [], lastScanAt: 0 };
   let desktopSettings = {};
   let pmStatus = {};
+  let appUpdateInfo = { available: false, currentVersion: '—', latestVersion: '—', status: 'idle', progress: 0, canAutoUpdate: false, error: '' };
+  let appUpdateUnsub = null;
   let pluginList = [];
   let pluginDir = '';
   let statusMsg = '';
@@ -61,6 +63,16 @@
       renderPane();
     });
 
+    if (!appUpdateUnsub && bridge.onAppUpdate) {
+      appUpdateUnsub = bridge.onAppUpdate((info) => {
+        if (!info) return;
+        appUpdateInfo = info;
+        if (backdrop && !backdrop.hidden && activeTab === 'desktop') {
+          renderPane();
+        }
+      });
+    }
+
     return backdrop;
   }
 
@@ -80,6 +92,9 @@
     } catch {}
     try {
       if (bridge.getProjectMStatus) pmStatus = (await bridge.getProjectMStatus()) || {};
+    } catch {}
+    try {
+      if (bridge.getAppUpdate) appUpdateInfo = (await bridge.getAppUpdate()) || appUpdateInfo;
     } catch {}
   }
 
@@ -841,6 +856,35 @@
           </label>
         </div>
         <div class="prefs-section">
+          <div class="prefs-section-title">Application Updates</div>
+          <div class="prefs-hint" id="p-app-upd-meta">
+            Current version: <b>v${esc(appUpdateInfo.currentVersion || '—')}</b> · Mode: <b>${appUpdateInfo.canAutoUpdate ? 'Auto-update ready' : 'Direct download'}</b>
+          </div>
+          <div class="prefs-hint" id="p-app-upd-status">
+            ${appUpdateInfo.status === 'checking'
+              ? 'Checking for updates…'
+              : appUpdateInfo.status === 'downloading'
+                ? `Downloading v${esc(appUpdateInfo.latestVersion)} (${Math.round(Number(appUpdateInfo.progress || 0))}%)…`
+                : appUpdateInfo.status === 'downloaded'
+                  ? `Ready — v${esc(appUpdateInfo.latestVersion)} downloaded. Restart to install.`
+                  : appUpdateInfo.status === 'error'
+                    ? `Error: ${esc(appUpdateInfo.error || 'Update failed')}`
+                    : appUpdateInfo.available
+                      ? `Update available: v${esc(appUpdateInfo.latestVersion)}${appUpdateInfo.assetName ? ` (${esc(appUpdateInfo.assetName)})` : ''}`
+                      : appUpdateInfo.status === 'up-to-date'
+                        ? 'You are up to date.'
+                        : 'Click Check for App Updates to query GitHub Releases.'}
+          </div>
+          <div class="prefs-row" style="gap:6px;flex-wrap:wrap;">
+            <button class="lib-btn" id="p-check-app-upd" ${appUpdateInfo.status === 'checking' || appUpdateInfo.status === 'downloading' ? 'disabled' : ''}>Check for App Updates</button>
+            ${appUpdateInfo.status === 'downloaded'
+              ? `<button class="lib-tab active" id="p-inst-app-upd">Restart &amp; Install v${esc(appUpdateInfo.latestVersion)}</button>`
+              : (appUpdateInfo.available && appUpdateInfo.status !== 'downloading'
+                ? `<button class="lib-tab active" id="p-dl-app-upd">${appUpdateInfo.canAutoUpdate ? 'Download' : 'Get'} v${esc(appUpdateInfo.latestVersion)}</button>`
+                : '')}
+          </div>
+        </div>
+        <div class="prefs-section">
           <div class="prefs-section-title">Bandcamp &amp; Updates</div>
           <div class="prefs-row">
             <button class="lib-btn" id="p-show-bc">Show Bandcamp Browser</button>
@@ -858,6 +902,24 @@
       bindToggle('#p-sleep', sleepKey);
       bindToggle('#p-notif', notifKey);
       bindToggle('#p-shortcuts', scKey);
+      pane.querySelector('#p-check-app-upd')?.addEventListener('click', async () => {
+        setStatus('Checking GitHub Releases for app updates…');
+        if (bridge.checkAppUpdate) {
+          appUpdateInfo = (await bridge.checkAppUpdate()) || appUpdateInfo;
+          renderPane();
+          setStatus(appUpdateInfo.available
+            ? `OmniDeck Studio v${appUpdateInfo.latestVersion} available.`
+            : (appUpdateInfo.status === 'error' ? `Update check failed: ${appUpdateInfo.error}` : 'App is up to date.'));
+        }
+      });
+      pane.querySelector('#p-dl-app-upd')?.addEventListener('click', async () => {
+        const res = await bridge.downloadAppUpdate?.();
+        if (res?.mode === 'auto') setStatus(`Downloading OmniDeck Studio v${appUpdateInfo.latestVersion}…`);
+        else if (res?.mode === 'external') setStatus('Opened direct installer download in browser.');
+      });
+      pane.querySelector('#p-inst-app-upd')?.addEventListener('click', () => {
+        bridge.installAppUpdate?.();
+      });
       pane.querySelector('#p-show-bc').addEventListener('click', () => bridge.showBrowser());
       pane.querySelector('#p-check-upd').addEventListener('click', () => {
         bridge.checkUpdates();
