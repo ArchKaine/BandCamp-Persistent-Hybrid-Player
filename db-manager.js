@@ -56,6 +56,8 @@ class OmniDeckDB {
       CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
       CREATE INDEX IF NOT EXISTS idx_tracks_genre ON tracks(genre);
       CREATE INDEX IF NOT EXISTS idx_tracks_plays ON tracks(plays);
+      CREATE INDEX IF NOT EXISTS idx_tracks_dr ON tracks(dr);
+      CREATE INDEX IF NOT EXISTS idx_tracks_spec_status ON tracks(spec_status);
 
       CREATE TABLE IF NOT EXISTS playlists (
         id TEXT PRIMARY KEY,
@@ -129,6 +131,36 @@ class OmniDeckDB {
     }
 
     this._migrateLegacyJsonIfNeeded();
+    this._migrateSchemaColumnsIfNeeded();
+  }
+
+  _migrateSchemaColumnsIfNeeded() {
+    const ver = Number(this.getMeta('schema_version', '1')) || 1;
+    if (ver >= 2) return;
+    try {
+      const rows = this.db.prepare('SELECT path, raw_json FROM tracks').all();
+      const upd = this.db.prepare(
+        'UPDATE tracks SET plays = ?, dr = ?, spec_status = ?, mtime = ? WHERE path = ?'
+      );
+      this.db.exec('BEGIN');
+      for (const row of rows) {
+        try {
+          const t = JSON.parse(row.raw_json);
+          const plays = Number(t.plays ?? t.playCount ?? 0) || 0;
+          const drRaw = t.drScore ?? t.dr;
+          const dr = (drRaw !== null && drRaw !== undefined && Number.isFinite(Number(drRaw))) ? Number(drRaw) : null;
+          const spec = t.spectralStatus || t.specStatus || t.spec || null;
+          const mtimeRaw = t.mtimeMs ?? t.mtime;
+          const mtime = (mtimeRaw !== null && mtimeRaw !== undefined && Number.isFinite(Number(mtimeRaw))) ? Number(mtimeRaw) : null;
+          upd.run(plays, dr, spec, mtime, row.path);
+        } catch {}
+      }
+      this.setMeta('schema_version', '2');
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch {}
+      console.warn('[DB] Schema v2 column backfill failed:', err?.message || err);
+    }
   }
 
   getMeta(key, fallback = null) {
@@ -259,6 +291,8 @@ class OmniDeckDB {
         incomingPaths.add(p);
         const serialized = JSON.stringify(t);
         if (this._lastTrackJson.get(p) === serialized) continue;
+        const drVal = t.drScore ?? t.dr;
+        const mtimeVal = t.mtimeMs ?? t.mtime;
         this._stmts.upsertTrack.run(
           p,
           t.artist || '',
@@ -269,16 +303,16 @@ class OmniDeckDB {
           Number.isFinite(Number(t.duration)) ? Number(t.duration) : null,
           Number.isFinite(Number(t.bitrate)) ? Number(t.bitrate) : null,
           t.format || t.ext || '',
-          Number(t.plays || t.playCount || 0) || 0,
-          Number.isFinite(Number(t.dr)) ? Number(t.dr) : null,
+          Number(t.plays ?? t.playCount ?? 0) || 0,
+          (drVal !== null && drVal !== undefined && Number.isFinite(Number(drVal))) ? Number(drVal) : null,
           Number.isFinite(Number(t.bpm)) ? Number(t.bpm) : null,
           t.camelot || t.key || null,
           Number.isFinite(Number(t.lufs)) ? Number(t.lufs) : null,
           Number.isFinite(Number(t.truePeak)) ? Number(t.truePeak) : null,
           Number.isFinite(Number(t.lra)) ? Number(t.lra) : null,
           Number.isFinite(Number(t.crestFactor)) ? Number(t.crestFactor) : null,
-          t.specStatus || t.spec || null,
-          Number.isFinite(Number(t.mtime)) ? Number(t.mtime) : null,
+          t.spectralStatus || t.specStatus || t.spec || null,
+          (mtimeVal !== null && mtimeVal !== undefined && Number.isFinite(Number(mtimeVal))) ? Number(mtimeVal) : null,
           Number.isFinite(Number(t.size)) ? Number(t.size) : null,
           serialized
         );

@@ -1,0 +1,14 @@
+{
+  "id": "auto-dj-cockpit",
+  "name": "Auto-DJ Cockpit",
+  "version": "1.1.0",
+  "author": "OmniDeck Studio",
+  "description": "Live Auto-DJ vibe steering, Energy Arc BPM/Camelot transition strip, per-slot Lock & Swap, persistent Clean Masters artist exemptions, and 'Why This Track?' scoring breakdowns.",
+  "main": "index.js",
+  "panels": [
+    {
+      "id": "auto-dj-cockpit",
+      "label": "Auto-DJ"
+    }
+  ]
+}

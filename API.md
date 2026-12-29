@@ -1,12 +1,13 @@
 # OmniDeck Studio v5 — Developer & Plugin API Reference
 
-OmniDeck Studio v5 exposes four modular runtime surfaces and a standardized local plugin format for extending the workstation without modifying core layout or playback internals:
+OmniDeck Studio v5 exposes five modular runtime surfaces and a standardized local plugin format for extending the workstation without modifying core layout or playback internals:
 
 1. **[BSP Workspace Panel API (`window.OmniDeckPanels`)](#1-bsp-workspace-panel-api-windowomnideckpanels)** — Register custom dockable tiles inside the Blender-style Binary Space Partitioning (BSP) workspace engine.
-2. **[Pedalboard DSP & Insert API (`window.OmniDeckDSP`)](#2-pedalboard-dsp--insert-api-windowomnideckdsp)** — Inspect, reorder, and control the live Web Audio DSP rack, splice custom Web Audio plugin inserts into the signal chain, and query real-time analysers and Loudness Guard telemetry.
-3. **[Renderer Bridge (`window.deckBridge`)](#3-renderer-bridge-windowdeckbridge)** — Query the library snapshot, run single-pass `ffmpeg` (`ebur128` + `astats`) analysis, generate spectrograms, and subscribe to Linux PipeWire/KDE hardware volume events.
-4. **[SQLite Storage Layer (`db-manager.js`)](#4-sqlite-storage-layer-db-managerjs-main-process)** — Main-process `node:sqlite` (`DatabaseSync`) schema and persistence API.
-5. **[Plugin Architecture, Runtime Host & Installation](#5-plugin-architecture-runtime-host--installation)** — Directory layout, `manifest.json` specification, `window.OmniDeckPluginHost`, install locations, loading order, and lifecycle rules.
+2. **[Pedalboard DSP, EQ & Insert API (`window.OmniDeckDSP`)](#2-pedalboard-dsp--insert-api-windowomnideckdsp)** — Inspect, reorder, and control the live Web Audio DSP rack, splice custom Web Audio plugin inserts, toggle click-free Master A/B Bypass, switch EQ/AutoEQ/output devices programmatically, and query real-time analysers and Loudness Guard telemetry.
+3. **[Auto-DJ Steering & Scorer API (`window.OmniDeckAutoDJ`)](#3-auto-dj-steering--scorer-api-windowomnideckautodj)** — Control live vibe steering, persistent Clean Masters artist exemptions, per-slot queue lock/swap, and register custom candidate scoring plugins.
+4. **[Renderer Bridge (`window.deckBridge`)](#4-renderer-bridge-windowdeckbridge)** — Query the library snapshot, run single-pass `ffmpeg` (`ebur128` + `astats`) analysis, generate spectrograms, and subscribe to Linux PipeWire/KDE hardware volume events.
+5. **[SQLite Storage Layer (`db-manager.js`)](#5-sqlite-storage-layer-db-managerjs-main-process)** — Main-process `node:sqlite` (`DatabaseSync`) schema and persistence API.
+6. **[Plugin Architecture, Runtime Host & Installation](#6-plugin-architecture-runtime-host--installation)** — Directory layout, `manifest.json` specification, `window.OmniDeckPluginHost`, install locations, loading order, and lifecycle rules.
 
 ---
 
@@ -122,18 +123,21 @@ Defined in `deck.js`. Controls the live Web Audio insert rack, custom plugin DSP
 ### Signal Flow
 
 ```text
-MediaElementSource
-  → ReplayGain (+ Live Loudness Ride)
-  → Preamp (+ RMS Auto-Gain Trim)
-  → 10-Band Graphic EQ (Tilt / Scale)
-  → Band Solo Audition (24 dB/oct Dual-Bandpass on Alt-Hold)
-  → [Reorderable Insert Rack: autoeq | defizz | convolver | <plugin inserts>]
-  → Crossfeed / Mono Matrix
-  → Stereo Balance (StereoPannerNode)
-  → Fletcher–Munson Contour Shelves (95 Hz Low-Shelf + 9.5 kHz High-Shelf)
-  → 4x Oversampled Analog Glue (Dry ∥ Drive → WaveShaper 4x → 8 Hz DC HPF → Silk Shelf)
-  → Soft Peak Limiter
-  → Pre-Fader Analysers (Live EQ RTA + Spectrum + L/R VU / Vectorscope)
+Dual-Deck A/B Sources (deckA ∥ deckB)
+  → Per-Deck ReplayGain (+ Live Loudness Ride)
+  → Per-Deck Equal-Power Crossfade Gain (cos / sin)
+  → Pre-DSP Sum
+      ├─[DRY]─→ Dry Bypass Gain ────────────────────────────────────────────┐
+      └─[WET]─→ Preamp (+ RMS Auto-Gain Trim)                               │
+                → 10-Band Graphic EQ (Tilt / Scale)                         │
+                → Band Solo Audition (24 dB/oct Dual-Bandpass on Alt-Hold)  │
+                → [Reorderable Insert Rack: autoeq | defizz | convolver | <plugin inserts>]
+                → Crossfeed / Mono Matrix                                   │
+                → Stereo Balance (StereoPannerNode)                         │
+                → Fletcher–Munson Contour Shelves (95 Hz + 9.5 kHz)         │
+                → 4x Oversampled Analog Glue (Tape / Tube / Console)        │
+                → Soft Peak Limiter → Wet Bypass Gain ──────────────────────┴→ Post-DSP Sum
+  → Pre-Fader Analysers (Live EQ RTA + Spectrum + L/R VU / Vectorscope / True-Peak)
   → Master Gain
   → AudioDestination
 ```
@@ -248,6 +252,11 @@ Notifies the DSP engine and DSP Rack UI that a plugin insert's internal paramete
 | `setLoudnessGuard(patch)` | Updates Loudness Guard / limiter parameters, recalculates ReplayGain and EQ/limiter nodes, and dispatches `omnideck:dsp-updated`. |
 | `applyTrackLoudness(trackPath, metrics)` | Applies newly scanned `lufs` / `truePeak` metrics to matching queue entries and immediately refreshes gain staging if `trackPath` is currently playing. |
 | `setLiveRideDb(db)` | Applies a smoothed dynamic gain ride (`-14` to `0` dB) on top of the active ReplayGain stage. |
+| `getMasterBypass()` / `setMasterBypass(enabled)` | Gets or toggles click-free Master A/B Bypass (`15 ms` smooth ramp between full EQ+DSP chain and raw ReplayGain-matched dry signal) and updates the titlebar `DSP BYPASSED` badge. |
+| `getEqState()` / `setEqPreset(name)` | Inspects active 10-band EQ state + available presets (`presets[]`), or applies a built-in/custom EQ preset programmatically. |
+| `getAutoEqProfile()` / `setAutoEqProfile(profile)` | Reads or programmatically applies/clears a parametric AutoEQ profile (`{ name, preamp, filters }` or `null`) without opening a file picker. |
+| `getAudioSinkId()` / `setAudioSinkId(sinkId)` | Reads or switches the active audio output device (`AudioContext` + both `deckA` and `deckB`) and persists `audioSinkId`. |
+| `getBpmCrossfadeSync()` / `setBpmCrossfadeSync(enabled)` | Reads or toggles BPM-Synced Crossfading (`crossfadeBpmSync`). |
 
 ### DSP Events (`window`)
 
@@ -290,7 +299,37 @@ Notifies the DSP engine and DSP Rack UI that a plugin insert's internal paramete
 
 ---
 
-## 3. Renderer Bridge (`window.deckBridge`)
+## 3. Auto-DJ Steering & Scorer API (`window.OmniDeckAutoDJ`)
+
+Defined in `deck.js` (with shared pure helpers exposed on `window.OmniDeckAutoDjCore` via `autodj-core.js`). Lets plugins steer live Auto-DJ sessions, manage persistent Clean Masters artist exemptions, inspect/lock/swap upcoming queue picks, and inject custom candidate scoring functions.
+
+### Methods
+
+| Method | Description |
+| --- | --- |
+| `getState()` | Returns `{ mode, busy, steering: { energy, highDr, cleanOnly, deepCuts, eraLock, bannedArtists, cleanExemptArtists }, lastDecision, currentTrack }`. |
+| `setMode(mode)` | Switches Auto-DJ mode (`'off' \| 'smart' \| 'genre-any' \| 'genre-all' \| 'discovery' \| 'random'`) and syncs the Queue toolbar button. |
+| `setSteering(patch)` | Updates live steering (`energy`: `'neutral' \| 'chill' \| 'lock' \| 'ramp' \| 'heavy'`, `highDr`, `cleanOnly`, `deepCuts`, `eraLock`). |
+| `resetSteering()` | Resets session steering & session artist bans while preserving persistent `cleanExemptArtists`. |
+| `banArtist(artist)` / `unbanArtist(artist)` | Adds or removes an artist from the current session's exclusion set. |
+| `exemptCleanArtist(artist, opts?)` / `unexemptCleanArtist(artist)` | Persistently exempts (or unexempts) an artist from the Clean Masters 16 kHz shelf penalty (`deckPrefs.cleanExemptArtists`). Strips `feat.` / `ft.` / `featuring` by default (`usePrimary: true`). |
+| `isCleanExempt(artist, albumArtist?)` / `getCleanExemptArtists()` | Checks exemption status (matching full and primary artist/albumArtist) or lists all saved exemptions. |
+| `getUpcoming(limit = 12)` | Returns upcoming queue items after `currentIndex` with `{ index, path, title, artist, album, autoDj, autoDjReason, locked, bpm, camelot, dr, lufs }`. |
+| `toggleLockTrack(index)` | Locks or unlocks a queued track so `rerollUpcoming()` preserves locked picks. |
+| `swapUpcomingTrack(index)` | Replaces a single upcoming Auto-DJ slot in-place with a fresh candidate. |
+| `rerollUpcoming()` | Drops unlocked upcoming Auto-DJ tracks and re-queues a fresh batch with current steering while keeping locked picks. |
+| `triggerNow(opts?)` | Runs `triggerLocalAutoDj(opts)` immediately. |
+| `registerScorer(id, fn)` / `unregisterScorer(id)` | Registers a custom candidate scorer `fn({ track, refTrack, mode, steering, plays, year, gain }) => { delta?: number, reason?: string }`. Automatically cleaned up by `plugin-loader.js` on plugin disable/reload. |
+
+### Auto-DJ Events (`window`)
+
+| Event | `event.detail` | Trigger |
+| --- | --- | --- |
+| `omnideck:autodj-updated` | Output of `window.OmniDeckAutoDJ.getState()` | Fired on mode/steering/exemption/ban/lock/swap changes, batch decisions, and track changes. |
+
+---
+
+## 4. Renderer Bridge (`window.deckBridge`)
 
 Exposed to the renderer via `deck-preload.js` (`contextBridge`).
 
@@ -371,11 +410,12 @@ IPC channel: `lib:inspect-spectrum`. Generates an `ffmpeg` spectrogram PNG data 
 
 ---
 
-## 4. SQLite Storage Layer (`db-manager.js`, Main Process)
+## 5. SQLite Storage Layer (`db-manager.js`, Main Process)
 
 Uses Electron's built-in `node:sqlite` (`DatabaseSync`) in **WAL mode** (`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;`) with zero native C++ dependencies.
 
 * **Database file:** `<userData>/omnideck.db`
+* **Schema version:** `2` (automatically backfills `dr`, `spec_status`, `mtime`, and `plays` columns from `raw_json` on upgrade from v1, with indexes on `artist`, `album`, `genre`, `plays`, `dr`, and `spec_status`).
 * **Legacy migration:** Automatically backs up `library-index.json` and `waveform-cache.json` to `<userData>/json-backup-pre-sqlite-<timestamp>/` on first run and imports them inside atomic transactions.
 * **Performance:** Uses an in-memory `path → raw_json` diff cache so single-track updates (play counts, lazy analysis) only write changed rows. Waveform cache holds up to **15,000** entries before LRU trimming to 14,000.
 
@@ -407,7 +447,7 @@ closeAllDbs(); // Invoked automatically on app 'will-quit'
 
 ---
 
-## 5. Plugin Architecture, Runtime Host & Installation
+## 6. Plugin Architecture, Runtime Host & Installation
 
 OmniDeck Studio v5 plugins are **local-first, zero-build directories** (or `.zip` / `.odplugin` archives unpacked into the plugins directory). No bundler, npm registry, or cloud store is required.
 
@@ -464,7 +504,7 @@ plugins/
 
 ### 5.4 Runtime Plugin Host (`window.OmniDeckPluginHost`)
 
-Defined in `plugin-loader.js`. Executes enabled plugin bundles via CSP-safe `blob:` `<script>` tags (passing a frozen `plugin` metadata object `{ id, name, version, manifest }`), intercepts both `OmniDeckPanels.registerPanel` and `OmniDeckDSP.registerInsert` during load, and automatically unregisters all owned panels and Web Audio DSP inserts when plugins are toggled, reloaded, or uninstalled.
+Defined in `plugin-loader.js`. Executes enabled plugin bundles via CSP-safe `blob:` `<script>` tags (passing a frozen `plugin` metadata object `{ id, name, version, manifest }`), intercepts `OmniDeckPanels.registerPanel`, `OmniDeckDSP.registerInsert`, and `OmniDeckAutoDJ.registerScorer` during load, and automatically unregisters all owned panels, Web Audio DSP inserts, and Auto-DJ scorers when plugins are toggled, reloaded, or uninstalled.
 
 | Method | Description |
 | --- | --- |

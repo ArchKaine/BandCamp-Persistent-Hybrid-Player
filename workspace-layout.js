@@ -632,7 +632,7 @@
 
     function syncBandcampBounds() {
       if (!bcHostEl || !window.deckBridge?.bandcampView) return;
-      const modalOpen = Boolean(document.getElementById('find-art-backdrop') || document.querySelector('.modal-backdrop:not([hidden]), .theater-overlay:not([hidden])'));
+      const modalOpen = Boolean(document.getElementById('find-art-backdrop') || document.querySelector('.prefs-backdrop:not([hidden]), .modal-backdrop:not([hidden]), .theater-overlay:not([hidden])'));
       if (modalOpen) {
         window.deckBridge.bandcampView.setBounds({ visible: false }).catch(() => {});
         return;
@@ -709,8 +709,19 @@
 
       bcResizeObserver = new ResizeObserver(() => syncBandcampBounds());
       bcResizeObserver.observe(host);
-      bcModalObserver = new MutationObserver(() => syncBandcampBounds());
-      bcModalObserver.observe(document.body, { childList: true, subtree: false });
+      bcModalObserver = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          if (m.type === 'childList') {
+            syncBandcampBounds();
+            return;
+          }
+          if (m.type === 'attributes' && m.target?.matches?.('.prefs-backdrop, .modal-backdrop, .theater-overlay, #find-art-backdrop')) {
+            syncBandcampBounds();
+            return;
+          }
+        }
+      });
+      bcModalObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
 
       requestAnimationFrame(() => {
         syncBandcampBounds();

@@ -15,12 +15,59 @@ const {
   clipboard,
   protocol
 } = require('electron');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const { getDbManager, closeAllDbs } = require('./db-manager');
+const { DEFAULT_DECK_PREFS, applyDeckPrefsPatch } = require('./deck-prefs-schema');
+
+let cachedMainPython = null;
+function resolveMainPython() {
+  if (cachedMainPython) return cachedMainPython;
+  const candidates = process.platform === 'win32'
+    ? [
+        { cmd: 'py', args: ['-3'] },
+        { cmd: 'python3', args: [] },
+        { cmd: 'python', args: [] }
+      ]
+    : process.platform === 'darwin'
+      ? [
+          { cmd: '/opt/homebrew/bin/python3', args: [] },
+          { cmd: '/usr/local/bin/python3', args: [] },
+          { cmd: 'python3', args: [] },
+          { cmd: 'python', args: [] }
+        ]
+      : [
+          { cmd: 'python3', args: [] },
+          { cmd: 'python', args: [] }
+        ];
+  let fallback = null;
+  for (const c of candidates) {
+    try {
+      const mRes = spawnSync(c.cmd, [...c.args, '-c', 'import mutagen'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 3000
+      });
+      if (mRes.status === 0) {
+        cachedMainPython = c;
+        return c;
+      }
+      if (!fallback) {
+        const vRes = spawnSync(c.cmd, [...c.args, '--version'], {
+          stdio: 'ignore',
+          windowsHide: true,
+          timeout: 3000
+        });
+        if (vRes.status === 0) fallback = c;
+      }
+    } catch {}
+  }
+  cachedMainPython = fallback || candidates[candidates.length - 1];
+  return cachedMainPython;
+}
 
 const PARTITION = 'persist:bandcamp';
 const BANDCAMP_HOME = 'https://bandcamp.com/';
@@ -100,46 +147,7 @@ const DEFAULT_SETTINGS = {
 
 const DEFAULT_WINDOW_STATE = {
   main: { width: 1280, height: 860, isMaximized: false },
-  deck: {
-    width: 820,
-    height: 560,
-    shaded: false,
-    alwaysOnTop: false,
-    eqOpen: false,
-    queueOpen: true,
-    analysisOpen: false,
-    analysisPeakHold: true,
-    analysisSmoothing: 0.72,
-    autoDjTempoMatch: 0.35,
-    autoDjHarmonicMatch: 0.35,
-    autoDjTrackCooldownHours: 24,
-    performanceProfile: 'auto',
-    autoAnalyzeOnPlay: true,
-    autoAnalyzeOnLoad: false,
-    autoAnalyzeDR: true,
-    autoAnalyzeBpmKey: true,
-    autoAnalyzeSpectrum: true,
-    autoAnalyzeDelaySec: 5,
-    vizMode: 'spectrum',
-    peakHold: true,
-    adaptiveAccent: true,
-    themeMode: 'sync-browser',
-    themePreset: 'studio-matte',
-    themeLocked: false,
-    exclusiveAudioSync: true,
-    libraryOpen: false,
-    libraryHeight: 320,
-    libraryView: 'all',
-    libraryArtist: '__ALL__',
-    libraryAlbum: '__ALL__',
-    librarySearch: '',
-    rememberLibrarySelection: true,
-    audioSinkId: '',
-    replayGainMode: 'off',
-    replayGainPreamp: 0,
-    replayGainUntaggedPreamp: 0,
-    replayGainPreventClip: true
-  }
+  deck: { ...DEFAULT_DECK_PREFS }
 };
 
 const SHADE_HEIGHT = 72;
@@ -297,6 +305,9 @@ function scheduleAppUpdateChecks() {
 let powerBlockerId = null;
 let projectmProc = null;
 let projectmBinaryInUse = '';
+let projectmControlled = false;
+let projectmLiveState = null;
+let projectmPresetCache = { dir: '', presets: [], scannedAt: 0 };
 let projectmInstalling = false;
 let projectmInstallMode = '';
 let lastNotifiedTrackKey = '';
@@ -467,58 +478,7 @@ function loadWindowState() {
       base.deck.isMaximized = Boolean(parsed.deck.isMaximized);
       base.deck.shaded = Boolean(parsed.deck.shaded);
       base.deck.alwaysOnTop = Boolean(parsed.deck.alwaysOnTop);
-      base.deck.eqOpen = Boolean(parsed.deck.eqOpen);
-      base.deck.queueOpen = typeof parsed.deck.queueOpen === 'boolean' ? parsed.deck.queueOpen : true;
-      if (typeof parsed.deck.analysisOpen === 'boolean') base.deck.analysisOpen = parsed.deck.analysisOpen;
-      if (typeof parsed.deck.analysisPeakHold === 'boolean') base.deck.analysisPeakHold = parsed.deck.analysisPeakHold;
-      if (typeof parsed.deck.analysisSmoothing === 'number' && Number.isFinite(parsed.deck.analysisSmoothing)) {
-        base.deck.analysisSmoothing = Math.max(0, Math.min(0.95, parsed.deck.analysisSmoothing));
-      }
-      if (typeof parsed.deck.autoDjTempoMatch === 'number' && Number.isFinite(parsed.deck.autoDjTempoMatch)) {
-        base.deck.autoDjTempoMatch = Math.max(0, Math.min(1, parsed.deck.autoDjTempoMatch));
-      }
-      if (typeof parsed.deck.autoDjHarmonicMatch === 'number' && Number.isFinite(parsed.deck.autoDjHarmonicMatch)) {
-        base.deck.autoDjHarmonicMatch = Math.max(0, Math.min(1, parsed.deck.autoDjHarmonicMatch));
-      }
-      if (typeof parsed.deck.autoAnalyzeOnPlay === 'boolean') base.deck.autoAnalyzeOnPlay = parsed.deck.autoAnalyzeOnPlay;
-      if (['auto', 'low', 'balanced', 'high'].includes(parsed.deck.performanceProfile)) base.deck.performanceProfile = parsed.deck.performanceProfile;
-      if (typeof parsed.deck.autoDjTrackCooldownHours === 'number' && Number.isFinite(parsed.deck.autoDjTrackCooldownHours)) {
-        base.deck.autoDjTrackCooldownHours = Math.max(0, Math.min(720, Math.round(parsed.deck.autoDjTrackCooldownHours)));
-      }
-      if (typeof parsed.deck.autoAnalyzeOnLoad === 'boolean') base.deck.autoAnalyzeOnLoad = parsed.deck.autoAnalyzeOnLoad;
-      if (typeof parsed.deck.autoAnalyzeDR === 'boolean') base.deck.autoAnalyzeDR = parsed.deck.autoAnalyzeDR;
-      if (typeof parsed.deck.autoAnalyzeBpmKey === 'boolean') base.deck.autoAnalyzeBpmKey = parsed.deck.autoAnalyzeBpmKey;
-      if (typeof parsed.deck.autoAnalyzeSpectrum === 'boolean') base.deck.autoAnalyzeSpectrum = parsed.deck.autoAnalyzeSpectrum;
-      if (typeof parsed.deck.autoAnalyzeDelaySec === 'number' && Number.isFinite(parsed.deck.autoAnalyzeDelaySec)) {
-        base.deck.autoAnalyzeDelaySec = Math.max(1, Math.min(120, Math.round(parsed.deck.autoAnalyzeDelaySec)));
-      }
-      if (['spectrum', 'mirror', 'scope', 'butterchurn', 'off'].includes(parsed.deck.vizMode)) {
-        base.deck.vizMode = parsed.deck.vizMode;
-      }
-      if (typeof parsed.deck.peakHold === 'boolean') base.deck.peakHold = parsed.deck.peakHold;
-      if (typeof parsed.deck.adaptiveAccent === 'boolean') base.deck.adaptiveAccent = parsed.deck.adaptiveAccent;
-      if (['sync-browser', 'accent-only', 'static'].includes(parsed.deck.themeMode)) base.deck.themeMode = parsed.deck.themeMode;
-      if (typeof parsed.deck.themePreset === 'string' && parsed.deck.themePreset.trim()) base.deck.themePreset = parsed.deck.themePreset.trim();
-      if (typeof parsed.deck.themeLocked === 'boolean') base.deck.themeLocked = parsed.deck.themeLocked;
-      if (typeof parsed.deck.exclusiveAudioSync === 'boolean') base.deck.exclusiveAudioSync = parsed.deck.exclusiveAudioSync;
-      if (typeof parsed.deck.libraryOpen === 'boolean') base.deck.libraryOpen = parsed.deck.libraryOpen;
-      if (typeof parsed.deck.libraryHeight === 'number' && parsed.deck.libraryHeight >= 160 && parsed.deck.libraryHeight <= 1200) {
-        base.deck.libraryHeight = Math.round(parsed.deck.libraryHeight);
-      }
-      if (typeof parsed.deck.libraryView === 'string') base.deck.libraryView = parsed.deck.libraryView;
-      if (typeof parsed.deck.libraryArtist === 'string') base.deck.libraryArtist = parsed.deck.libraryArtist;
-      if (typeof parsed.deck.libraryAlbum === 'string') base.deck.libraryAlbum = parsed.deck.libraryAlbum;
-      if (typeof parsed.deck.librarySearch === 'string') base.deck.librarySearch = parsed.deck.librarySearch;
-      if (typeof parsed.deck.rememberLibrarySelection === 'boolean') base.deck.rememberLibrarySelection = parsed.deck.rememberLibrarySelection;
-      if (typeof parsed.deck.audioSinkId === 'string') base.deck.audioSinkId = parsed.deck.audioSinkId;
-      if (['off', 'track', 'album'].includes(parsed.deck.replayGainMode)) base.deck.replayGainMode = parsed.deck.replayGainMode;
-      if (typeof parsed.deck.replayGainPreamp === 'number' && parsed.deck.replayGainPreamp >= -12 && parsed.deck.replayGainPreamp <= 12) {
-        base.deck.replayGainPreamp = parsed.deck.replayGainPreamp;
-      }
-      if (typeof parsed.deck.replayGainUntaggedPreamp === 'number' && parsed.deck.replayGainUntaggedPreamp >= -12 && parsed.deck.replayGainUntaggedPreamp <= 12) {
-        base.deck.replayGainUntaggedPreamp = parsed.deck.replayGainUntaggedPreamp;
-      }
-      if (typeof parsed.deck.replayGainPreventClip === 'boolean') base.deck.replayGainPreventClip = parsed.deck.replayGainPreventClip;
+      applyDeckPrefsPatch(base.deck, parsed.deck);
     }
   }
   windowState = base;
@@ -820,10 +780,9 @@ try:
 except Exception:
     pass
 `;
-    const pyBin = process.platform === 'win32' ? 'py' : 'python3';
-    const pyArgs = process.platform === 'win32' ? ['-3', '-c', pyCode, audioPath] : ['-c', pyCode, audioPath];
+    const py = resolveMainPython();
     const cp = require('child_process');
-    cp.execFile(pyBin, pyArgs, { maxBuffer: 18 * 1024 * 1024, timeout: 6000 }, (err, stdout) => {
+    cp.execFile(py.cmd, [...py.args, '-c', pyCode, audioPath], { maxBuffer: 18 * 1024 * 1024, timeout: 6000, windowsHide: true }, (err, stdout) => {
       if (err || !stdout) return resolve(null);
       try {
         const parsed = JSON.parse(stdout);
@@ -1867,28 +1826,55 @@ async function refreshBandcampStreams(releaseUrl) {
 // -----------------------------------------------------------------------------
 // projectM & PipeWire detection and process management
 // -----------------------------------------------------------------------------
+function isExecutableFile(filePath) {
+  try {
+    if (!fs.statSync(filePath).isFile()) return false;
+    if (process.platform !== 'win32') fs.accessSync(filePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function findExecutable(names) {
   const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
-  const extraDirs = ['/usr/local/bin', '/usr/bin', path.join(app.getPath('home'), '.local/bin')];
+  const home = app.getPath('home');
+  let extraDirs = [];
+  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || '';
+    const programFiles = process.env.ProgramFiles || process.env.PROGRAMFILES || 'C:\\Program Files';
+    const programData = process.env.ProgramData || 'C:\\ProgramData';
+    extraDirs = [
+      ...(localAppData ? [path.join(localAppData, 'Microsoft', 'WinGet', 'Links')] : []),
+      'C:\\ffmpeg\\bin',
+      path.join(programFiles, 'ffmpeg', 'bin'),
+      path.join(home, 'scoop', 'shims'),
+      path.join(programData, 'chocolatey', 'bin'),
+      ...(localAppData ? [path.join(localAppData, 'Programs', 'projectM')] : [])
+    ];
+  } else if (process.platform === 'darwin') {
+    extraDirs = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', path.join(home, '.local/bin')];
+  } else {
+    extraDirs = ['/usr/local/bin', '/usr/bin', path.join(home, '.local/bin')];
+  }
   const allDirs = [...new Set([...pathDirs, ...extraDirs])];
+  const suffixes = process.platform === 'win32' ? ['', '.exe', '.cmd', '.bat'] : [''];
 
   for (const name of names) {
     if (!name) continue;
     if (path.isAbsolute(name)) {
-      try {
-        fs.accessSync(name, fs.constants.X_OK);
-        return name;
-      } catch {
-        continue;
+      if (isExecutableFile(name)) return name;
+      if (process.platform === 'win32') {
+        for (const ext of suffixes.slice(1)) {
+          if (isExecutableFile(name + ext)) return name + ext;
+        }
       }
+      continue;
     }
     for (const dir of allDirs) {
-      const candidate = path.join(dir, name);
-      try {
-        fs.accessSync(candidate, fs.constants.X_OK);
-        return candidate;
-      } catch {
-        // keep looking
+      for (const ext of suffixes) {
+        const candidate = path.join(dir, name + ext);
+        if (isExecutableFile(candidate)) return candidate;
       }
     }
   }
@@ -1904,6 +1890,17 @@ function findPresetDir() {
     path.join(home, 'Music/projectM/presets'),
     path.join(home, '.projectM/presets')
   ];
+  if (process.platform === 'win32') {
+    if (process.env.APPDATA) candidates.unshift(path.join(process.env.APPDATA, 'projectM', 'presets'));
+    if (process.env.LOCALAPPDATA) candidates.unshift(path.join(process.env.LOCALAPPDATA, 'projectM', 'presets'));
+    const programFiles = process.env.ProgramFiles || process.env.PROGRAMFILES;
+    if (programFiles) candidates.push(path.join(programFiles, 'projectM', 'presets'));
+  } else if (process.platform === 'darwin') {
+    candidates.unshift(
+      path.join(home, 'Library', 'Application Support', 'projectM', 'presets'),
+      '/opt/homebrew/share/projectM/presets'
+    );
+  }
   for (const dir of candidates) {
     try {
       if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) return dir;
@@ -1963,18 +1960,35 @@ function isFlatpakInstalled(appId) {
 function detectProjectMTarget() {
   const home = app.getPath('home');
 
+  // 0. Prefer OmniDeck's controlled native libprojectM 4.x host when built
+  const controlledHost = findExecutable([
+    path.join(home, '.local/bin/omnideck-projectm-host'),
+    path.join(home, '.local/opt/projectm/bin/omnideck-projectm-host')
+  ]);
+  const isDefaultOrProjectMSDL = !settings.projectmBin || /projectMSDL$|omnideck-projectm-host$/.test(settings.projectmBin);
+  if (controlledHost && isDefaultOrProjectMSDL) {
+    return {
+      kind: 'binary',
+      bin: controlledHost,
+      label: controlledHost,
+      source: '4.x Controlled Host',
+      controlled: true
+    };
+  }
+
   // 1. User-configured binary or flatpak:<appId>
   if (settings.projectmBin) {
     if (settings.projectmBin.startsWith('flatpak:')) {
       const appId = settings.projectmBin.slice('flatpak:'.length).trim();
       if (appId && findExecutable(['flatpak']) && isFlatpakInstalled(appId)) {
-        return { kind: 'flatpak', appId, bin: 'flatpak', label: `Flatpak (${appId})`, source: 'Flatpak' };
+        return { kind: 'flatpak', appId, bin: 'flatpak', label: `Flatpak (${appId})`, source: 'Flatpak', controlled: false };
       }
     } else {
       const custom = findExecutable([settings.projectmBin]);
       if (custom) {
-        const isBuild4 = custom.includes('.local/opt/projectm') || custom.endsWith('/projectMSDL');
-        return { kind: 'binary', bin: custom, label: custom, source: isBuild4 ? '4.x Local' : 'Custom' };
+        const isControlled = custom.endsWith('/omnideck-projectm-host');
+        const isBuild4 = custom.includes('.local/opt/projectm') || custom.endsWith('/projectMSDL') || isControlled;
+        return { kind: 'binary', bin: custom, label: custom, source: isControlled ? '4.x Controlled Host' : (isBuild4 ? '4.x Local' : 'Custom'), controlled: isControlled };
       }
     }
   }
@@ -2314,8 +2328,11 @@ function startProjectMWatchdog() {
 
 function getProjectMStatus() {
   const target = detectProjectMTarget();
+  const running = Boolean(projectmProc && projectmProc.exitCode === null && !projectmProc.killed);
   return {
-    running: Boolean(projectmProc && projectmProc.exitCode === null && !projectmProc.killed),
+    running,
+    controlled: Boolean(running ? projectmControlled : target?.controlled),
+    liveState: running ? projectmLiveState : null,
     installing: Boolean(projectmInstalling),
     installMode: projectmInstallMode,
     binary: target ? target.label : '',
@@ -2327,6 +2344,53 @@ function getProjectMStatus() {
     hasDnf: Boolean(findExecutable(['dnf'])),
     loopback: { ...projectmLoopback }
   };
+}
+
+function sendProjectMCommand(payload) {
+  if (!projectmProc || projectmProc.exitCode !== null || projectmProc.killed || !projectmControlled) {
+    return { ok: false, error: 'Controlled projectM host is not running.' };
+  }
+  if (!projectmProc.stdin || !projectmProc.stdin.writable) {
+    return { ok: false, error: 'projectM control pipe is closed.' };
+  }
+  try {
+    projectmProc.stdin.write(`${JSON.stringify(payload || {})}\n`);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+}
+
+function listProjectMPresets(force = false) {
+  const dir = findPresetDir();
+  if (!dir || !fs.existsSync(dir)) return { ok: true, dir: dir || '', presets: [] };
+  const now = Date.now();
+  if (!force && projectmPresetCache.dir === dir && now - projectmPresetCache.scannedAt < 30000) {
+    return { ok: true, dir, presets: projectmPresetCache.presets };
+  }
+  const presets = [];
+  const walk = (cur) => {
+    let entries = [];
+    try { entries = fs.readdirSync(cur, { withFileTypes: true }); } catch { return; }
+    for (const ent of entries) {
+      if (ent.name.startsWith('.')) continue;
+      const full = path.join(cur, ent.name);
+      if (ent.isDirectory()) {
+        if (presets.length < 15000) walk(full);
+      } else if (ent.isFile() && ent.name.toLowerCase().endsWith('.milk')) {
+        const rel = path.relative(dir, full);
+        presets.push({
+          name: ent.name.slice(0, -5),
+          rel,
+          path: full
+        });
+      }
+    }
+  };
+  walk(dir);
+  presets.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  projectmPresetCache = { dir, presets, scannedAt: now };
+  return { ok: true, dir, presets };
 }
 
 function emitProjectMStatus() {
@@ -2341,6 +2405,9 @@ function emitProjectMStatus() {
 function stopProjectM() {
   if (projectmProc && projectmProc.exitCode === null && !projectmProc.killed) {
     try {
+      if (projectmControlled && projectmProc.stdin && projectmProc.stdin.writable) {
+        try { projectmProc.stdin.write('{"cmd":"quit"}\n'); } catch {}
+      }
       if (projectmBinaryInUse.startsWith('flatpak:')) {
         const appId = projectmBinaryInUse.slice('flatpak:'.length);
         const flatpakBin = findExecutable(['flatpak']);
@@ -2353,6 +2420,8 @@ function stopProjectM() {
   }
   projectmProc = null;
   projectmBinaryInUse = '';
+  projectmControlled = false;
+  projectmLiveState = null;
   stopProjectMWatchdog();
 }
 
@@ -2536,6 +2605,22 @@ function toggleProjectM() {
 
   const target = detectProjectMTarget();
   if (!target) {
+    if (process.platform !== 'linux') {
+      dialog.showMessageBox(getDialogParent(), {
+        type: 'info',
+        title: 'projectM Visualizer',
+        message: 'No external projectM binary was detected.',
+        detail:
+          'Tip: Open the built-in MilkDrop panel in OmniDeck Studio for zero-setup WebGL2 MilkDrop 2 visuals, ' +
+          'or select a local projectM executable.',
+        buttons: ['Select Binary…', 'Cancel'],
+        defaultId: 0,
+        cancelId: 1
+      }).then(async (res) => {
+        if (res.response === 0) await pickProjectMBinary();
+      });
+      return getProjectMStatus();
+    }
     dialog.showMessageBox(getDialogParent(), {
       type: 'info',
       title: 'Install projectM Visualizer',
@@ -2588,7 +2673,7 @@ function toggleProjectM() {
 
   try {
     const spawnEnv = { ...process.env };
-    if (!spawnEnv.PULSE_SOURCE) {
+    if (process.platform === 'linux' && !spawnEnv.PULSE_SOURCE) {
       try {
         const { execFileSync } = require('node:child_process');
         const defaultSink = execFileSync('pactl', ['get-default-sink'], {
@@ -2603,14 +2688,50 @@ function toggleProjectM() {
         // pactl unavailable; fall back to default audio routing
       }
     }
-    const child = spawn(spawnCmd, spawnArgs, { stdio: 'ignore', env: spawnEnv });
+    const isControlled = Boolean(target.controlled);
+    const titleArg = (isControlled && desktopState?.title)
+      ? ['--title', desktopState.artist ? `${desktopState.artist} — ${desktopState.title}` : desktopState.title]
+      : [];
+    const child = spawn(spawnCmd, [...spawnArgs, ...titleArg], {
+      stdio: isControlled ? ['pipe', 'pipe', 'ignore'] : 'ignore',
+      env: spawnEnv,
+      windowsHide: isControlled
+    });
     projectmProc = child;
     projectmBinaryInUse = activeKey;
+    projectmControlled = isControlled;
+    projectmLiveState = null;
+
+    if (isControlled && child.stdout) {
+      let stdoutBuf = '';
+      child.stdout.on('data', (chunk) => {
+        stdoutBuf += chunk.toString('utf8');
+        let nl = stdoutBuf.indexOf('\n');
+        while (nl >= 0) {
+          const line = stdoutBuf.slice(0, nl).trim();
+          stdoutBuf = stdoutBuf.slice(nl + 1);
+          if (line.startsWith('{')) {
+            try {
+              const msg = JSON.parse(line);
+              if (msg && msg.event === 'state') {
+                projectmLiveState = msg;
+                if (deckWindow && !deckWindow.isDestroyed()) {
+                  deckWindow.webContents.send('deck:projectm-state', msg);
+                }
+              }
+            } catch {}
+          }
+          nl = stdoutBuf.indexOf('\n');
+        }
+      });
+    }
 
     child.on('exit', () => {
       if (projectmProc === child) {
         projectmProc = null;
         projectmBinaryInUse = '';
+        projectmControlled = false;
+        projectmLiveState = null;
         stopProjectMWatchdog();
         emitProjectMStatus();
       }
@@ -2620,6 +2741,8 @@ function toggleProjectM() {
       if (projectmProc === child) {
         projectmProc = null;
         projectmBinaryInUse = '';
+        projectmControlled = false;
+        projectmLiveState = null;
         emitProjectMStatus();
       }
       dialog.showMessageBox(getDialogParent(), {
@@ -2644,11 +2767,18 @@ function toggleProjectM() {
 }
 
 async function pickProjectMBinary() {
-  const res = await dialog.showOpenDialog(getDialogParent(), {
+  const opts = {
     title: 'Select projectM Executable',
-    defaultPath: '/usr/local/bin',
+    defaultPath: process.platform === 'linux' ? '/usr/local/bin' : app.getPath('home'),
     properties: ['openFile']
-  });
+  };
+  if (process.platform === 'win32') {
+    opts.filters = [
+      { name: 'Executables', extensions: ['exe'] },
+      { name: 'All Files', extensions: ['*'] }
+    ];
+  }
+  const res = await dialog.showOpenDialog(getDialogParent(), opts);
   if (res.canceled || !res.filePaths.length) return getProjectMStatus();
   settings.projectmBin = res.filePaths[0];
   saveSettings();
@@ -2661,16 +2791,6 @@ function openQpwgraph() {
   try {
     const child = spawn(bin, [], { stdio: 'ignore', detached: true });
     child.unref();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function checkButterchurnAvailable() {
-  try {
-    require.resolve('butterchurn');
-    require.resolve('butterchurn-presets');
     return true;
   } catch {
     return false;
@@ -3215,30 +3335,34 @@ function updateTrayMenu() {
         },
         { type: 'separator' },
         {
-          label: 'Install / Setup projectM',
+          label: process.platform === 'linux' ? 'Install / Setup projectM' : 'projectM Visualizer Setup',
           submenu: [
-            {
-              label: 'Build libprojectM 4.x + Presets (Konsole)…',
-              enabled: !pmStatus.installing,
-              click: () => installProjectM('build4')
-            },
-            {
-              label: 'Quick Install Nobara RPM (projectM-pulseaudio)…',
-              enabled: !pmStatus.installing && pmStatus.hasDnf,
-              click: async () => {
-                const out = await installProjectM('rpm');
-                if (out.ok) toggleProjectM();
-              }
-            },
-            {
-              label: 'Install Flatpak (net.sourceforge.projectM, No Root)…',
-              enabled: !pmStatus.installing && pmStatus.hasFlatpak,
-              click: async () => {
-                const out = await installProjectM('flatpak');
-                if (out.ok) toggleProjectM();
-              }
-            },
-            { type: 'separator' },
+            ...(process.platform === 'linux'
+              ? [
+                  {
+                    label: 'Build libprojectM 4.x + Presets (Konsole)…',
+                    enabled: !pmStatus.installing,
+                    click: () => installProjectM('build4')
+                  },
+                  {
+                    label: 'Quick Install Nobara RPM (projectM-pulseaudio)…',
+                    enabled: !pmStatus.installing && pmStatus.hasDnf,
+                    click: async () => {
+                      const out = await installProjectM('rpm');
+                      if (out.ok) toggleProjectM();
+                    }
+                  },
+                  {
+                    label: 'Install Flatpak (net.sourceforge.projectM, No Root)…',
+                    enabled: !pmStatus.installing && pmStatus.hasFlatpak,
+                    click: async () => {
+                      const out = await installProjectM('flatpak');
+                      if (out.ok) toggleProjectM();
+                    }
+                  },
+                  { type: 'separator' }
+                ]
+              : []),
             {
               label: 'Select projectM Executable…',
               click: () => pickProjectMBinary()
@@ -3514,6 +3638,7 @@ function registerIpc() {
       }
     }
 
+    const prevTrackSig = `${desktopState.artist}::${desktopState.title}`;
     desktopState = {
       hasTrack: Boolean(info.hasTrack),
       isPlaying: Boolean(info.isPlaying),
@@ -3521,6 +3646,11 @@ function registerIpc() {
       title: String(info.title || ''),
       artist: String(info.artist || '')
     };
+    const nextTrackSig = `${desktopState.artist}::${desktopState.title}`;
+    if (projectmControlled && projectmProc && nextTrackSig !== prevTrackSig && desktopState.title) {
+      const label = desktopState.artist ? `${desktopState.artist} — ${desktopState.title}` : desktopState.title;
+      sendProjectMCommand({ cmd: 'title', text: label });
+    }
 
     syncPowerSaveBlocker();
     maybeNotifyTrackChange();
@@ -3626,8 +3756,7 @@ function registerIpc() {
     settings,
     deckPrefs: windowState.deck,
     projectm: getProjectMStatus(),
-    scriptVersion: resolveUserscriptInfo()?.version || '1.6.1',
-    butterchurnAvailable: checkButterchurnAvailable()
+    scriptVersion: resolveUserscriptInfo()?.version || '1.6.1'
   }));
 
   ipcMain.on('deck:minimize', () => {
@@ -3678,58 +3807,7 @@ function registerIpc() {
 
   ipcMain.on('deck:save-prefs', (_event, patch) => {
     if (!patch || typeof patch !== 'object') return;
-    if (typeof patch.eqOpen === 'boolean') windowState.deck.eqOpen = patch.eqOpen;
-    if (typeof patch.queueOpen === 'boolean') windowState.deck.queueOpen = patch.queueOpen;
-    if (typeof patch.analysisOpen === 'boolean') windowState.deck.analysisOpen = patch.analysisOpen;
-    if (typeof patch.analysisPeakHold === 'boolean') windowState.deck.analysisPeakHold = patch.analysisPeakHold;
-    if (typeof patch.analysisSmoothing === 'number' && Number.isFinite(patch.analysisSmoothing)) {
-      windowState.deck.analysisSmoothing = Math.max(0, Math.min(0.95, patch.analysisSmoothing));
-    }
-    if (typeof patch.autoDjTempoMatch === 'number' && Number.isFinite(patch.autoDjTempoMatch)) {
-      windowState.deck.autoDjTempoMatch = Math.max(0, Math.min(1, patch.autoDjTempoMatch));
-    }
-    if (typeof patch.autoDjHarmonicMatch === 'number' && Number.isFinite(patch.autoDjHarmonicMatch)) {
-      windowState.deck.autoDjHarmonicMatch = Math.max(0, Math.min(1, patch.autoDjHarmonicMatch));
-    }
-    if (typeof patch.autoAnalyzeOnPlay === 'boolean') windowState.deck.autoAnalyzeOnPlay = patch.autoAnalyzeOnPlay;
-    if (['auto', 'low', 'balanced', 'high'].includes(patch.performanceProfile)) windowState.deck.performanceProfile = patch.performanceProfile;
-    if (typeof patch.autoDjTrackCooldownHours === 'number' && Number.isFinite(patch.autoDjTrackCooldownHours)) {
-      windowState.deck.autoDjTrackCooldownHours = Math.max(0, Math.min(720, Math.round(patch.autoDjTrackCooldownHours)));
-    }
-    if (typeof patch.autoAnalyzeOnLoad === 'boolean') windowState.deck.autoAnalyzeOnLoad = patch.autoAnalyzeOnLoad;
-    if (typeof patch.autoAnalyzeDR === 'boolean') windowState.deck.autoAnalyzeDR = patch.autoAnalyzeDR;
-    if (typeof patch.autoAnalyzeBpmKey === 'boolean') windowState.deck.autoAnalyzeBpmKey = patch.autoAnalyzeBpmKey;
-    if (typeof patch.autoAnalyzeSpectrum === 'boolean') windowState.deck.autoAnalyzeSpectrum = patch.autoAnalyzeSpectrum;
-    if (typeof patch.autoAnalyzeDelaySec === 'number' && Number.isFinite(patch.autoAnalyzeDelaySec)) {
-      windowState.deck.autoAnalyzeDelaySec = Math.max(1, Math.min(120, Math.round(patch.autoAnalyzeDelaySec)));
-    }
-    if (['spectrum', 'mirror', 'scope', 'butterchurn', 'off'].includes(patch.vizMode)) {
-      windowState.deck.vizMode = patch.vizMode;
-    }
-    if (typeof patch.peakHold === 'boolean') windowState.deck.peakHold = patch.peakHold;
-    if (typeof patch.adaptiveAccent === 'boolean') windowState.deck.adaptiveAccent = patch.adaptiveAccent;
-    if (['sync-browser', 'accent-only', 'static'].includes(patch.themeMode)) windowState.deck.themeMode = patch.themeMode;
-    if (typeof patch.themePreset === 'string' && patch.themePreset.trim()) windowState.deck.themePreset = patch.themePreset.trim();
-    if (typeof patch.themeLocked === 'boolean') windowState.deck.themeLocked = patch.themeLocked;
-    if (typeof patch.exclusiveAudioSync === 'boolean') windowState.deck.exclusiveAudioSync = patch.exclusiveAudioSync;
-    if (typeof patch.libraryOpen === 'boolean') windowState.deck.libraryOpen = patch.libraryOpen;
-    if (typeof patch.libraryHeight === 'number' && patch.libraryHeight >= 160 && patch.libraryHeight <= 1200) {
-      windowState.deck.libraryHeight = Math.round(patch.libraryHeight);
-    }
-    if (typeof patch.libraryView === 'string') windowState.deck.libraryView = patch.libraryView;
-    if (typeof patch.libraryArtist === 'string') windowState.deck.libraryArtist = patch.libraryArtist;
-    if (typeof patch.libraryAlbum === 'string') windowState.deck.libraryAlbum = patch.libraryAlbum;
-    if (typeof patch.librarySearch === 'string') windowState.deck.librarySearch = patch.librarySearch;
-    if (typeof patch.rememberLibrarySelection === 'boolean') windowState.deck.rememberLibrarySelection = patch.rememberLibrarySelection;
-    if (typeof patch.audioSinkId === 'string') windowState.deck.audioSinkId = patch.audioSinkId;
-    if (['off', 'track', 'album'].includes(patch.replayGainMode)) windowState.deck.replayGainMode = patch.replayGainMode;
-    if (typeof patch.replayGainPreamp === 'number' && patch.replayGainPreamp >= -12 && patch.replayGainPreamp <= 12) {
-      windowState.deck.replayGainPreamp = patch.replayGainPreamp;
-    }
-    if (typeof patch.replayGainUntaggedPreamp === 'number' && patch.replayGainUntaggedPreamp >= -12 && patch.replayGainUntaggedPreamp <= 12) {
-      windowState.deck.replayGainUntaggedPreamp = patch.replayGainUntaggedPreamp;
-    }
-    if (typeof patch.replayGainPreventClip === 'boolean') windowState.deck.replayGainPreventClip = patch.replayGainPreventClip;
+    applyDeckPrefsPatch(windowState.deck, patch);
     scheduleWindowStateSave();
   });
 
@@ -4310,8 +4388,8 @@ ipcMain.handle('deck:get-app-update', () => {
   // --- Lyrics, Winamp .wsz Skin, and Winamp .eqf EQ Preset Handlers ---
   const runPyJson = (script, args = []) => new Promise((resolve, reject) => {
     const { execFile } = require('node:child_process');
-    const pyBin = process.platform === 'win32' ? 'python' : 'python3';
-    execFile(pyBin, ['-c', script, ...args], { maxBuffer: 8 * 1024 * 1024, timeout: 10000 }, (err, stdout, stderr) => {
+    const py = resolveMainPython();
+    execFile(py.cmd, [...py.args, '-c', script, ...args], { maxBuffer: 8 * 1024 * 1024, timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
       if (err) return reject(new Error(stderr || err.message));
       try { resolve(JSON.parse(stdout || '{}')); }
       catch (e) { reject(new Error(`Invalid JSON from python: ${e.message}`)); }
@@ -4801,8 +4879,8 @@ ipcMain.handle('deck:get-app-update', () => {
             '    print(json.dumps({"ok": False, "audioCount": 0}))'
           ].join('\n');
           const { execFile } = require('node:child_process');
-          const pyBin = process.platform === 'win32' ? 'python' : 'python3';
-          execFile(pyBin, ['-c', pyCheck, zipPath], { timeout: 8000 }, (err, stdout) => {
+          const py = resolveMainPython();
+          execFile(py.cmd, [...py.args, '-c', pyCheck, zipPath], { timeout: 8000, windowsHide: true }, (err, stdout) => {
             if (err) return;
             try {
               const info = JSON.parse(stdout || '{}');
@@ -4929,7 +5007,8 @@ ipcMain.handle('deck:get-app-update', () => {
     return false;
   });
   ipcMain.handle('deck:open-qpwgraph', () => openQpwgraph());
-  ipcMain.handle('deck:check-butterchurn', () => checkButterchurnAvailable());
+  ipcMain.handle('deck:projectm-command', (_e, payload) => sendProjectMCommand(payload));
+  ipcMain.handle('deck:projectm-list-presets', (_e, force) => listProjectMPresets(Boolean(force)));
   ipcMain.on('deck:check-updates', () => checkForUpdatesFromTray());
 }
 
@@ -4980,6 +5059,60 @@ app.on('second-instance', () => {
   focusPreferredWindow();
 });
 
+function setupMacApplicationMenu() {
+  if (process.platform !== 'darwin') return;
+  const template = [
+    {
+      label: app.name || 'OmniDeck Studio',
+      submenu: [
+        { role: 'about' },
+        { type: 'separator' },
+        { role: 'services' },
+        { type: 'separator' },
+        { role: 'hide' },
+        { role: 'hideOthers' },
+        { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' }
+      ]
+    },
+    {
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'pasteAndMatchStyle' },
+        { role: 'delete' },
+        { role: 'selectAll' }
+      ]
+    },
+    {
+      label: 'View',
+      submenu: [
+        { role: 'reload' },
+        { role: 'forceReload' },
+        { role: 'toggleDevTools' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' }
+      ]
+    },
+    {
+      label: 'Window',
+      submenu: [
+        { role: 'minimize' },
+        { role: 'zoom' },
+        { type: 'separator' },
+        { role: 'front' }
+      ]
+    }
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
 if (gotSingleLock) {
   app.whenReady().then(() => {
     loadStore();
@@ -4990,6 +5123,7 @@ if (gotSingleLock) {
     installBandcampCorsBypass();
     registerIpc();
     registerGlobalShortcuts();
+    setupMacApplicationMenu();
 
     console.log(
       `[Startup] Bandcamp Studio Deck v${app.getVersion()} (Electron ${process.versions.electron}, ` +
@@ -5190,6 +5324,20 @@ app.on('before-quit', () => {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+});
+
+app.on('activate', () => {
+  if (deckWindow && !deckWindow.isDestroyed()) {
+    if (deckWindow.isMinimized()) deckWindow.restore();
+    deckWindow.show();
+    deckWindow.focus();
+  } else if (mainWindow && !mainWindow.isDestroyed() && !settings.openDeckOnStart) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  } else {
+    createDeckWindow();
+  }
 });
 
 app.on('window-all-closed', () => {

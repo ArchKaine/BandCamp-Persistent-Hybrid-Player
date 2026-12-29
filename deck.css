@@ -3,6 +3,7 @@
  * ============================================================================ */
 
 :root {
+  color-scheme: dark;
   --bg-root: #0f1115;
   --bg-panel: #161920;
   --bg-elevated: #1e222b;
@@ -1698,6 +1699,7 @@ body.shaded .shade-bar {
 }
 
 :root[data-theme="bento-silver"] {
+  color-scheme: light;
   --bg-root: #d5dae0;
   --bg-panel: #e3e7ec;
   --bg-elevated: #eef1f5;
@@ -2084,12 +2086,25 @@ body.shaded .shade-bar {
 }
 #dsp-stop-after-btn.active,
 #dsp-sleep-btn.active,
-#dsp-crossfeed-btn.active,
-#dsp-mono-btn.active,
-#eq-import-autoeq-btn.active {
+#eq-xfade-bpm-btn.active {
   background: var(--accent-tint, rgba(29, 160, 195, 0.22));
   border-color: var(--accent-border, rgba(29, 160, 195, 0.6));
   color: var(--text, #edf0f5);
+}
+
+.bypass-badge {
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid rgba(245, 158, 11, 0.65);
+  color: #f59e0b;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+.bypass-badge:hover {
+  background: rgba(245, 158, 11, 0.32);
 }
 
 

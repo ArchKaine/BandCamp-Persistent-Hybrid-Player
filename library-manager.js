@@ -644,12 +644,26 @@ print(json.dumps(results))
 let cachedFfmpegCmd = null;
 function resolveFfmpegCommand() {
   if (cachedFfmpegCmd) return cachedFfmpegCmd;
-  const candidates = process.platform === 'darwin'
-    ? ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', 'ffmpeg']
-    : ['ffmpeg'];
+  const candidates = [];
+  if (process.platform === 'darwin') {
+    candidates.push('/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', 'ffmpeg');
+  } else if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || '';
+    const programFiles = process.env.ProgramFiles || process.env.PROGRAMFILES || 'C:\\Program Files';
+    const programData = process.env.ProgramData || 'C:\\ProgramData';
+    const userHome = process.env.USERPROFILE || require('os').homedir();
+    candidates.push('ffmpeg');
+    if (localAppData) candidates.push(path.join(localAppData, 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe'));
+    candidates.push('C:\\ffmpeg\\bin\\ffmpeg.exe');
+    candidates.push(path.join(programFiles, 'ffmpeg', 'bin', 'ffmpeg.exe'));
+    candidates.push(path.join(userHome, 'scoop', 'shims', 'ffmpeg.exe'));
+    candidates.push(path.join(programData, 'chocolatey', 'bin', 'ffmpeg.exe'));
+  } else {
+    candidates.push('ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg');
+  }
   for (const cmd of candidates) {
     try {
-      const r = spawnSync(cmd, ['-version'], { stdio: 'ignore', windowsHide: true });
+      const r = spawnSync(cmd, ['-version'], { stdio: 'ignore', windowsHide: true, timeout: 3000 });
       if (r.status === 0) {
         cachedFfmpegCmd = cmd;
         return cmd;
@@ -670,12 +684,7 @@ function _broadcastLibChannel(channel, payload) {
 }
 
 function _resolveAnalysisFfmpeg() {
-  if (process.platform === 'darwin') {
-    for (const p of ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg']) {
-      try { if (fs.existsSync(p)) return p; } catch {}
-    }
-  }
-  return 'ffmpeg';
+  return resolveFfmpegCommand();
 }
 
 function runFfmpegVolumedetect(ffmpegBin, filePath, filterChain) {
@@ -683,7 +692,7 @@ function runFfmpegVolumedetect(ffmpegBin, filePath, filterChain) {
     const args = ['-v', 'info', '-nostdin', '-i', filePath];
     if (filterChain) args.push('-af', filterChain);
     args.push('-f', 'null', '-');
-    const proc = spawn(ffmpegBin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const proc = spawn(ffmpegBin, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
     let err = '';
     proc.stderr.on('data', (d) => { err += d.toString(); });
     proc.on('error', (e) => resolve({ ok: false, error: e.message }));

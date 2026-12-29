@@ -28,7 +28,7 @@
         gap: 10px;
         flex-wrap: wrap;
         padding-bottom: 8px;
-        border-bottom: 1px solid rgba(255,255,255,0.08);
+        border-bottom: 1px solid var(--border, rgba(255,255,255,0.08));
       }
       .alab-track-info {
         min-width: 0;
@@ -68,7 +68,7 @@
       }
       .alab-sub {
         font-size: 11px;
-        opacity: 0.7;
+        color: var(--text-muted, #939cad);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -82,18 +82,18 @@
       }
       .alab-btn {
         padding: 4px 10px;
-        border-radius: 5px;
-        border: 1px solid rgba(255,255,255,0.16);
-        background: rgba(255,255,255,0.06);
-        color: inherit;
+        border-radius: var(--radius-sm, 5px);
+        border: 1px solid var(--border-strong, rgba(255,255,255,0.16));
+        background: var(--bg-elevated, rgba(255,255,255,0.06));
+        color: var(--text, inherit);
         font-size: 11px;
         font-weight: 600;
         cursor: pointer;
       }
-      .alab-btn:hover { background: rgba(255,255,255,0.13); }
+      .alab-btn:hover { background: var(--bg-hover, rgba(255,255,255,0.13)); }
       .alab-btn.primary {
-        border-color: rgba(56,189,248,0.5);
-        background: rgba(56,189,248,0.16);
+        border-color: var(--accent-border, rgba(56,189,248,0.5));
+        background: var(--accent-tint, rgba(56,189,248,0.16));
       }
       .alab-btn:disabled { opacity: 0.45; cursor: default; }
       .alab-grid {
@@ -102,9 +102,9 @@
         gap: 8px;
       }
       .alab-card {
-        background: rgba(0,0,0,0.24);
-        border: 1px solid rgba(255,255,255,0.08);
-        border-radius: 7px;
+        background: var(--bg-elevated, rgba(0,0,0,0.24));
+        border: 1px solid var(--border, rgba(255,255,255,0.08));
+        border-radius: var(--radius-md, 7px);
         padding: 9px 10px;
         display: flex;
         flex-direction: column;
@@ -114,7 +114,7 @@
         font-size: 10px;
         text-transform: uppercase;
         letter-spacing: 0.06em;
-        opacity: 0.65;
+        color: var(--text-muted, #939cad);
       }
       .alab-v {
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -144,9 +144,9 @@
         grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
         gap: 6px 12px;
         padding: 8px 10px;
-        border-radius: 7px;
-        background: rgba(0,0,0,0.2);
-        border: 1px solid rgba(255,255,255,0.07);
+        border-radius: var(--radius-md, 7px);
+        background: var(--bg-elevated, rgba(0,0,0,0.2));
+        border: 1px solid var(--border, rgba(255,255,255,0.07));
         font-size: 11px;
       }
       .alab-detail-row {
@@ -155,7 +155,7 @@
         min-width: 0;
       }
       .alab-detail-k {
-        opacity: 0.6;
+        color: var(--text-muted, #939cad);
         flex-shrink: 0;
       }
       .alab-detail-v {
@@ -164,9 +164,9 @@
         white-space: nowrap;
       }
       .alab-spec-box {
-        background: rgba(0,0,0,0.35);
-        border: 1px solid rgba(255,255,255,0.08);
-        border-radius: 7px;
+        background: var(--bg-inset, rgba(0,0,0,0.35));
+        border: 1px solid var(--border, rgba(255,255,255,0.08));
+        border-radius: var(--radius-md, 7px);
         padding: 8px;
         display: none;
         flex-direction: column;
@@ -338,7 +338,7 @@
         </div>
         <div class="alab-card">
           <div class="alab-k">Dynamic Range &amp; Tempo</div>
-          <div class="alab-v">${t.dr ? `DR${Math.round(Number(t.dr))}` : '—'}</div>
+          <div class="alab-v">${(t.drScore ?? t.dr) ? `DR${Math.round(Number(t.drScore ?? t.dr))}` : '—'}</div>
           <div class="alab-meta">BPM: ${fmt(t.bpm, '', 0)} • Key: ${esc(t.camelot || t.key || '—')}</div>
         </div>
         <div class="alab-card">
@@ -356,7 +356,7 @@
       detailsEl.innerHTML = `
         <div class="alab-detail-row"><span class="alab-detail-k">Genre:</span><span class="alab-detail-v" title="${esc(t.genre || '')}">${esc(t.genre || '—')}</span></div>
         <div class="alab-detail-row"><span class="alab-detail-k">ReplayGain:</span><span class="alab-detail-v">Trk ${rgTrack !== null ? fmt(rgTrack, ' dB', 2) : '—'} / Alb ${rgAlbum !== null ? fmt(rgAlbum, ' dB', 2) : '—'}</span></div>
-        <div class="alab-detail-row"><span class="alab-detail-k">Plays:</span><span class="alab-detail-v">${Number(t.plays || 0)} (Last: ${esc(lastPlayed)})</span></div>
+        <div class="alab-detail-row"><span class="alab-detail-k">Plays:</span><span class="alab-detail-v">${Number(t.playCount ?? t.plays ?? 0)} (Last: ${esc(lastPlayed)})</span></div>
         <div class="alab-detail-row"><span class="alab-detail-k">File:</span><span class="alab-detail-v" title="${esc(t.path || '')}">${esc(t.path || '—')}</span></div>
       `;
 
@@ -368,18 +368,40 @@
       );
     }
 
+    function getPlayingTrackKey() {
+      const cur = window.OmniDeckAutoDJ?.getState?.()?.currentTrack || null;
+      if (cur) return String(cur.localPath || cur.filePath || cur.path || `${cur.artist || ''}|${cur.title || ''}`);
+      return (document.getElementById('hero-title')?.textContent || '').trim();
+    }
+
     async function syncActiveTrack() {
       try {
         const snap = await window.deckBridge?.library?.getSnapshot?.();
         const tracks = Array.isArray(snap?.tracks) ? snap.tracks : [];
-        const domTitle = (document.getElementById('track-title')?.textContent || '').trim().toLowerCase();
-        const domArtist = (document.getElementById('track-artist')?.textContent || '').trim().toLowerCase();
+        const cur = window.OmniDeckAutoDJ?.getState?.()?.currentTrack || null;
+        const curPath = String(cur?.localPath || cur?.filePath || cur?.path || '').trim();
         let match = null;
-        if (domTitle) {
+        if (curPath) {
+          match = tracks.find((t) => t.path === curPath) || null;
+        }
+        if (!match && cur?.title) {
+          const ct = String(cur.title || '').trim().toLowerCase();
+          const ca = String(cur.artist || '').trim().toLowerCase();
           match = tracks.find((t) =>
-            (t.title || '').toLowerCase() === domTitle &&
-            (!domArtist || (t.artist || '').toLowerCase() === domArtist)
-          ) || tracks.find((t) => (t.title || '').toLowerCase() === domTitle);
+            (t.title || '').toLowerCase() === ct &&
+            (!ca || (t.artist || '').toLowerCase() === ca)
+          ) || tracks.find((t) => (t.title || '').toLowerCase() === ct) || null;
+        }
+        if (!match) {
+          const domTitle = (document.getElementById('hero-title')?.textContent || '').trim().toLowerCase();
+          const domSub = (document.getElementById('hero-sub')?.textContent || '').trim().toLowerCase();
+          const domArtist = domSub.split('•')[0].split('—')[0].trim();
+          if (domTitle) {
+            match = tracks.find((t) =>
+              (t.title || '').toLowerCase() === domTitle &&
+              (!domArtist || (t.artist || '').toLowerCase() === domArtist)
+            ) || tracks.find((t) => (t.title || '').toLowerCase() === domTitle) || null;
+          }
         }
         if (!match && tracks.length) {
           match = [...tracks].sort((a, b) => (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0))[0];
@@ -440,15 +462,32 @@
     window.addEventListener('omnideck:track-selected', onTrackSelected);
 
     // Live-follow playback changes while mounted
-    const titleNode = document.getElementById('track-title');
+    let lastPlayingKey = getPlayingTrackKey();
+    const onAutoDjUpdated = () => {
+      const nextKey = getPlayingTrackKey();
+      if (nextKey && nextKey !== lastPlayingKey) {
+        lastPlayingKey = nextKey;
+        syncActiveTrack();
+      }
+    };
+    window.addEventListener('omnideck:autodj-updated', onAutoDjUpdated);
+
+    const titleNode = document.getElementById('hero-title');
     let mo = null;
     if (titleNode) {
-      mo = new MutationObserver(() => { syncActiveTrack(); });
+      mo = new MutationObserver(() => {
+        const nextKey = getPlayingTrackKey();
+        if (nextKey && nextKey !== lastPlayingKey) {
+          lastPlayingKey = nextKey;
+          syncActiveTrack();
+        }
+      });
       mo.observe(titleNode, { childList: true, characterData: true, subtree: true });
     }
 
     container.__alabCleanup = () => {
       window.removeEventListener('omnideck:track-selected', onTrackSelected);
+      window.removeEventListener('omnideck:autodj-updated', onAutoDjUpdated);
       if (mo) { try { mo.disconnect(); } catch {} }
     };
 

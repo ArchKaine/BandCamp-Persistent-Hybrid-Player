@@ -571,137 +571,12 @@
             <span id="p-an-smooth-val" style="min-width:44px;text-align:right;">${Math.round(Number(dPrefs.analysisSmoothing ?? 0.72) * 100)}%</span>
           </div>
         </div>
-        <div class="prefs-section">
-          <div class="prefs-section-title">Headphone DSP &amp; Balance</div>
-          <label class="prefs-check">
-            <input type="checkbox" id="p-dsp-crossfeed" />
-            <span>Headphone Crossfeed (BS2B-style low-pass blend for hard-panned mixes)</span>
-          </label>
-          <label class="prefs-check">
-            <input type="checkbox" id="p-dsp-mono" />
-            <span>Mono Output (sum left &amp; right channels)</span>
-          </label>
-          <div class="prefs-row">
-            <span>Stereo Balance</span>
-            <input type="range" id="p-dsp-balance" min="-1" max="1" step="0.05" value="0" style="flex:1;max-width:200px;" />
-            <span id="p-dsp-balance-val" style="min-width:48px;text-align:right;">Center</span>
-            <button class="lib-btn" id="p-dsp-balance-center">Center</button>
-          </div>
-        </div>
-        <div class="prefs-section">
-          <div class="prefs-section-title">EQ Presets &amp; AutoEQ Profiles</div>
-          <div class="prefs-row" style="gap:6px;flex-wrap:wrap;">
-            <span style="min-width:96px;">AutoEQ (.txt)</span>
-            <span id="p-autoeq-status" class="prefs-hint" style="margin:0;flex:1;">None loaded</span>
-            <button class="lib-btn" id="p-autoeq-import">Load .txt…</button>
-            <button class="lib-btn" id="p-autoeq-clear" disabled>Clear</button>
-          </div>
-          <div class="prefs-row" style="margin-top:8px;gap:6px;flex-wrap:wrap;">
-            <button class="lib-btn" id="p-eq-import-eqf">Import .eqf…</button>
-            <button class="lib-btn" id="p-eq-winamp-repo">Winamp Pack (GitHub)</button>
-            <button class="lib-btn" id="p-eq-export-pack">Export Pack…</button>
-            <button class="lib-btn" id="p-eq-import-pack">Import Pack…</button>
-          </div>
-          <div class="prefs-hint">
-            Import EqualizerAPO / AutoEQ headphone profiles, classic Winamp .eqf / JSON packs, or back up your custom EQ presets.
-          </div>
-        </div>
       `;
 
       pane.querySelector('#p-exclusive-sync').addEventListener('change', (e) => {
         const val = Boolean(e.target.checked);
         if (hooks.updatePrefs) hooks.updatePrefs({ exclusiveAudioSync: val });
         setStatus(val ? 'Exclusive audio handoff enabled.' : 'Exclusive audio handoff disabled.');
-      });
-
-      // --- Headphone DSP & EQ Presets/Imports Wiring ---
-      const getDspApi = () => window.__deckDspApi;
-      const syncDspPrefsUi = () => {
-        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
-        const st = dspApi.getState();
-        const cfEl = pane.querySelector('#p-dsp-crossfeed');
-        const moEl = pane.querySelector('#p-dsp-mono');
-        const balEl = pane.querySelector('#p-dsp-balance');
-        const balVal = pane.querySelector('#p-dsp-balance-val');
-        const aeqSt = pane.querySelector('#p-autoeq-status');
-        const aeqClr = pane.querySelector('#p-autoeq-clear');
-        if (cfEl) cfEl.checked = Boolean(st.crossfeed);
-        if (moEl) moEl.checked = Boolean(st.mono);
-        if (balEl) balEl.value = String(st.balance || 0);
-        if (balVal) {
-          const b = Number(st.balance) || 0;
-          balVal.textContent = Math.abs(b) < 0.01 ? 'Center' : (b < 0 ? `L ${Math.round(Math.abs(b) * 100)}%` : `R ${Math.round(b * 100)}%`);
-        }
-        if (aeqSt) aeqSt.textContent = st.autoEq ? `${st.autoEq.name} (${st.autoEq.count} bands)` : 'None loaded';
-        if (aeqClr) aeqClr.disabled = !st.autoEq;
-      };
-      syncDspPrefsUi();
-
-      pane.querySelector('#p-dsp-crossfeed')?.addEventListener('change', (e) => {
-        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
-        dspApi.setCrossfeed(Boolean(e.target.checked));
-        syncDspPrefsUi();
-        setStatus(e.target.checked ? 'Headphone Crossfeed enabled.' : 'Headphone Crossfeed disabled.');
-      });
-      pane.querySelector('#p-dsp-mono')?.addEventListener('change', (e) => {
-        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
-        dspApi.setMono(Boolean(e.target.checked));
-        syncDspPrefsUi();
-        setStatus(e.target.checked ? 'Mono output enabled.' : 'Stereo output enabled.');
-      });
-      pane.querySelector('#p-dsp-balance')?.addEventListener('input', (e) => {
-        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
-        dspApi.setBalance(Number(e.target.value) || 0);
-        syncDspPrefsUi();
-      });
-      pane.querySelector('#p-dsp-balance-center')?.addEventListener('click', () => {
-        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
-        dspApi.setBalance(0);
-        syncDspPrefsUi();
-        setStatus('Stereo balance centered.');
-      });
-      pane.querySelector('#p-autoeq-import')?.addEventListener('click', async () => {
-        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
-        const res = await dspApi.importAutoEq();
-        if (res?.canceled) return;
-        syncDspPrefsUi();
-        setStatus(res?.ok ? `Loaded AutoEQ: ${res.name} (${res.count} bands).` : (res?.error || 'AutoEQ import failed.'));
-      });
-      pane.querySelector('#p-autoeq-clear')?.addEventListener('click', () => {
-        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
-        dspApi.clearAutoEq();
-        syncDspPrefsUi();
-        setStatus('AutoEQ profile cleared.');
-      });
-      pane.querySelector('#p-eq-import-eqf')?.addEventListener('click', async () => {
-        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
-        await dspApi.importEqf();
-        setStatus('Processed .eqf preset import.');
-      });
-      pane.querySelector('#p-eq-winamp-repo')?.addEventListener('click', async (e) => {
-        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
-        const btn = e.currentTarget;
-        const prev = btn.textContent;
-        btn.disabled = true;
-        btn.textContent = 'Fetching…';
-        try {
-          const res = await dspApi.importWinampRepo();
-          setStatus(res?.ok ? `Imported ${res.count} classic Winamp EQ presets.` : (res?.error || 'Winamp Pack import failed.'));
-        } finally {
-          btn.textContent = prev;
-          btn.disabled = false;
-        }
-      });
-      pane.querySelector('#p-eq-export-pack')?.addEventListener('click', async () => {
-        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
-        const res = await dspApi.exportEqPack();
-        if (res?.ok) setStatus('Exported EQ preset pack.');
-      });
-      pane.querySelector('#p-eq-import-pack')?.addEventListener('click', async () => {
-        const dspApi = getDspApi(); if (!dspApi) { setStatus('Audio DSP bridge not ready.'); return; }
-        const res = await dspApi.importEqPack();
-        if (res?.canceled) return;
-        setStatus(res?.ok ? `Imported ${res.count} EQ preset(s) from pack.` : (res?.error || 'EQ pack import failed.'));
       });
 
       async function populateSinks() {
@@ -910,8 +785,8 @@
           </label>
         </div>
         <div class="prefs-section">
-          <div class="prefs-section-title">projectM &amp; PipeWire</div>
-          <div class="prefs-hint">Status: <b>${esc(pmStatus.running ? 'Running' : (pmStatus.available ? 'Detected' : 'Not detected'))}</b>${pmStatus.binaryPath ? ` (${esc(pmStatus.binaryPath)})` : ''}</div>
+          <div class="prefs-section-title">${bridge.platform === 'linux' ? 'projectM &amp; PipeWire' : 'projectM Visualizer'}</div>
+          <div class="prefs-hint">Status: <b>${esc(pmStatus.running ? 'Running' : ((pmStatus.binary || pmStatus.activeBinary || pmStatus.available) ? 'Detected' : 'Not detected'))}</b>${(pmStatus.activeBinary || pmStatus.binary || pmStatus.binaryPath) ? ` (${esc(pmStatus.activeBinary || pmStatus.binary || pmStatus.binaryPath)})` : ''}</div>
           <div class="prefs-row">
             <button class="lib-tab active" id="p-pm-toggle">${pmStatus.running ? 'Close projectM' : 'Launch projectM'}</button>
             <button class="lib-btn" id="p-pm-rescan">Rescan</button>
@@ -946,9 +821,9 @@
     }
 
     if (activeTab === 'desktop') {
-      const sleepKey = 'preventSleep' in desktopSettings ? 'preventSleep' : 'preventSleepWhilePlaying';
-      const notifKey = 'notifications' in desktopSettings ? 'notifications' : 'trackNotifications';
-      const scKey = 'globalShortcuts' in desktopSettings ? 'globalShortcuts' : 'enableGlobalShortcuts';
+      const sleepKey = 'preventSuspend';
+      const notifKey = 'notifyOnTrackChange';
+      const scKey = 'globalShortcutsEnabled';
       pane.innerHTML = `
         <div class="prefs-section">
           <div class="prefs-section-title">Desktop Integration</div>
@@ -1046,6 +921,24 @@
             </div>
             <input type="file" id="p-conv-file" accept=".wav,.flac,.ogg,.mp3,.m4a,.aiff" hidden />
           </div>
+
+          <div class="prefs-section">
+            <h4>EQ Presets &amp; AutoEQ Profiles</h4>
+            <div class="prefs-row" style="gap:6px;flex-wrap:wrap;">
+              <span style="min-width:96px;">AutoEQ (.txt)</span>
+              <span id="p-autoeq-status" class="prefs-hint" style="margin:0;flex:1;">${st.autoEqName ? esc(st.autoEqName) : 'None loaded'}</span>
+              <button class="lib-btn" id="p-autoeq-import">Load .txt…</button>
+              <button class="lib-btn" id="p-autoeq-clear" ${st.autoEqName ? '' : 'disabled'}>Clear</button>
+            </div>
+            <div class="prefs-row" style="margin-top:8px;gap:6px;flex-wrap:wrap;">
+              <button class="lib-btn" id="p-eq-import-eqf">Import .eqf…</button>
+              <button class="lib-btn" id="p-eq-export-pack">Export Pack…</button>
+              <button class="lib-btn" id="p-eq-import-pack">Import Pack…</button>
+            </div>
+            <div class="prefs-hint">
+              Import EqualizerAPO / AutoEQ headphone profiles, classic Winamp .eqf presets, or back up your custom EQ preset pack.
+            </div>
+          </div>
         `;
 
         pane.querySelector('#p-open-dsprack').addEventListener('click', () => {
@@ -1067,11 +960,19 @@
         });
         pane.querySelector('#p-dsp-cf').addEventListener('change', (e) => {
           dspApi.setModule('crossfeed', e.target.checked);
-          setStatus('Crossfeed updated.');
+          if (e.target.checked) {
+            const mo = pane.querySelector('#p-dsp-mono');
+            if (mo) mo.checked = false;
+          }
+          setStatus(e.target.checked ? 'Headphone Crossfeed enabled.' : 'Headphone Crossfeed disabled.');
         });
         pane.querySelector('#p-dsp-mono').addEventListener('change', (e) => {
           dspApi.setModule('mono', e.target.checked);
-          setStatus('Mono sum updated.');
+          if (e.target.checked) {
+            const cf = pane.querySelector('#p-dsp-cf');
+            if (cf) cf.checked = false;
+          }
+          setStatus(e.target.checked ? 'Mono output enabled.' : 'Stereo output enabled.');
         });
         const balSlider = pane.querySelector('#p-dsp-bal');
         const balVal = pane.querySelector('#p-dsp-bal-val');
@@ -1111,6 +1012,45 @@
         mixSlider.addEventListener('input', () => {
           mixVal.textContent = `${mixSlider.value}%`;
           dspApi.setModule('convolverMix', Number(mixSlider.value) / 100);
+        });
+
+        const eqApi = window.__deckDspApi;
+        const syncAutoEqRow = () => {
+          const est = eqApi?.getState?.();
+          const aeqSt = pane.querySelector('#p-autoeq-status');
+          const aeqClr = pane.querySelector('#p-autoeq-clear');
+          if (aeqSt) aeqSt.textContent = est?.autoEq ? `${est.autoEq.name} (${est.autoEq.count} bands)` : 'None loaded';
+          if (aeqClr) aeqClr.disabled = !est?.autoEq;
+        };
+        syncAutoEqRow();
+        pane.querySelector('#p-autoeq-import')?.addEventListener('click', async () => {
+          if (!eqApi) return;
+          const res = await eqApi.importAutoEq();
+          if (res?.canceled) return;
+          syncAutoEqRow();
+          setStatus(res?.ok ? `Loaded AutoEQ: ${res.name} (${res.count} bands).` : (res?.error || 'AutoEQ import failed.'));
+        });
+        pane.querySelector('#p-autoeq-clear')?.addEventListener('click', () => {
+          if (!eqApi) return;
+          eqApi.clearAutoEq();
+          syncAutoEqRow();
+          setStatus('AutoEQ profile cleared.');
+        });
+        pane.querySelector('#p-eq-import-eqf')?.addEventListener('click', async () => {
+          if (!eqApi) return;
+          await eqApi.importEqf();
+          setStatus('Processed .eqf preset import.');
+        });
+        pane.querySelector('#p-eq-export-pack')?.addEventListener('click', async () => {
+          if (!eqApi) return;
+          const res = await eqApi.exportEqPack();
+          if (res?.ok) setStatus('Exported EQ preset pack.');
+        });
+        pane.querySelector('#p-eq-import-pack')?.addEventListener('click', async () => {
+          if (!eqApi) return;
+          const res = await eqApi.importEqPack();
+          if (res?.canceled) return;
+          setStatus(res?.ok ? `Imported ${res.count} EQ preset(s) from pack.` : (res?.error || 'EQ pack import failed.'));
         });
       }
     } else if (activeTab === 'plugins') {

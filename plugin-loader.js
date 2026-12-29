@@ -23,6 +23,9 @@
       for (const iid of entry.insertIds || []) {
         try { window.OmniDeckDSP?.unregisterInsert?.(iid); } catch {}
       }
+      for (const sid of entry.scorerIds || []) {
+        try { window.OmniDeckAutoDJ?.unregisterScorer?.(sid); } catch {}
+      }
       loadedPlugins.delete(id);
     }
     loadErrors.clear();
@@ -42,6 +45,7 @@
         Array.isArray(bundle.manifest?.panels) ? bundle.manifest.panels.map((p) => p?.id).filter(Boolean) : []
       );
       const registeredInsertIds = new Set();
+      const registeredScorerIds = new Set();
       const origRegister = window.OmniDeckPanels?.registerPanel;
       if (typeof origRegister === 'function') {
         window.OmniDeckPanels.registerPanel = (def) => {
@@ -56,6 +60,13 @@
           return origRegisterInsert.call(window.OmniDeckDSP, def);
         };
       }
+      const origRegisterScorer = window.OmniDeckAutoDJ?.registerScorer;
+      if (typeof origRegisterScorer === 'function') {
+        window.OmniDeckAutoDJ.registerScorer = (id, fn) => {
+          if (id) registeredScorerIds.add(String(id));
+          return origRegisterScorer.call(window.OmniDeckAutoDJ, id, fn);
+        };
+      }
 
       const restoreRegister = () => {
         if (typeof origRegister === 'function') {
@@ -63,6 +74,9 @@
         }
         if (typeof origRegisterInsert === 'function') {
           window.OmniDeckDSP.registerInsert = origRegisterInsert;
+        }
+        if (typeof origRegisterScorer === 'function') {
+          window.OmniDeckAutoDJ.registerScorer = origRegisterScorer;
         }
       };
 
@@ -104,6 +118,7 @@
             manifest: bundle.manifest,
             panelIds: [...registeredPanelIds],
             insertIds: [...registeredInsertIds],
+            scorerIds: [...registeredScorerIds],
             styleEl,
             scriptEl
           });

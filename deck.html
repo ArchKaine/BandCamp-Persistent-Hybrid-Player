@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self' bc-local: https://*.bcbits.com https://bcbits.com https://*.bandcamp.com https://bandcamp.com data: blob:; style-src 'self' 'unsafe-inline'; img-src 'self' bc-local: https: data: blob:; media-src 'self' bc-local: https: http: blob: data:; script-src 'self' blob:;" />
+        content="default-src 'self' bc-local: https://*.bcbits.com https://bcbits.com https://*.bandcamp.com https://bandcamp.com data: blob:; style-src 'self' 'unsafe-inline'; img-src 'self' bc-local: https: data: blob:; media-src 'self' bc-local: https: http: blob: data:; script-src 'self' blob: 'unsafe-eval';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>OmniDeck Studio</title>
   <link rel="stylesheet" href="deck.css" />
@@ -23,9 +23,11 @@
         <span class="brand-title">STUDIO DECK</span>
         <span class="badge source-badge" id="source-badge">IDLE</span>
         <span class="badge fmt-badge" id="fmt-badge" hidden></span>
+        <button class="badge bypass-badge no-drag" id="dsp-bypass-badge" hidden title="Master DSP Bypass is active (raw dry signal) — Click to re-engage EQ &amp; DSP">DSP BYPASSED</button>
       </div>
       <div class="tb-right no-drag">
         <button class="tb-btn tb-update-badge" id="tb-update-btn" hidden title="New OmniDeck Studio release available (Click to open · Shift+Click to dismiss)"></button>
+        <button class="tb-btn mono" id="tb-cmd-btn" title="Command Palette (Ctrl+K)">⌘K</button>
         <button class="tb-btn" id="tb-prefs-btn" title="Preferences (Ctrl+P)">⚙</button>
         <button class="tb-btn" id="tb-viz-btn" title="Visualizer &amp; projectM settings (Alt+V)">
           <span class="pm-dot" id="tb-pm-dot"></span>
@@ -202,6 +204,7 @@
             <button class="mini-pill" id="eq-del-preset-btn" title="Delete custom preset" hidden>Delete</button>
             <button class="mini-pill" id="eq-flat-btn">Flat</button>
             <label class="mini-pill" title="Crossfade duration between tracks (0 = gapless/cut)">XF <input id="eq-xfade-range" type="range" min="0" max="10" step="0.5" value="0" style="width:54px;vertical-align:middle;" /><span id="eq-xfade-val">0s</span></label>
+            <button class="mini-pill" id="eq-xfade-bpm-btn" title="BPM-Synced Crossfade: gently nudge incoming tempo (±6%) during crossfade &amp; shorten fade on BPM clash">BPM</button>
           </div>
         </div>
         <div class="eq-toolbar eq-shaper-bar" id="eq-shaper-bar" style="padding-top:0;gap:6px;flex-wrap:wrap;">
@@ -352,13 +355,16 @@
           <button class="secondary-btn sm" id="pop-qpwgraph" title="Open qpwgraph to route Bandcamp audio strictly into projectM">PipeWire Graph</button>
           <button class="secondary-btn sm" id="pop-pm-rebind" title="Verify and rebind projectM audio loopback now">Rebind Audio</button>
         </div>
-        <div class="pop-label" style="margin-top:2px;">Auto-Install (Nobara)</div>
-        <div class="pop-btn-row-3">
-          <button class="secondary-btn sm" id="pop-pm-build4" title="Build libprojectM 4.x + projectMSDL + Cream of the Crop presets in Konsole">Build 4.x</button>
-          <button class="secondary-btn sm" id="pop-pm-rpm" title="Quick install Fedora/Nobara projectM-pulseaudio (3.x) via Polkit">Quick RPM</button>
-          <button class="secondary-btn sm" id="pop-pm-flatpak" title="Install net.sourceforge.projectM from Flathub (3.x, no root)">Flatpak</button>
+        <div id="pop-pm-linux-install">
+          <div class="pop-label" style="margin-top:2px;">Auto-Install (Nobara)</div>
+          <div class="pop-btn-row-3">
+            <button class="secondary-btn sm" id="pop-pm-build4" title="Build libprojectM 4.x + projectMSDL + Cream of the Crop presets in Konsole">Build 4.x</button>
+            <button class="secondary-btn sm" id="pop-pm-rpm" title="Quick install Fedora/Nobara projectM-pulseaudio (3.x) via Polkit">Quick RPM</button>
+            <button class="secondary-btn sm" id="pop-pm-flatpak" title="Install net.sourceforge.projectM from Flathub (3.x, no root)">Flatpak</button>
+          </div>
+          <div class="pop-note">Auto-detects local 4.x builds, Steam's Linux projectM, system RPMs, and Flathub Flatpak.</div>
         </div>
-        <div class="pop-note">Auto-detects local 4.x builds, Steam's Linux projectM, system RPMs, and Flathub Flatpak.</div>
+        <div class="pop-note" id="pop-pm-crossplat-note" hidden>Tip: Open the <b>MilkDrop</b> panel for built-in WebGL2 visuals (no external install needed), or pick a local projectM executable above.</div>
       </div>
 
       <div class="pop-divider"></div>
@@ -369,7 +375,6 @@
           <button class="chip" data-viz="spectrum">Spectrum</button>
           <button class="chip" data-viz="mirror">Mirror</button>
           <button class="chip" data-viz="scope">Scope</button>
-          <button class="chip" data-viz="butterchurn" id="chip-butterchurn" hidden>Butterchurn</button>
           <button class="chip" data-viz="off">Off</button>
         </div>
         <label class="pop-check"><input type="checkbox" id="opt-peak-hold" /> Peak-hold bars</label>
@@ -509,6 +514,7 @@
       </div>
     </div>
 
+  <script src="autodj-core.js"></script>
   <script src="deck.js"></script>
   <script src="library-ui.js"></script>
   <script src="prefs-ui.js"></script>

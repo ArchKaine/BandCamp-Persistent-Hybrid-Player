@@ -2,12 +2,13 @@
   "name": "bandcamp-hybrid-desktop",
   "version": "5.0.0",
   "desktopName": "io.github.archkaine.BandcampPlayer.desktop",
-  "description": "OmniDeck Studio \u2014 cross-platform (Linux, Windows, macOS) frameless music player with 10-band EQ & DSP, Multi-Tab Queues, Winamp .wsz/.eqf import, Lyrics Drawer, Waveform Scrubber, Theater Mode, Media Library with ffmpeg transcoder, Regex tag cleanup, MusicBrainz auto-tagging, Offline Stats, projectM visualizer, and Bandcamp bridge",
+  "description": "OmniDeck Studio — cross-platform (Linux, Windows, macOS) frameless music player with 10-band EQ & DSP, Multi-Tab Queues, Winamp .wsz/.eqf import, Lyrics Drawer, Waveform Scrubber, Theater Mode, Media Library with ffmpeg transcoder, Regex tag cleanup, MusicBrainz auto-tagging, Offline Stats, projectM visualizer, and Bandcamp bridge",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "start:x11": "electron . --ozone-platform=x11",
-    "check": "node --check main.js && node --check db-manager.js && node --check preload.js && node --check deck-preload.js && node --check gm-shim.js && node --check deck.js && node --check library-manager.js && node --check library-ui.js && node --check BCH_Player.js && node --check browser-enhancer.js && node --check prefs-ui.js && node --check audio-lab.js && node --check dsp-rack.js && node --check plugin-manager.js && node --check plugin-loader.js && node --check keybinds.js && node --check slider-controls.js && node --check workspace-layout.js",
+    "check": "node --check main.js && node --check deck-prefs-schema.js && node --check autodj-core.js && node --check db-manager.js && node --check preload.js && node --check deck-preload.js && node --check gm-shim.js && node --check deck.js && node --check library-manager.js && node --check library-ui.js && node --check BCH_Player.js && node --check browser-enhancer.js && node --check prefs-ui.js && node --check audio-lab.js && node --check dsp-rack.js && node --check plugin-manager.js && node --check plugin-loader.js && node --check keybinds.js && node --check slider-controls.js && node --check workspace-layout.js",
+    "test": "node --test tests/*.test.js",
     "install-launcher": "bash ./install-launcher.sh",
     "install-projectm": "bash ./install-projectm.sh",
     "dist": "electron-builder",
@@ -16,7 +17,7 @@
     "dist:mac": "electron-builder --mac"
   },
   "devDependencies": {
-    "electron": "latest",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0"
   },
   "build": {
@@ -28,6 +29,8 @@
     },
     "files": [
       "main.js",
+      "deck-prefs-schema.js",
+      "autodj-core.js",
       "preload.js",
       "deck-preload.js",
       "gm-shim.js",
@@ -41,6 +44,8 @@
       "icon.png",
       "install-launcher.sh",
       "install-projectm.sh",
+      "build-projectm-host.sh",
+      "native/omnideck-projectm-host.cpp",
       "package.json",
       "browser-enhancer.js",
       "prefs-ui.js",
@@ -54,7 +59,8 @@
       "plugin-loader.js",
       "keybinds.js",
       "slider-controls.js",
-      "lufs-worker.js"
+      "lufs-worker.js",
+      "bundled-plugins/**/*"
     ],
     "linux": {
       "target": [
@@ -94,5 +100,9 @@
     "name": "ArchKaine",
     "email": "archkaine@users.noreply.github.com"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "butterchurn": "^2.6.7",
+    "butterchurn-presets": "^2.4.7"
+  }
 }

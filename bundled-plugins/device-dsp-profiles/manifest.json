@@ -1,0 +1,14 @@
+{
+  "id": "device-dsp-profiles",
+  "name": "Per-Device DSP Profiles",
+  "version": "1.0.0",
+  "author": "OmniDeck Studio",
+  "description": "Bind EQ presets, AutoEQ profiles, Crossfeed, Mono, Balance, De-Fizz, and Convolver settings to specific audio output devices with auto-switching.",
+  "main": "index.js",
+  "panels": [
+    {
+      "id": "device-dsp-profiles",
+      "label": "Device DSP"
+    }
+  ]
+}

@@ -122,6 +122,7 @@
     eqOpen: false,
     gapless: true,
     crossfadeSec: 0,
+    crossfadeBpmSync: false,
     queueOpen: true,
     vizMode: 'spectrum',
     peakHold: true,
@@ -153,6 +154,7 @@
     autoDjTempoMatch: 0.35,
     autoDjHarmonicMatch: 0.35,
     autoDjTrackCooldownHours: 24,
+    cleanExemptArtists: [],
     performanceProfile: 'auto',
     autoAnalyzeOnPlay: true,
     autoAnalyzeOnLoad: false,
@@ -199,18 +201,62 @@
   const streamRefreshTried = new Set();
   let currentLoadedUrl = '';
   let pendingSeekHandler = null;
+  let pendingSeekAudio = null;
 
-  // Audio & Web Audio nodes
-  const audio = new Audio();
-  audio.crossOrigin = 'anonymous';
-  audio.preload = 'auto';
-  const prebufferAudio = new Audio();
-  prebufferAudio.preload = 'auto';
-  prebufferAudio.muted = true;
+  // Dual-Deck Audio & Web Audio nodes (equal-power A/B crossfade + gapless handoff)
+  const deckA = new Audio();
+  const deckB = new Audio();
+  for (const el of [deckA, deckB]) {
+    el.crossOrigin = 'anonymous';
+    el.preload = 'auto';
+  }
+  let audio = deckA;
+  let standbyAudio = deckB;
   let prebufferedUrl = '';
 
+  function onActiveAudio(event, handler) {
+    const wrapped = (e) => {
+      if (e.currentTarget !== audio) return;
+      handler(e);
+    };
+    deckA.addEventListener(event, wrapped);
+    deckB.addEventListener(event, wrapped);
+    return () => {
+      deckA.removeEventListener(event, wrapped);
+      deckB.removeEventListener(event, wrapped);
+    };
+  }
+
+  const autoDjCore = window.OmniDeckAutoDjCore || {};
+  const { outCurve: XFADE_OUT_CURVE, inCurve: XFADE_IN_CURVE } = typeof autoDjCore.buildEqualPowerCurves === 'function'
+    ? autoDjCore.buildEqualPowerCurves(64)
+    : (() => {
+        const outCurve = new Float32Array(64);
+        const inCurve = new Float32Array(64);
+        for (let i = 0; i < 64; i++) {
+          const t = i / 63;
+          outCurve[i] = Math.cos(t * Math.PI * 0.5);
+          inCurve[i] = Math.sin(t * Math.PI * 0.5);
+        }
+        return { outCurve, inCurve };
+      })();
+  let xfadeInProgress = false;
+  let xfadeCleanupTimer = null;
+  let xfadeRateTimer = null;
+  let xfadeToken = 0;
+
   let audioCtx = null;
-  let sourceNode = null;
+  let sourceNodeA = null;
+  let sourceNodeB = null;
+  let rgGainA = null;
+  let rgGainB = null;
+  let xfadeGainA = null;
+  let xfadeGainB = null;
+  let preDspSumNode = null;
+  let postDspSumNode = null;
+  let wetBypassGain = null;
+  let dryBypassGain = null;
+  let masterBypass = false;
   let rgGain = null;
   let preampGain = null;
   let eqFilters = [];
@@ -541,11 +587,13 @@
 
   function applyDeFizzForTrack(track) {
     const nextActive = isDeFizzEngagedForTrack(track);
-    if (nextActive !== deFizzActive) {
+    const changed = nextActive !== deFizzActive;
+    if (changed) {
       deFizzActive = nextActive;
       rebuildAutoEqChain();
     }
     updateDeFizzUI();
+    if (changed) emitDspUpdated();
   }
 
   function cycleDeFizzMode() {
@@ -555,6 +603,7 @@
     saveDspPrefs();
     const curTrack = state?.tracks?.[state.currentIndex] || null;
     applyDeFizzForTrack(curTrack);
+    emitDspUpdated();
   }
   let dspSplitNode = null;
   let dspMergeNode = null;
@@ -758,6 +807,7 @@
 
   window.OmniDeckDSP = {
     getAnalysers: () => ({ left: analyserL || analyser || null, right: analyserR || analyser || null, mono: analyser || null }),
+    getPostDspNode: () => postDspSumNode || analyser || null,
     getAudio: () => audio,
     getLimiterReduction: () => (limiterNode ? Number(limiterNode.reduction || 0) : 0),
     getCurrentTrack: () => state?.tracks?.[state.currentIndex] || null,
@@ -978,6 +1028,89 @@
       saveDspPrefs();
       emitDspUpdated();
       return true;
+    },
+    getMasterBypass: () => Boolean(masterBypass),
+    setMasterBypass(enabled) {
+      masterBypass = Boolean(enabled);
+      applyMasterBypassNode();
+      const b = $('dsp-bypass-badge');
+      if (b) b.hidden = !masterBypass;
+      emitDspUpdated();
+      return masterBypass;
+    },
+    getEqState() {
+      const builtIns = Object.keys(BUILTIN_EQ_PRESETS);
+      const customs = Object.keys(eqState.customPresets || {});
+      return {
+        enabled: Boolean(eqState.enabled),
+        preset: eqState.preset || 'Flat',
+        presets: [...builtIns, ...customs.filter((k) => !builtIns.includes(k))],
+        preamp: Number(eqState.preamp || 0),
+        bands: [...(eqState.bands || [0, 0, 0, 0, 0, 0, 0, 0, 0, 0])],
+        tilt: Number(eqState.tilt || 0),
+        scale: Number(eqState.scale ?? 100),
+        glueMode: eqState.glueMode || 'off',
+        glueAmount: Number(eqState.glueAmount ?? 25),
+        contourMode: eqState.contourMode || 'off'
+      };
+    },
+    setEqPreset(name) {
+      const p = BUILTIN_EQ_PRESETS[name] || eqState.customPresets?.[name];
+      if (!p) return false;
+      eqState.preset = name;
+      eqState.preamp = Number(p.preamp || 0);
+      eqState.bands = [...p.bands];
+      eqState.enabled = true;
+      applyEqNodes();
+      syncEqUI();
+      saveEqState();
+      emitDspUpdated();
+      return true;
+    },
+    getAutoEqProfile() {
+      if (!dspPrefs.autoEq) return null;
+      return {
+        name: String(dspPrefs.autoEq.name || 'AutoEQ'),
+        preamp: Number(dspPrefs.autoEq.preamp || 0),
+        filters: Array.isArray(dspPrefs.autoEq.filters) ? dspPrefs.autoEq.filters.map((f) => ({ ...f })) : []
+      };
+    },
+    setAutoEqProfile(profile) {
+      if (!profile) {
+        dspPrefs.autoEq = null;
+      } else if (typeof profile === 'object' && Array.isArray(profile.filters)) {
+        dspPrefs.autoEq = {
+          name: String(profile.name || 'AutoEQ'),
+          preamp: Number(profile.preamp || 0),
+          filters: profile.filters.map((f) => ({ ...f }))
+        };
+      } else {
+        return false;
+      }
+      saveDspPrefs();
+      ensureAudioGraph();
+      rebuildAutoEqChain();
+      syncDspUi();
+      emitDspUpdated();
+      return true;
+    },
+    getAudioSinkId: () => String(deckPrefs.audioSinkId || ''),
+    async setAudioSinkId(sinkId) {
+      const next = String(sinkId || '');
+      deckPrefs.audioSinkId = next;
+      bridge.saveDeckPrefs({ audioSinkId: next });
+      await applyAudioSink(next);
+      emitDspUpdated();
+      return next;
+    },
+    getBpmCrossfadeSync: () => Boolean(deckPrefs.crossfadeBpmSync),
+    setBpmCrossfadeSync(enabled) {
+      deckPrefs.crossfadeBpmSync = Boolean(enabled);
+      bridge.saveDeckPrefs({ crossfadeBpmSync: deckPrefs.crossfadeBpmSync });
+      const btn = $('eq-xfade-bpm-btn');
+      if (btn) btn.classList.toggle('active', deckPrefs.crossfadeBpmSync);
+      emitDspUpdated();
+      return deckPrefs.crossfadeBpmSync;
     }
   };
 
@@ -1014,20 +1147,6 @@
   function syncDspUi() {
     const sa = $('dsp-stop-after-btn');
     if (sa) sa.classList.toggle('active', stopAfterCurrent);
-    const cf = $('dsp-crossfeed-btn');
-    if (cf) cf.classList.toggle('active', dspPrefs.crossfeed);
-    const mo = $('dsp-mono-btn');
-    if (mo) mo.classList.toggle('active', dspPrefs.mono);
-    const bal = $('dsp-balance-slider');
-    if (bal) bal.value = String(dspPrefs.balance || 0);
-    const aeq = $('eq-import-autoeq-btn');
-    if (aeq) {
-      aeq.classList.toggle('active', Boolean(dspPrefs.autoEq));
-      aeq.textContent = dspPrefs.autoEq ? `AutoEQ: ${dspPrefs.autoEq.name.slice(0, 12)}` : 'AutoEQ .txt';
-      aeq.title = dspPrefs.autoEq
-        ? `Active AutoEQ: ${dspPrefs.autoEq.name} (${dspPrefs.autoEq.filters.length} bands) — click to replace, right-click to clear`
-        : 'Import EqualizerAPO / AutoEQ headphone profile (.txt)';
-    }
     const sl = $('dsp-sleep-btn');
     if (sl) {
       if (sleepEndsAt > Date.now()) {
@@ -1086,6 +1205,66 @@
     }, 1000);
   }
 
+  function getDeckRgGain(el) {
+    return el === deckB ? rgGainB : rgGainA;
+  }
+
+  function getDeckXfadeGain(el) {
+    return el === deckB ? xfadeGainB : xfadeGainA;
+  }
+
+  function applyMasterBypassNode() {
+    if (!audioCtx || !wetBypassGain || !dryBypassGain) return;
+    const now = audioCtx.currentTime;
+    wetBypassGain.gain.setTargetAtTime(masterBypass ? 0.0 : 1.0, now, 0.015);
+    dryBypassGain.gain.setTargetAtTime(masterBypass ? 1.0 : 0.0, now, 0.015);
+  }
+
+  function cancelActiveCrossfade(immediate = false) {
+    xfadeToken++;
+    if (xfadeCleanupTimer) {
+      clearTimeout(xfadeCleanupTimer);
+      xfadeCleanupTimer = null;
+    }
+    if (xfadeRateTimer) {
+      clearInterval(xfadeRateTimer);
+      xfadeRateTimer = null;
+      try { audio.playbackRate = prefs.playbackRate || 1.0; } catch {}
+    }
+    const wasActive = xfadeInProgress;
+    xfadeInProgress = false;
+    if (audioCtx && xfadeGainA && xfadeGainB) {
+      const now = audioCtx.currentTime;
+      const actG = getDeckXfadeGain(audio);
+      const stG = getDeckXfadeGain(standbyAudio);
+      try {
+        actG.gain.cancelScheduledValues(now);
+        actG.gain.setValueAtTime(1.0, now);
+      } catch {}
+      try {
+        stG.gain.cancelScheduledValues(now);
+        if (immediate || !wasActive || standbyAudio.paused) {
+          stG.gain.setValueAtTime(0.0, now);
+        } else {
+          stG.gain.setValueAtTime(Math.max(0, stG.gain.value), now);
+          stG.gain.linearRampToValueAtTime(0.0, now + 0.025);
+        }
+      } catch {}
+    }
+    if (wasActive || !standbyAudio.paused) {
+      const outEl = standbyAudio;
+      if (immediate || !wasActive) {
+        try { outEl.pause(); outEl.currentTime = 0; } catch {}
+      } else {
+        setTimeout(() => {
+          if (outEl === standbyAudio && !xfadeInProgress) {
+            try { outEl.pause(); outEl.currentTime = 0; } catch {}
+          }
+        }, 30);
+      }
+    }
+  }
+
   function ensureAudioGraph() {
     if (audioCtx) {
       if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
@@ -1096,9 +1275,16 @@
     if (!Ctx) return;
 
     audioCtx = new Ctx();
-    sourceNode = audioCtx.createMediaElementSource(audio);
+    sourceNodeA = audioCtx.createMediaElementSource(deckA);
+    sourceNodeB = audioCtx.createMediaElementSource(deckB);
 
-    rgGain = audioCtx.createGain();
+    rgGainA = audioCtx.createGain();
+    rgGainB = audioCtx.createGain();
+    xfadeGainA = audioCtx.createGain();
+    xfadeGainB = audioCtx.createGain();
+    xfadeGainA.gain.value = (audio === deckA) ? 1.0 : 0.0;
+    xfadeGainB.gain.value = (audio === deckB) ? 1.0 : 0.0;
+    rgGain = getDeckRgGain(audio);
     preampGain = audioCtx.createGain();
     eqFilters = EQ_BANDS.map((band) => {
       const f = audioCtx.createBiquadFilter();
@@ -1130,9 +1316,25 @@
 
     masterGain = audioCtx.createGain();
 
-    // Wire chain (pre-masterGain analyzer keeps spectrum & VU lively at low listening volume)
-    sourceNode.connect(rgGain);
-    rgGain.connect(preampGain);
+    // Wire dual-deck chain with true click-free Master A/B Bypass split
+    preDspSumNode = audioCtx.createGain();
+    postDspSumNode = audioCtx.createGain();
+    wetBypassGain = audioCtx.createGain();
+    dryBypassGain = audioCtx.createGain();
+    wetBypassGain.gain.value = masterBypass ? 0.0 : 1.0;
+    dryBypassGain.gain.value = masterBypass ? 1.0 : 0.0;
+
+    sourceNodeA.connect(rgGainA);
+    rgGainA.connect(xfadeGainA);
+    xfadeGainA.connect(preDspSumNode);
+
+    sourceNodeB.connect(rgGainB);
+    rgGainB.connect(xfadeGainB);
+    xfadeGainB.connect(preDspSumNode);
+
+    preDspSumNode.connect(preampGain);
+    preDspSumNode.connect(dryBypassGain);
+    dryBypassGain.connect(postDspSumNode);
     let last = preampGain;
     for (const f of eqFilters) {
       last.connect(f);
@@ -1224,16 +1426,20 @@
     rebuildAutoEqChain();
     applyDspNodes();
 
-    limiterNode.connect(analyser);
-    limiterNode.connect(splitter);
+    limiterNode.connect(wetBypassGain);
+    wetBypassGain.connect(postDspSumNode);
+    postDspSumNode.connect(analyser);
+    postDspSumNode.connect(splitter);
     splitter.connect(analyserL, 0);
     splitter.connect(analyserR, 1);
     analyser.connect(masterGain);
     masterGain.connect(audioCtx.destination);
 
-    // Let masterGain handle volume while keeping element at unity
-    audio.volume = 1.0;
-    audio.muted = false;
+    // Let masterGain handle volume while keeping both deck elements at unity
+    deckA.volume = 1.0;
+    deckA.muted = false;
+    deckB.volume = 1.0;
+    deckB.muted = false;
     applyVolumeNodes();
     applyReplayGainNode();
     applyEqNodes();
@@ -1260,12 +1466,14 @@
     } catch {
       try { if (audioCtx && typeof audioCtx.setSinkId === 'function') await audioCtx.setSinkId(''); } catch {}
     }
-    try {
-      if (audio && typeof audio.setSinkId === 'function') {
-        await audio.setSinkId(target);
+    for (const el of [deckA, deckB]) {
+      try {
+        if (el && typeof el.setSinkId === 'function') {
+          await el.setSinkId(target);
+        }
+      } catch {
+        try { if (el && typeof el.setSinkId === 'function') await el.setSinkId(''); } catch {}
       }
-    } catch {
-      try { if (audio && typeof audio.setSinkId === 'function') await audio.setSinkId(''); } catch {}
     }
   }
 
@@ -1290,14 +1498,12 @@
     return { ...def, ...saved };
   }
 
-  function applyReplayGainNode() {
-    if (!audioCtx || !rgGain) return;
+  function computeReplayGainForTrack(track) {
     const mode = deckPrefs.replayGainMode || 'off';
     const lg = getLoudnessGuardPrefs();
-    const track = state?.tracks?.[state.currentIndex];
     let lin = 1.0;
-    lastLoudnessTrimDb = 0;
-    lastLoudnessSource = 'off';
+    let trimDb = 0;
+    let source = 'off';
 
     if (lg.autoLevel && track) {
       const target = Number(lg.targetLufs ?? -14);
@@ -1306,13 +1512,13 @@
       let gainDb = null;
       if (trackLufs !== null) {
         gainDb = Math.max(-18, Math.min(6, target - trackLufs));
-        lastLoudnessSource = `LUFS (${trackLufs.toFixed(1)})`;
+        source = `LUFS (${trackLufs.toFixed(1)})`;
       } else if (rgDb !== null) {
         gainDb = Math.max(-18, Math.min(6, rgDb + (target + 18)));
-        lastLoudnessSource = 'ReplayGain';
+        source = 'ReplayGain';
       } else {
         gainDb = Number(lg.unscannedTrimDb || 0);
-        lastLoudnessSource = 'Unscanned';
+        source = 'Unscanned';
       }
       lin = Math.pow(10, gainDb / 20);
       const tpDb = Number.isFinite(Number(track.truePeak ?? track.true_peak)) ? Number(track.truePeak ?? track.true_peak) : null;
@@ -1321,7 +1527,7 @@
         if (tpLin > 0 && lin * tpLin > 0.98) lin = 0.98 / tpLin;
       }
       lin = Math.max(0.05, Math.min(2.5, lin));
-      lastLoudnessTrimDb = 20 * Math.log10(lin);
+      trimDb = 20 * Math.log10(lin);
     } else if (mode !== 'off' && track) {
       let gainDb = null;
       let peak = null;
@@ -1339,16 +1545,26 @@
           lin = 1.0 / peak;
         }
         lin = Math.max(0.05, Math.min(4.0, lin));
-        lastLoudnessTrimDb = 20 * Math.log10(lin);
-        lastLoudnessSource = 'RG';
+        trimDb = 20 * Math.log10(lin);
+        source = 'RG';
       } else {
         const untaggedDb = Number(deckPrefs.replayGainUntaggedPreamp || 0);
         lin = Math.pow(10, untaggedDb / 20);
         lin = Math.max(0.05, Math.min(4.0, lin));
-        lastLoudnessTrimDb = 20 * Math.log10(lin);
-        lastLoudnessSource = 'RG-untagged';
+        trimDb = 20 * Math.log10(lin);
+        source = 'RG-untagged';
       }
     }
+    return { lin, trimDb, source };
+  }
+
+  function applyReplayGainNode() {
+    rgGain = getDeckRgGain(audio);
+    if (!audioCtx || !rgGain) return;
+    const track = state?.tracks?.[state.currentIndex];
+    const { lin, trimDb, source } = computeReplayGainForTrack(track);
+    lastLoudnessTrimDb = trimDb;
+    lastLoudnessSource = source;
     lastBaseRgLin = lin;
     liveRideDb = 0;
     rgGain.gain.setTargetAtTime(lin, audioCtx.currentTime, 0.03);
@@ -2099,7 +2315,7 @@
     }
     if (audio && !audio.dataset.eqRtaWired) {
       audio.dataset.eqRtaWired = '1';
-      audio.addEventListener('play', () => ensureEqRtaLoop());
+      onActiveAudio('play', () => ensureEqRtaLoop());
     }
     const glueBtn = $('eq-glue-btn');
     if (glueBtn && !glueBtn.dataset.wired) {
@@ -2172,7 +2388,20 @@
         deckPrefs.crossfadeSec = sec;
         deckPrefs.gapless = sec === 0;
         if (xfVal) xfVal.textContent = `${sec}s`;
-        bridge.setStore('deckPrefs', deckPrefs);
+        bridge.saveDeckPrefs({ crossfadeSec: sec, gapless: sec === 0 });
+        if (typeof window.__drawWaveform === 'function') window.__drawWaveform();
+      });
+    }
+    const xfBpmBtn = $('eq-xfade-bpm-btn');
+    if (xfBpmBtn && !xfBpmBtn.dataset.wired) {
+      xfBpmBtn.dataset.wired = '1';
+      xfBpmBtn.classList.toggle('active', Boolean(deckPrefs.crossfadeBpmSync));
+      xfBpmBtn.addEventListener('click', () => {
+        deckPrefs.crossfadeBpmSync = !deckPrefs.crossfadeBpmSync;
+        xfBpmBtn.classList.toggle('active', deckPrefs.crossfadeBpmSync);
+        bridge.saveDeckPrefs({ crossfadeBpmSync: deckPrefs.crossfadeBpmSync });
+        emitDspUpdated();
+        showToast(deckPrefs.crossfadeBpmSync ? 'BPM-Synced Crossfade: ON' : 'BPM-Synced Crossfade: OFF');
       });
     }
     const container = $('eq-sliders');
@@ -3085,24 +3314,26 @@
   // ---------------------------------------------------------------------------
   function clearPendingSeek() {
     if (pendingSeekHandler) {
-      audio.removeEventListener('loadedmetadata', pendingSeekHandler);
+      const targetEl = pendingSeekAudio || audio;
+      targetEl.removeEventListener('loadedmetadata', pendingSeekHandler);
       pendingSeekHandler = null;
+      pendingSeekAudio = null;
     }
   }
 
-  function loadTrack(index, autoplay = true, startTime = 0, isRetry = false) {
+  function applyTrackPostLoadEffects(track) {
     setTimeout(() => {
       applyReplayGainNode();
-      if (state?.tracks?.[index]) {
-        applyAutoEqForTrack(state.tracks[index]);
-        applyDeFizzForTrack(state.tracks[index]);
+      if (track) {
+        applyAutoEqForTrack(track);
+        applyDeFizzForTrack(track);
         syncEqUI();
       }
-      if (typeof window.__refreshLyricsForTrack === 'function') window.__refreshLyricsForTrack(state?.tracks?.[index]);
-      if (typeof window.__loadWaveformForTrack === 'function') window.__loadWaveformForTrack(state?.tracks?.[index]);
+      if (typeof emitAutoDjUpdated === 'function') emitAutoDjUpdated();
+      if (typeof window.__refreshLyricsForTrack === 'function') window.__refreshLyricsForTrack(track);
+      if (typeof window.__loadWaveformForTrack === 'function') window.__loadWaveformForTrack(track);
       if (deckPrefs.autoAnalyzeOnPlay !== false && bridge?.library?.analyzeSingleIfMissing) {
-        const _tr = state?.tracks?.[index];
-        const _fp = _tr?.localPath || _tr?.filePath || _tr?.path || '';
+        const _fp = track?.localPath || track?.filePath || track?.path || '';
         if (_fp) {
           bridge.library.analyzeSingleIfMissing({
             path: _fp,
@@ -3113,6 +3344,161 @@
         }
       }
     }, 0);
+  }
+
+  function startDualDeckCrossfade(nextIdx, fadeDur) {
+    if (xfadeInProgress || !state?.tracks?.[nextIdx]) return false;
+    const nextTrack = state.tracks[nextIdx];
+    const targetUrl = nextTrack?.streamUrl || '';
+    if (!targetUrl) return false;
+
+    ensureAudioGraph();
+    if (!audioCtx || !xfadeGainA || !xfadeGainB) return false;
+
+    const outgoing = audio;
+    const incoming = standbyAudio;
+    const outXfade = getDeckXfadeGain(outgoing);
+    const inXfade = getDeckXfadeGain(incoming);
+    const inRg = getDeckRgGain(incoming);
+    const myToken = ++xfadeToken;
+    xfadeInProgress = true;
+
+    try {
+      const now0 = audioCtx.currentTime;
+      inXfade.gain.cancelScheduledValues(now0);
+      inXfade.gain.setValueAtTime(0.0, now0);
+      const { lin } = computeReplayGainForTrack(nextTrack);
+      inRg.gain.cancelScheduledValues(now0);
+      inRg.gain.setValueAtTime(lin, now0);
+    } catch {}
+
+    const outTrack = state?.tracks?.[state.currentIndex] || null;
+    const baseRate = prefs.playbackRate || 1.0;
+    let effectiveFadeDur = Math.max(0.15, Number(fadeDur) || 1.0);
+    let startIncomingRate = baseRate;
+    if (deckPrefs.crossfadeBpmSync && typeof autoDjCore.computeBpmCrossfadePlan === 'function') {
+      const plan = autoDjCore.computeBpmCrossfadePlan(outTrack?.bpm, nextTrack?.bpm, effectiveFadeDur);
+      effectiveFadeDur = plan.fadeSec;
+      if (plan.matched && Math.abs(plan.startRate - 1.0) > 0.002) {
+        startIncomingRate = Math.max(0.85, Math.min(1.18, baseRate * plan.startRate));
+      }
+    }
+
+    if (prebufferedUrl !== targetUrl || incoming.getAttribute('src') !== targetUrl) {
+      incoming.src = targetUrl;
+      prebufferedUrl = targetUrl;
+    }
+    try { incoming.currentTime = 0; } catch {}
+    incoming.playbackRate = startIncomingRate;
+    delete incoming.dataset.xfDone;
+
+    incoming.play()
+      .then(() => {
+        if (myToken !== xfadeToken || !state || !state.isPlaying || stopAfterCurrent) {
+          try { incoming.pause(); incoming.currentTime = 0; } catch {}
+          if (myToken === xfadeToken) xfadeInProgress = false;
+          return;
+        }
+        const now = audioCtx.currentTime;
+        const durSec = effectiveFadeDur;
+        try {
+          outXfade.gain.cancelScheduledValues(now);
+          outXfade.gain.setValueCurveAtTime(XFADE_OUT_CURVE, now, durSec);
+          inXfade.gain.cancelScheduledValues(now);
+          inXfade.gain.setValueCurveAtTime(XFADE_IN_CURVE, now, durSec);
+        } catch {
+          outXfade.gain.setValueAtTime(0.0, now);
+          inXfade.gain.setValueAtTime(1.0, now);
+        }
+
+        // Smoothly ease tempo-matched playbackRate back to target rate over the fade window
+        if (Math.abs(startIncomingRate - baseRate) > 0.002) {
+          const startedAt = performance.now();
+          const rampMs = Math.max(400, durSec * 1000);
+          xfadeRateTimer = setInterval(() => {
+            if (myToken !== xfadeToken || incoming !== audio) {
+              clearInterval(xfadeRateTimer);
+              xfadeRateTimer = null;
+              return;
+            }
+            const progress = Math.min(1, (performance.now() - startedAt) / rampMs);
+            const targetNow = prefs.playbackRate || 1.0;
+            const ease = progress <= 0.35 ? 0 : (progress - 0.35) / 0.65;
+            try {
+              incoming.playbackRate = startIncomingRate + (targetNow - startIncomingRate) * ease;
+            } catch {}
+            if (progress >= 1) {
+              clearInterval(xfadeRateTimer);
+              xfadeRateTimer = null;
+            }
+          }, 50);
+        }
+
+        // Mark outgoing Auto-DJ pick as completed for session learning before swapping
+        const activePick = djSessionFeedback?.activePick;
+        if (activePick && !activePick.completed) {
+          activePick.completed = true;
+          recordDjFeedback(activePick, true);
+          djSessionFeedback.activePick = null;
+        }
+
+        // Promote incoming deck to active immediately so UI, waveform, lyrics & Auto-EQ switch smoothly
+        audio = incoming;
+        standbyAudio = outgoing;
+        rgGain = getDeckRgGain(audio);
+        currentLoadedUrl = targetUrl;
+        prebufferedUrl = '';
+        state.currentIndex = nextIdx;
+        state.currentTime = 0;
+        state.isPlaying = true;
+        deckOwnsPlayback = true;
+
+        const { lin, trimDb, source } = computeReplayGainForTrack(nextTrack);
+        lastLoudnessTrimDb = trimDb;
+        lastLoudnessSource = source;
+        lastBaseRgLin = lin;
+        liveRideDb = 0;
+
+        applyTrackPostLoadEffects(nextTrack);
+        kickVisualizer();
+        renderAll();
+        saveState(true, false, true);
+        reportDesktopState();
+
+        xfadeCleanupTimer = setTimeout(() => {
+          xfadeCleanupTimer = null;
+          if (myToken !== xfadeToken) return;
+          xfadeInProgress = false;
+          try {
+            outgoing.pause();
+            outgoing.currentTime = 0;
+            delete outgoing.dataset.xfDone;
+          } catch {}
+          if (audioCtx) {
+            const tEnd = audioCtx.currentTime;
+            try {
+              outXfade.gain.cancelScheduledValues(tEnd);
+              outXfade.gain.setValueAtTime(0.0, tEnd);
+              inXfade.gain.cancelScheduledValues(tEnd);
+              inXfade.gain.setValueAtTime(1.0, tEnd);
+            } catch {}
+          }
+        }, Math.round(durSec * 1000) + 90);
+      })
+      .catch((err) => {
+        if (myToken === xfadeToken) {
+          xfadeInProgress = false;
+          delete outgoing.dataset.xfDone;
+        }
+        console.warn('[Deck] Dual-deck crossfade start failed, falling back to normal end:', err?.message || err);
+      });
+
+    return true;
+  }
+
+  function loadTrack(index, autoplay = true, startTime = 0, isRetry = false) {
+    cancelActiveCrossfade(false);
+    applyTrackPostLoadEffects(state?.tracks?.[index]);
     if (!state || !state.tracks?.[index]) return;
     state.currentIndex = index;
     state.currentTime = Math.max(0, startTime || 0);
@@ -3129,7 +3515,35 @@
     ensureAudioGraph();
     clearPendingSeek();
 
-    if (currentLoadedUrl !== targetUrl || isRetry) {
+    // Gapless fast-path: if standby deck already prebuffered this exact URL at startTime=0, swap decks instantaneously
+    const canPromoteStandby = Boolean(
+      !isRetry &&
+      startTime === 0 &&
+      targetUrl &&
+      prebufferedUrl === targetUrl &&
+      standbyAudio.getAttribute('src') === targetUrl &&
+      standbyAudio.readyState >= 2 &&
+      audioCtx && xfadeGainA && xfadeGainB
+    );
+
+    if (canPromoteStandby) {
+      const oldActive = audio;
+      const promoted = standbyAudio;
+      try { oldActive.pause(); oldActive.currentTime = 0; } catch {}
+      audio = promoted;
+      standbyAudio = oldActive;
+      rgGain = getDeckRgGain(audio);
+      currentLoadedUrl = targetUrl;
+      prebufferedUrl = '';
+      delete audio.dataset.xfDone;
+      const now = audioCtx.currentTime;
+      getDeckXfadeGain(oldActive).gain.cancelScheduledValues(now);
+      getDeckXfadeGain(oldActive).gain.setValueAtTime(0.0, now);
+      getDeckXfadeGain(audio).gain.cancelScheduledValues(now);
+      getDeckXfadeGain(audio).gain.setValueAtTime(1.0, now);
+      if (masterGain && audioCtx) applyVolumeNodes();
+      applyReplayGainNode();
+    } else if (currentLoadedUrl !== targetUrl || isRetry) {
       currentLoadedUrl = targetUrl;
       delete audio.dataset.xfDone;
       audio.src = targetUrl;
@@ -3147,11 +3561,12 @@
       if (audio.readyState >= 1) {
         applyStart();
       } else {
+        pendingSeekAudio = audio;
         pendingSeekHandler = () => {
           clearPendingSeek();
           applyStart();
         };
-        audio.addEventListener('loadedmetadata', pendingSeekHandler);
+        pendingSeekAudio.addEventListener('loadedmetadata', pendingSeekHandler);
       }
     }
 
@@ -3176,7 +3591,7 @@
   }
 
   function prebufferNext() {
-    if (!state || !state.tracks?.length) return;
+    if (xfadeInProgress || !state || !state.tracks?.length) return;
     let nextIdx = state.currentIndex + 1;
     if (nextIdx >= state.tracks.length) {
       if (state.repeatMode === 'all') nextIdx = 0;
@@ -3185,7 +3600,7 @@
     const next = state.tracks[nextIdx];
     if (!next?.streamUrl || next.streamUrl === prebufferedUrl) return;
     prebufferedUrl = next.streamUrl;
-    prebufferAudio.src = next.streamUrl;
+    standbyAudio.src = next.streamUrl;
   }
 
   let remoteMirror = null;
@@ -3233,6 +3648,7 @@
       deckOwnsPlayback = true;
       audio.play().then(() => kickVisualizer()).catch(() => {});
     } else {
+      cancelActiveCrossfade(false);
       audio.pause();
     }
   }
@@ -3240,6 +3656,7 @@
   function stopPlayback() {
     if (isMirroringRemoteOwner()) { bridge.sendRemoteCommand('stop'); return; }
     if (!state) return;
+    cancelActiveCrossfade(true);
     state.isPlaying = false;
     state.currentTime = 0;
     if (audio.src) {
@@ -3698,11 +4115,12 @@
       autoDjMode = m;
       localStorage.setItem(AUTODJ_MODE_KEY, autoDjMode);
       syncQueueGuardUi();
+      emitAutoDjUpdated();
     }
   });
 
   // Passive session learning hooks (catches manual skips, next button, shortcuts, and MPRIS)
-  audio.addEventListener('timeupdate', () => {
+  onActiveAudio('timeupdate', () => {
     const p = djSessionFeedback.activePick;
     if (p && !p.completed && Number.isFinite(audio.currentTime)) {
       p.lastTime = Math.max(p.lastTime, audio.currentTime);
@@ -3717,7 +4135,7 @@
       }
     }
   });
-  audio.addEventListener('ended', () => {
+  onActiveAudio('ended', () => {
     const p = djSessionFeedback.activePick;
     if (p && !p.completed) {
       p.completed = true;
@@ -3725,7 +4143,7 @@
       djSessionFeedback.activePick = null;
     }
   });
-  audio.addEventListener('play', () => {
+  onActiveAudio('play', () => {
     const cur = state?.tracks?.[state?.currentIndex];
     const curPath = cur?.localPath || cur?.path || '';
     const prev = djSessionFeedback.activePick;
@@ -3844,8 +4262,50 @@
     eraLock: false,
     bannedArtists: new Set()
   };
+  const cleanExemptArtistsSet = new Set();
   const customAutoDjScorers = new Map();
   let lastAutoDjDecision = null;
+
+  const normalizeArtistKey = autoDjCore.normalizeArtistKey || ((raw) => String(raw || '').trim().toLowerCase().replace(/\s+/g, ' '));
+  const getPrimaryArtistKey = autoDjCore.getPrimaryArtistKey || ((raw) => {
+    const norm = normalizeArtistKey(raw);
+    return norm ? norm.replace(/\s*[\(\[]?\s*(?:feat\.?|ft\.?|featuring)\b.*$/i, '').trim() : '';
+  });
+
+  function syncCleanExemptFromPrefs() {
+    cleanExemptArtistsSet.clear();
+    const list = Array.isArray(deckPrefs.cleanExemptArtists) ? deckPrefs.cleanExemptArtists : [];
+    for (const item of list) {
+      const k = normalizeArtistKey(item);
+      if (k) cleanExemptArtistsSet.add(k);
+    }
+    deckPrefs.cleanExemptArtists = [...cleanExemptArtistsSet];
+  }
+
+  function persistCleanExemptArtists() {
+    const next = [...cleanExemptArtistsSet];
+    deckPrefs.cleanExemptArtists = next;
+    try {
+      if (bridge?.saveDeckPrefs) bridge.saveDeckPrefs({ cleanExemptArtists: next });
+    } catch {}
+  }
+
+  function isArtistCleanExempt(artist, albumArtist) {
+    if (typeof autoDjCore.isArtistCleanExempt === 'function') {
+      return autoDjCore.isArtistCleanExempt(cleanExemptArtistsSet, artist, albumArtist);
+    }
+    if (!cleanExemptArtistsSet.size) return false;
+    const candidates = [
+      normalizeArtistKey(artist),
+      getPrimaryArtistKey(artist),
+      normalizeArtistKey(albumArtist),
+      getPrimaryArtistKey(albumArtist)
+    ].filter(Boolean);
+    for (const c of candidates) {
+      if (cleanExemptArtistsSet.has(c)) return true;
+    }
+    return false;
+  }
 
   function emitAutoDjUpdated() {
     window.dispatchEvent(new CustomEvent('omnideck:autodj-updated', {
@@ -3874,29 +4334,8 @@
       const loudnessEnabled = deckPrefs.autoDjLoudnessMatch !== false;
       const tempoWeight = Math.max(0, Math.min(1, Number(deckPrefs.autoDjTempoMatch ?? 0.35)));
       const harmonicWeight = Math.max(0, Math.min(1, Number(deckPrefs.autoDjHarmonicMatch ?? 0.35)));
-      const parseCamelot = (c) => {
-        const m = String(c || '').trim().toUpperCase().match(/^(\d{1,2})([AB])$/);
-        return m ? { n: parseInt(m[1], 10), mode: m[2] } : null;
-      };
-      const camelotCompat = (a, b) => {
-        const ca = parseCamelot(a), cb = parseCamelot(b);
-        if (!ca || !cb) return 0;
-        const dist = Math.min(Math.abs(ca.n - cb.n), 12 - Math.abs(ca.n - cb.n));
-        if (dist === 0 && ca.mode === cb.mode) return 1.0;
-        if (dist === 0 && ca.mode !== cb.mode) return 0.85;
-        if (dist === 1 && ca.mode === cb.mode) return 0.85;
-        if (dist === 2 && ca.mode === cb.mode) return 0.3;
-        return -0.35;
-      };
-      const tempoCompat = (a, b) => {
-        if (!a || !b) return 0;
-        const ratios = [a / b, (a * 2) / b, a / (b * 2)];
-        const bestDiff = Math.min(...ratios.map((r) => Math.abs(1 - r)));
-        if (bestDiff <= 0.06) return 1.0;
-        if (bestDiff <= 0.14) return 0.45;
-        if (bestDiff >= 0.30) return -0.35;
-        return 0;
-      };
+      const camelotCompat = autoDjCore.camelotCompat || (() => 0);
+      const tempoCompat = autoDjCore.tempoCompat || (() => 0);
       const sessionLearningOn = deckPrefs.autoDjSessionLearning !== false;
 
       const byPath = new Map();
@@ -4226,8 +4665,14 @@
         const steeringReasons = [];
         const refBpm = Number(_refTrack?.bpm || 0);
         const candBpm = Number(t?.bpm || 0);
-        const candDr = Number(t?.dr || 0);
-        const candSpec = String(t?.specStatus || t?.spec_status || '').toLowerCase();
+        const candDr = Number(t?.drScore ?? t?.dr ?? 0);
+        const hasShelf16k = typeof autoDjCore.hasSpectralShelf16k === 'function'
+          ? autoDjCore.hasSpectralShelf16k(t)
+          : (() => {
+              const s = String(t?.spectralStatus || t?.specStatus || t?.spec_status || '').toLowerCase();
+              const khz = Number(t?.spectralCutoffKhz);
+              return s === 'shelf-16k' || s === 'fake' || s === '16k!' || (Number.isFinite(khz) && khz > 0 && khz <= 16.5);
+            })();
 
         if (autoDjSteering.energy === 'chill') {
           if (refBpm > 0 && candBpm > 0) {
@@ -4265,8 +4710,12 @@
           if (candDr >= 10) { steeringScore += 0.95; steeringReasons.push(`DR${candDr}`); }
           else if (candDr <= 6) steeringScore -= 0.85;
         }
-        if (autoDjSteering.cleanOnly && (candSpec === 'shelf-16k' || candSpec === 'fake' || candSpec === '16k!')) {
-          steeringScore -= 3.5;
+        if (autoDjSteering.cleanOnly && hasShelf16k) {
+          if (isArtistCleanExempt(t?.artist, t?.albumArtist)) {
+            steeringReasons.push('clean-exempt');
+          } else {
+            steeringScore -= 3.5;
+          }
         }
         if (autoDjSteering.deepCuts) {
           if (plays === 0) { steeringScore += 1.15; steeringReasons.push('deep cut'); }
@@ -4337,26 +4786,48 @@
       const chosen = weightedSampleWithoutReplacement(scored, pickCount, topK, diversity, mode);
       if (!chosen.length) return false;
 
+      const replaceIdx = Number.isInteger(options.replaceIndex) ? options.replaceIndex : -1;
       const resolved = await bridge.library.resolveTracks(chosen.map((c) => c.track.path));
       if (!resolved || !resolved.length) return false;
 
       const reasonByPath = new Map(chosen.map((c) => [c.track.path, c.reason]));
+      const metaByPath = new Map(chosen.map((c) => [c.track.path, c.track]));
       for (const rt of resolved) {
+        const meta = metaByPath.get(rt.localPath || rt.path);
         rt.autoDj = true;
         rt.autoDjReason = reasonByPath.get(rt.localPath || rt.path) || mode;
+        if (meta) {
+          if (meta.bpm && !rt.bpm) rt.bpm = meta.bpm;
+          if (meta.camelot && !rt.camelot) rt.camelot = meta.camelot;
+          if ((meta.drScore ?? meta.dr) != null && rt.drScore == null) rt.drScore = meta.drScore ?? meta.dr;
+          if (meta.lufs != null && rt.lufs == null) rt.lufs = meta.lufs;
+        }
       }
 
-      const nextIdx = state.tracks.length;
-      const base = state.tracks.reduce((m, t) => Math.max(m, (t.originalIndex ?? 0) + 1), state.tracks.length);
-      state.tracks.push(...stampOriginalIndices(resolved, base));
-      if (autoPlay) loadTrack(nextIdx, true, 0);
-      saveState(true, false);
-      renderAll();
+      if (replaceIdx >= 0 && replaceIdx < state.tracks.length && resolved[0]) {
+        const origIdx = state.tracks[replaceIdx]?.originalIndex ?? replaceIdx;
+        resolved[0].originalIndex = origIdx;
+        resolved[0].autoDjLocked = false;
+        state.tracks[replaceIdx] = resolved[0];
+        saveState(true, false);
+        renderAll();
+      } else {
+        const nextIdx = state.tracks.length;
+        const base = state.tracks.reduce((m, t) => Math.max(m, (t.originalIndex ?? 0) + 1), state.tracks.length);
+        state.tracks.push(...stampOriginalIndices(resolved, base));
+        if (autoPlay) loadTrack(nextIdx, true, 0);
+        saveState(true, false);
+        renderAll();
+      }
 
       lastAutoDjDecision = {
         timestamp: Date.now(),
         mode,
-        steering: { ...autoDjSteering, bannedArtists: [...autoDjSteering.bannedArtists] },
+        steering: {
+          ...autoDjSteering,
+          bannedArtists: [...autoDjSteering.bannedArtists],
+          cleanExemptArtists: [...cleanExemptArtistsSet]
+        },
         picks: chosen.map((c) => ({
           path: c.track.path,
           title: c.track.title || '',
@@ -4364,9 +4835,9 @@
           album: c.track.album || '',
           bpm: c.track.bpm || null,
           camelot: c.track.camelot || null,
-          dr: c.track.dr || null,
+          dr: c.track.drScore ?? c.track.dr ?? null,
           lufs: c.track.lufs ?? null,
-          specStatus: c.track.specStatus || c.track.spec_status || null,
+          specStatus: c.track.spectralStatus || c.track.specStatus || c.track.spec_status || null,
           score: Number((c.score || 0).toFixed(2)),
           reason: c.reason || mode,
           factors: c.factors || null
@@ -4376,7 +4847,9 @@
 
       const topReason = chosen[0]?.reason ? ` — ${chosen[0].reason}` : '';
       const fbNote = strictFallbackUsed ? ' (relaxed)' : '';
-      showToast(`Auto-DJ (${AUTODJ_LABELS[mode] || mode}${fbNote}): queued ${resolved.length}${topReason}`);
+      showToast(replaceIdx >= 0
+        ? `Auto-DJ swapped slot #${replaceIdx + 1}${topReason}`
+        : `Auto-DJ (${AUTODJ_LABELS[mode] || mode}${fbNote}): queued ${resolved.length}${topReason}`);
       return true;
     } catch {
       return false;
@@ -4396,7 +4869,8 @@
           cleanOnly: Boolean(autoDjSteering.cleanOnly),
           deepCuts: Boolean(autoDjSteering.deepCuts),
           eraLock: Boolean(autoDjSteering.eraLock),
-          bannedArtists: [...autoDjSteering.bannedArtists]
+          bannedArtists: [...autoDjSteering.bannedArtists],
+          cleanExemptArtists: [...cleanExemptArtistsSet]
         },
         lastDecision: lastAutoDjDecision,
         currentTrack: state?.tracks?.[state.currentIndex] || null
@@ -4406,11 +4880,7 @@
       if (!AUTODJ_MODES.includes(nextMode)) return false;
       autoDjMode = nextMode;
       try { localStorage.setItem(AUTODJ_MODE_KEY, autoDjMode); } catch {}
-      const djBtn = $('queue-autodj-btn');
-      if (djBtn) {
-        djBtn.textContent = `Auto-DJ: ${AUTODJ_LABELS[autoDjMode] || 'Off'}`;
-        djBtn.classList.toggle('active', autoDjMode !== 'off');
-      }
+      syncQueueGuardUi();
       emitAutoDjUpdated();
       return true;
     },
@@ -4447,17 +4917,92 @@
       if (ok) emitAutoDjUpdated();
       return ok;
     },
+    exemptCleanArtist(artist, opts = {}) {
+      const usePrimary = opts?.usePrimary !== false;
+      const k = usePrimary ? (getPrimaryArtistKey(artist) || normalizeArtistKey(artist)) : normalizeArtistKey(artist);
+      if (!k) return false;
+      cleanExemptArtistsSet.add(k);
+      persistCleanExemptArtists();
+      emitAutoDjUpdated();
+      return true;
+    },
+    unexemptCleanArtist(artist) {
+      const norm = normalizeArtistKey(artist);
+      const prim = getPrimaryArtistKey(artist);
+      let ok = false;
+      if (norm && cleanExemptArtistsSet.delete(norm)) ok = true;
+      if (prim && cleanExemptArtistsSet.delete(prim)) ok = true;
+      if (ok) {
+        persistCleanExemptArtists();
+        emitAutoDjUpdated();
+      }
+      return ok;
+    },
+    isCleanExempt(artist, albumArtist) {
+      return isArtistCleanExempt(artist, albumArtist);
+    },
+    getCleanExemptArtists() {
+      return [...cleanExemptArtistsSet];
+    },
+    getUpcoming(limit = 12) {
+      if (!state || !Array.isArray(state.tracks)) return [];
+      const curIdx = Number(state.currentIndex ?? -1);
+      const start = Math.max(0, curIdx + 1);
+      const out = [];
+      for (let i = start; i < Math.min(state.tracks.length, start + Math.max(1, limit)); i++) {
+        const t = state.tracks[i];
+        if (!t) continue;
+        out.push({
+          index: i,
+          path: t.localPath || t.filePath || t.path || '',
+          title: t.title || 'Unknown',
+          artist: t.artist || '',
+          album: t.albumTitle || t.album || '',
+          autoDj: Boolean(t.autoDj),
+          autoDjReason: t.autoDjReason || '',
+          locked: Boolean(t.autoDjLocked),
+          bpm: t.bpm || null,
+          camelot: t.camelot || null,
+          dr: t.drScore ?? t.dr ?? null,
+          lufs: t.lufs ?? null
+        });
+      }
+      return out;
+    },
+    toggleLockTrack(index) {
+      if (!state || !Array.isArray(state.tracks) || index < 0 || index >= state.tracks.length) return false;
+      const tr = state.tracks[index];
+      if (!tr) return false;
+      tr.autoDjLocked = !tr.autoDjLocked;
+      saveState(true, false);
+      renderAll();
+      emitAutoDjUpdated();
+      return Boolean(tr.autoDjLocked);
+    },
+    async swapUpcomingTrack(index) {
+      if (!state || !Array.isArray(state.tracks)) return false;
+      const curIdx = Number(state.currentIndex ?? -1);
+      if (index <= curIdx || index >= state.tracks.length) return false;
+      if (autoDjMode === 'off') this.setMode('smart');
+      return triggerLocalAutoDj({ autoPlay: false, count: 1, replaceIndex: index });
+    },
     async rerollUpcoming() {
       if (autoDjMode === 'off') this.setMode('smart');
       const curIdx = Number(state?.currentIndex ?? -1);
+      let dropped = 0;
       if (Array.isArray(state?.tracks) && curIdx >= 0) {
         const head = state.tracks.slice(0, curIdx + 1);
-        const tail = state.tracks.slice(curIdx + 1).filter((t) => !t?.autoDj);
+        const tail = [];
+        for (const t of state.tracks.slice(curIdx + 1)) {
+          if (!t?.autoDj || t.autoDjLocked) tail.push(t);
+          else dropped++;
+        }
         state.tracks = [...head, ...tail];
         saveState(true, false);
         renderAll();
       }
-      return triggerLocalAutoDj({ autoPlay: false });
+      const targetCount = dropped > 0 ? dropped : undefined;
+      return triggerLocalAutoDj({ autoPlay: false, count: targetCount });
     },
     async triggerNow(opts = {}) {
       return triggerLocalAutoDj(opts);
@@ -4484,14 +5029,17 @@
 
   function clearQueue() {
     pushQueueSnapshot('clear-queue');
+    cancelActiveCrossfade(true);
     clearPendingSeek();
     currentLoadedUrl = '';
     streamRefreshTried.clear();
     state = null;
     deckOwnsPlayback = false;
-    audio.pause();
-    audio.removeAttribute('src');
-    audio.load();
+    for (const el of [deckA, deckB]) {
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+    }
     prebufferedUrl = '';
     bridge.deleteStore(STORAGE_KEY);
     if ('mediaSession' in navigator) {
@@ -4536,8 +5084,8 @@
     }
   }
 
-  // Audio events
-  audio.addEventListener('play', () => {
+  // Audio events (bound via onActiveAudio so fading-out standby deck never fires UI/ended/timeupdate events)
+  onActiveAudio('play', () => {
     if (audioCtx && audioCtx.state === 'suspended') {
       audioCtx.resume().catch(() => {});
     }
@@ -4547,12 +5095,12 @@
     reportDesktopState();
   });
 
-  audio.addEventListener('playing', () => {
+  onActiveAudio('playing', () => {
     const track = state?.tracks?.[state.currentIndex];
     if (track?.id) streamRefreshTried.delete(track.id);
   });
 
-  audio.addEventListener('pause', () => {
+  onActiveAudio('pause', () => {
     renderTransportAndHero();
     if (deckOwnsPlayback) {
       saveState(true, false);
@@ -4560,7 +5108,7 @@
     reportDesktopState();
   });
 
-  audio.addEventListener('timeupdate', () => {
+  onActiveAudio('timeupdate', () => {
     updateTimeReadouts();
     updateMediaSessionPosition(false);
     const track = state?.tracks?.[state.currentIndex];
@@ -4624,26 +5172,21 @@
         } catch { /* ignore */ }
 
         const rem = effectiveEnd - audio.currentTime;
-        if (rem <= xfSec && !audio.dataset.xfDone) {
+        if (rem <= xfSec && !audio.dataset.xfDone && !xfadeInProgress) {
           audio.dataset.xfDone = '1';
-          const fadeDur = Math.max(0.15, Math.min(xfSec, Math.max(0.15, rem)));
-          if (masterGain && audioCtx) {
-            const now = audioCtx.currentTime;
-            masterGain.gain.cancelScheduledValues(now);
-            masterGain.gain.setValueAtTime(Math.max(0.0001, masterGain.gain.value), now);
-            masterGain.gain.linearRampToValueAtTime(0.0001, now + fadeDur);
+          const fadeDur = Math.max(0.25, Math.min(xfSec, Math.max(0.25, rem)));
+          const started = startDualDeckCrossfade(nextIdx, fadeDur);
+          if (!started) {
+            // Fallback if Web Audio context is unavailable
+            delete audio.dataset.xfDone;
           }
-          setTimeout(() => {
-            if (!state || !state.isPlaying || stopAfterCurrent) return;
-            loadTrack(nextIdx, true, 0);
-          }, Math.max(50, Math.round(fadeDur * 1000)));
         }
       }
     }
     if (deckOwnsPlayback) saveState(false, false);
   });
 
-  audio.addEventListener('loadedmetadata', () => {
+  onActiveAudio('loadedmetadata', () => {
     // Capture real duration for local files that had 0 duration initially
     const track = state?.tracks?.[state.currentIndex];
     if (track && Number.isFinite(audio.duration) && audio.duration > 0 && Math.abs((track.duration || 0) - audio.duration) > 1.5) {
@@ -4653,7 +5196,7 @@
     updateTimeReadouts();
   });
 
-  audio.addEventListener('ended', () => {
+  onActiveAudio('ended', () => {
     if (!state) return;
     if (stopAfterCurrent) {
       stopAfterCurrent = false;
@@ -4687,7 +5230,7 @@
     }
   });
 
-  audio.addEventListener('error', () => {
+  onActiveAudio('error', () => {
     if (!audio.getAttribute('src')) return;
     const track = state?.tracks?.[state.currentIndex];
     const code = audio.error?.code;
@@ -5200,20 +5743,30 @@
     $('pm-bin-label').title = projectmStatus.binary || '';
     $('pm-preset-label').textContent = projectmStatus.presetDir || 'Default / built-in';
     $('pm-preset-label').title = projectmStatus.presetDir || '';
+    const isLinux = (bridge?.platform || 'linux') === 'linux';
     $('pop-pm-toggle').textContent = running ? 'Close projectM' : 'Launch projectM';
     $('pop-pm-toggle').disabled = installing;
     $('pop-pm-presets').disabled = !projectmStatus.presetDir;
-    $('pop-qpwgraph').disabled = !projectmStatus.hasQpwgraph;
+    const qpwBtn = $('pop-qpwgraph');
+    if (qpwBtn) {
+      qpwBtn.hidden = !isLinux;
+      qpwBtn.disabled = !isLinux || !projectmStatus.hasQpwgraph;
+    }
+    const linuxInst = $('pop-pm-linux-install');
+    if (linuxInst) linuxInst.hidden = !isLinux;
+    const xplatNote = $('pop-pm-crossplat-note');
+    if (xplatNote) xplatNote.hidden = isLinux;
     const lbEl = $('pm-loopback-label');
     if (lbEl) {
       const lb = projectmStatus.loopback || {};
-      lbEl.textContent = running ? (lb.message || 'Checking…') : 'Idle';
-      lbEl.title = lb.target ? `Target: ${lb.target}${lb.actual ? ` | Actual: ${lb.actual}` : ''}` : '';
-      lbEl.style.color = !running ? '' : (lb.state === 'warn' ? '#f59e0b' : (lb.state === 'ok' || lb.state === 'rebound' ? '#22c55e' : ''));
+      lbEl.textContent = isLinux ? (running ? (lb.message || 'Checking…') : 'Idle') : 'N/A (OS default)';
+      lbEl.title = isLinux && lb.target ? `Target: ${lb.target}${lb.actual ? ` | Actual: ${lb.actual}` : ''}` : '';
+      lbEl.style.color = (!isLinux || !running) ? '' : (lb.state === 'warn' ? '#f59e0b' : (lb.state === 'ok' || lb.state === 'rebound' ? '#22c55e' : ''));
     }
     const rebindBtn = $('pop-pm-rebind');
     if (rebindBtn) {
-      rebindBtn.disabled = !running;
+      rebindBtn.hidden = !isLinux;
+      rebindBtn.disabled = !isLinux || !running;
       if (!rebindBtn.dataset.wired) {
         rebindBtn.dataset.wired = '1';
         rebindBtn.addEventListener('click', async () => {
@@ -5234,9 +5787,9 @@
         });
       }
     }
-    $('pop-pm-build4').disabled = installing;
-    $('pop-pm-rpm').disabled = installing || projectmStatus.hasDnf === false;
-    $('pop-pm-flatpak').disabled = installing || projectmStatus.hasFlatpak === false;
+    if ($('pop-pm-build4')) $('pop-pm-build4').disabled = installing;
+    if ($('pop-pm-rpm')) $('pop-pm-rpm').disabled = installing || projectmStatus.hasDnf === false;
+    if ($('pop-pm-flatpak')) $('pop-pm-flatpak').disabled = installing || projectmStatus.hasFlatpak === false;
   }
 
   function renderMixesList() {
@@ -5415,6 +5968,14 @@
     $('shade-expand').addEventListener('click', () => setShadeMode(false));
     $('tb-min-btn').addEventListener('click', () => bridge.minimizeWindow());
     $('tb-close-btn').addEventListener('click', () => bridge.hideWindow());
+    $('dsp-bypass-badge')?.addEventListener('click', () => {
+      window.OmniDeckDSP?.setMasterBypass?.(false);
+      showToast('Master DSP re-engaged');
+    });
+    $('tb-cmd-btn')?.addEventListener('click', () => {
+      if (window.OmniDeckCommandPalette?.open) window.OmniDeckCommandPalette.open();
+      else openJumpModal();
+    });
     $('shade-close').addEventListener('click', () => bridge.hideWindow());
     $('tb-browser-btn').addEventListener('click', () => bridge.showBrowser());
     $('tb-viz-btn').addEventListener('click', () => togglePopover('viz-popover', $('tb-viz-btn')));
@@ -5545,12 +6106,71 @@
       const midY = h / 2;
       const splitX = lastWaveformPct * w;
 
+      const track = state?.tracks?.[state.currentIndex];
+      const dur = (audio.src && Number.isFinite(audio.duration) && audio.duration > 0)
+        ? audio.duration
+        : (Number(track?.duration) || 0);
+      const abInfo = typeof window.__getActiveAbLoop === 'function' ? window.__getActiveAbLoop() : {};
+      const markers = typeof autoDjCore.computeWaveformMarkers === 'function'
+        ? autoDjCore.computeWaveformMarkers({
+            peaks,
+            duration: dur,
+            crossfadeSec: Number(deckPrefs.crossfadeSec || 0),
+            abA: abInfo?.abA ?? null,
+            abB: abInfo?.abB ?? null,
+            bookmarkTime: abInfo?.bookmarkTime ?? null
+          })
+        : null;
+
+      // Subtle trailing dead-air outro shading
+      if (markers?.deadAirStartPct !== null && markers?.deadAirStartPct !== undefined) {
+        const daX = markers.deadAirStartPct * w;
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.10)';
+        ctx.fillRect(daX, 0, Math.max(1, w - daX), h);
+      }
+
       for (let i = 0; i < count; i++) {
         const x = i * (barW + gap);
         const amp = Math.max(0.08, Math.min(1, peaks[i]));
         const barH = Math.max(2 * dpr, amp * (h - 4 * dpr));
         ctx.fillStyle = (x + barW * 0.5 <= splitX) ? accent : unplayed;
         ctx.fillRect(x, midY - barH / 2, barW, barH);
+      }
+
+      // Smart overlay markers: Crossfade trigger, A-B loop brackets, and Resume bookmark
+      if (markers) {
+        if (markers.xfStartPct !== null) {
+          const xfX = Math.round(markers.xfStartPct * w);
+          ctx.save();
+          ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+          ctx.lineWidth = Math.max(1, dpr);
+          ctx.setLineDash([3 * dpr, 2 * dpr]);
+          ctx.beginPath();
+          ctx.moveTo(xfX + 0.5, 0);
+          ctx.lineTo(xfX + 0.5, h);
+          ctx.stroke();
+          ctx.restore();
+        }
+        if (markers.abAPct !== null) {
+          const ax = Math.round(markers.abAPct * w);
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.9)';
+          ctx.fillRect(ax, 0, Math.max(1.5, 1.5 * dpr), h);
+        }
+        if (markers.abBPct !== null) {
+          const bx = Math.round(markers.abBPct * w);
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.9)';
+          ctx.fillRect(bx, 0, Math.max(1.5, 1.5 * dpr), h);
+        }
+        if (markers.bookmarkPct !== null) {
+          const bmx = Math.round(markers.bookmarkPct * w);
+          ctx.fillStyle = '#4ade80';
+          ctx.beginPath();
+          ctx.moveTo(bmx, 0);
+          ctx.lineTo(bmx - 3 * dpr, 5 * dpr);
+          ctx.lineTo(bmx + 3 * dpr, 5 * dpr);
+          ctx.closePath();
+          ctx.fill();
+        }
       }
     }
 
@@ -5769,9 +6389,7 @@
       }
     }
 
-    if (typeof audio !== 'undefined' && audio) {
-      audio.addEventListener('timeupdate', updateActiveLyricLine);
-    }
+    onActiveAudio('timeupdate', updateActiveLyricLine);
 
     async function refreshLyricsForTrack(track, force = false) {
       const body = $('lyrics-body');
@@ -6207,71 +6825,15 @@
     $('lyrics-refresh-btn')?.addEventListener('click', () => {
       refreshLyricsForTrack(state?.tracks?.[state.currentIndex], true);
     });
-    $('eq-import-eqf-btn')?.addEventListener('click', () => handleImportEqf(''));
     $('dsp-stop-after-btn')?.addEventListener('click', () => {
       stopAfterCurrent = !stopAfterCurrent;
       syncDspUi();
       showToast(stopAfterCurrent ? 'Will stop after current track' : 'Stop after current: Off');
     });
     $('dsp-sleep-btn')?.addEventListener('click', cycleSleepTimer);
-    $('dsp-crossfeed-btn')?.addEventListener('click', () => {
-      dspPrefs.crossfeed = !dspPrefs.crossfeed;
-      if (dspPrefs.crossfeed) dspPrefs.mono = false;
-      saveDspPrefs();
-      applyDspNodes();
-      syncDspUi();
-      showToast(dspPrefs.crossfeed ? 'Headphone Crossfeed: ON' : 'Headphone Crossfeed: OFF');
-    });
-    $('dsp-mono-btn')?.addEventListener('click', () => {
-      dspPrefs.mono = !dspPrefs.mono;
-      if (dspPrefs.mono) dspPrefs.crossfeed = false;
-      saveDspPrefs();
-      applyDspNodes();
-      syncDspUi();
-      showToast(dspPrefs.mono ? 'Mono Output: ON' : 'Stereo Output: ON');
-    });
-    const balSlider = $('dsp-balance-slider');
-    if (balSlider) {
-      balSlider.addEventListener('input', () => {
-        dspPrefs.balance = Number(balSlider.value) || 0;
-        saveDspPrefs();
-        applyDspNodes();
-      });
-      balSlider.addEventListener('dblclick', () => {
-        dspPrefs.balance = 0;
-        balSlider.value = '0';
-        saveDspPrefs();
-        applyDspNodes();
-        showToast('Balance centered');
-      });
-    }
-    const aeqBtn = $('eq-import-autoeq-btn');
-    if (aeqBtn) {
-      aeqBtn.addEventListener('click', async () => {
-        if (!bridge?.importAutoEq) return;
-        const res = await bridge.importAutoEq();
-        if (res?.canceled) return;
-        if (!res?.ok) { showToast(res?.error || 'AutoEQ import failed'); return; }
-        dspPrefs.autoEq = { name: res.name, preamp: res.preamp, filters: res.filters };
-        saveDspPrefs();
-        ensureAudioGraph();
-        rebuildAutoEqChain();
-        syncDspUi();
-        showToast(`AutoEQ loaded: ${res.name} (${res.filters.length} bands)`);
-      });
-      aeqBtn.addEventListener('contextmenu', (e) => {
-        e.preventDefault();
-        if (!dspPrefs.autoEq) return;
-        dspPrefs.autoEq = null;
-        saveDspPrefs();
-        rebuildAutoEqChain();
-        syncDspUi();
-        showToast('AutoEQ profile cleared');
-      });
-    }
     syncDspUi();
     $('eq-open-dsp-prefs-btn')?.addEventListener('click', () => {
-      if (typeof window.openDeckPreferences === 'function') window.openDeckPreferences('audio');
+      if (typeof window.openDeckPreferences === 'function') window.openDeckPreferences('dsp');
     });
 
     window.__deckDspApi = {
@@ -6287,6 +6849,7 @@
         saveDspPrefs();
         applyDspNodes();
         syncDspUi();
+        emitDspUpdated();
         return window.__deckDspApi.getState();
       },
       setMono: (enabled) => {
@@ -6295,6 +6858,7 @@
         saveDspPrefs();
         applyDspNodes();
         syncDspUi();
+        emitDspUpdated();
         return window.__deckDspApi.getState();
       },
       setBalance: (val) => {
@@ -6302,6 +6866,7 @@
         saveDspPrefs();
         applyDspNodes();
         syncDspUi();
+        emitDspUpdated();
         return window.__deckDspApi.getState();
       },
       importAutoEq: async () => {
@@ -6314,6 +6879,7 @@
         ensureAudioGraph();
         rebuildAutoEqChain();
         syncDspUi();
+        emitDspUpdated();
         showToast(`AutoEQ loaded: ${res.name} (${res.filters.length} bands)`);
         return { ok: true, name: res.name, count: res.filters.length };
       },
@@ -6322,21 +6888,11 @@
         saveDspPrefs();
         rebuildAutoEqChain();
         syncDspUi();
+        emitDspUpdated();
         showToast('AutoEQ profile cleared');
         return window.__deckDspApi.getState();
       },
       importEqf: () => handleImportEqf(''),
-      importWinampRepo: async () => {
-        if (!bridge?.importWinampRepoPresets) return { ok: false, error: 'Unavailable' };
-        const res = await bridge.importWinampRepoPresets();
-        if (!res?.ok) return res;
-        eqState.customPresets = { ...(eqState.customPresets || {}), ...(res.presets || {}) };
-        if (typeof syncEqUI === 'function') syncEqUI();
-        if (typeof saveEqState === 'function') saveEqState();
-        else if (typeof persistEqState === 'function') persistEqState();
-        showToast(`Imported ${res.count} classic Winamp EQ presets`);
-        return res;
-      },
       exportEqPack: async () => {
         if (!bridge?.exportEqPack) return { ok: false, error: 'Unavailable' };
         const res = await bridge.exportEqPack({
@@ -6356,6 +6912,7 @@
         eqState.albumPins = { ...(eqState.albumPins || {}), ...(res.albumPins || {}) };
         if (res.genreOverrides && Object.keys(res.genreOverrides).length) {
           deckPrefs.genreOverrides = { ...(deckPrefs.genreOverrides || {}), ...res.genreOverrides };
+          bridge.saveDeckPrefs({ genreOverrides: deckPrefs.genreOverrides });
         }
         if (typeof syncEqUI === 'function') syncEqUI();
         if (typeof saveEqState === 'function') saveEqState();
@@ -6474,7 +7031,19 @@
         } catch {}
       };
 
-      audio.addEventListener('loadedmetadata', () => {
+      window.__getActiveAbLoop = () => {
+        const key = getCurrentTrackKey();
+        const sameTrack = Boolean(key && key === abTrackKey);
+        const bmMap = readBookmarks();
+        const bm = key && bmMap[key] ? Number(bmMap[key].time) : null;
+        return {
+          abA: sameTrack ? abA : null,
+          abB: sameTrack ? abB : null,
+          bookmarkTime: Number.isFinite(bm) ? bm : null
+        };
+      };
+
+      onActiveAudio('loadedmetadata', () => {
         const key = getCurrentTrackKey();
         if (key && key !== abTrackKey) clearAbLoop(true);
         syncAbUi();
@@ -6492,7 +7061,7 @@
         }
       });
 
-      audio.addEventListener('timeupdate', () => {
+      onActiveAudio('timeupdate', () => {
         // A-B Loop enforcement
         if (abA !== null && abB !== null) {
           const curKey = getCurrentTrackKey();
@@ -6522,7 +7091,7 @@
         }
       });
 
-      audio.addEventListener('ended', () => {
+      onActiveAudio('ended', () => {
         const key = getCurrentTrackKey();
         if (!key) return;
         const map = readBookmarks();
@@ -6902,11 +7471,11 @@
       });
 
       ['play', 'pause', 'loadedmetadata', 'emptied'].forEach((ev) => {
-        audio.addEventListener(ev, () => {
+        onActiveAudio(ev, () => {
           if (isOpen) { syncMeta(); syncTime(); }
         });
       });
-      audio.addEventListener('timeupdate', () => {
+      onActiveAudio('timeupdate', () => {
         if (isOpen) syncTime();
       });
 
@@ -7016,7 +7585,7 @@
       });
 
       ['loadedmetadata', 'play'].forEach((ev) => {
-        audio.addEventListener(ev, () => checkAndFollow(true));
+        onActiveAudio(ev, () => checkAndFollow(true));
       });
 
       syncBtn();
@@ -7028,35 +7597,6 @@
       }, 250);
     })();
 
-    $('eq-export-pack-btn')?.addEventListener('click', async () => {
-      if (!bridge?.exportEqPack) return;
-      const res = await bridge.exportEqPack({
-        customPresets: eqState.customPresets || {},
-        albumPins: eqState.albumPins || {},
-        genreOverrides: deckPrefs.genreOverrides || eqState.genreOverrides || {}
-      });
-      if (res?.ok) showToast('Exported EQ Preset Pack');
-      else if (!res?.canceled) showToast(res?.error || 'EQ Pack export failed');
-    });
-    $('eq-import-pack-btn')?.addEventListener('click', async () => {
-      if (!bridge?.importEqPack) return;
-      const res = await bridge.importEqPack();
-      if (res?.canceled) return;
-      if (!res?.ok) { showToast(res?.error || 'EQ Pack import failed'); return; }
-      const pCount = Object.keys(res.customPresets || {}).length;
-      const pinCount = Object.keys(res.albumPins || {}).length;
-      const ruleCount = Object.keys(res.genreOverrides || {}).length;
-      eqState.customPresets = { ...(eqState.customPresets || {}), ...(res.customPresets || {}) };
-      eqState.albumPins = { ...(eqState.albumPins || {}), ...(res.albumPins || {}) };
-      if (ruleCount) {
-        deckPrefs.genreOverrides = { ...(deckPrefs.genreOverrides || {}), ...res.genreOverrides };
-        bridge.saveDeckPrefs({ genreOverrides: deckPrefs.genreOverrides });
-      }
-      if (typeof syncEqUI === 'function') syncEqUI();
-      if (typeof saveEqState === 'function') saveEqState();
-      else if (typeof persistEqState === 'function') persistEqState();
-      showToast(`Imported EQ Pack (${pCount} presets, ${pinCount} album pins, ${ruleCount} genre rules)`);
-    });
     $('wsz-skin-btn')?.addEventListener('click', () => handleImportWsz(''));
     $('wsz-skin-btn')?.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -7259,6 +7799,7 @@
       autoDjMode = AUTODJ_MODES[(idx + 1) % AUTODJ_MODES.length];
       localStorage.setItem(AUTODJ_MODE_KEY, autoDjMode);
       syncQueueGuardUi();
+      emitAutoDjUpdated();
       showToast(`Local Auto-DJ: ${AUTODJ_LABELS[autoDjMode] || autoDjMode}`);
     });
     $('autodj-btn')?.addEventListener('contextmenu', (e) => {
@@ -7267,6 +7808,7 @@
         autoDjMode = 'smart';
         localStorage.setItem(AUTODJ_MODE_KEY, autoDjMode);
         syncQueueGuardUi();
+        emitAutoDjUpdated();
       }
       triggerLocalAutoDj({ autoPlay: false, count: 3 });
     });
@@ -7646,6 +8188,10 @@
       getPrefs: () => ({ ...deckPrefs }),
       updatePrefs: (patch) => {
         Object.assign(deckPrefs, patch);
+        if (patch && 'cleanExemptArtists' in patch) {
+          syncCleanExemptFromPrefs();
+          emitAutoDjUpdated();
+        }
         bridge.saveDeckPrefs(patch);
         applyAccentColor();
         renderPanelsAndChrome();
@@ -7693,6 +8239,12 @@
     mySenderId = initData.senderId;
     if (initData.settings) desktopSettings = Object.assign(desktopSettings, initData.settings);
     if (initData.deckPrefs) deckPrefs = Object.assign(deckPrefs, initData.deckPrefs);
+    const hydratedXf = Math.max(0, Math.min(10, Number(deckPrefs.crossfadeSec || 0)));
+    if ($('eq-xfade-range')) $('eq-xfade-range').value = String(hydratedXf);
+    if ($('eq-xfade-val')) $('eq-xfade-val').textContent = `${hydratedXf}s`;
+    if ($('eq-xfade-bpm-btn')) $('eq-xfade-bpm-btn').classList.toggle('active', Boolean(deckPrefs.crossfadeBpmSync));
+    syncCleanExemptFromPrefs();
+    emitAutoDjUpdated();
     window.__deckPrefsHydrated = deckPrefs;
     if (!window.__startupAutoAnalyzeScheduled && deckPrefs.autoAnalyzeOnLoad && bridge?.library?.analyzeBatch) {
       window.__startupAutoAnalyzeScheduled = true;

@@ -98,9 +98,13 @@ contextBridge.exposeInMainWorld('deckBridge', {
     ipcRenderer.on('deck:projectm-changed', handler);
     return () => ipcRenderer.removeListener('deck:projectm-changed', handler);
   },
-
-  // Optional Butterchurn check (only active if user installs butterchurn + butterchurn-presets)
-  checkButterchurn: () => ipcRenderer.invoke('deck:check-butterchurn'),
+  sendProjectMCommand: (payload) => ipcRenderer.invoke('deck:projectm-command', payload),
+  listProjectMPresets: (force) => ipcRenderer.invoke('deck:projectm-list-presets', Boolean(force)),
+  onProjectMState: (cb) => {
+    const handler = (_event, st) => cb(st);
+    ipcRenderer.on('deck:projectm-state', handler);
+    return () => ipcRenderer.removeListener('deck:projectm-state', handler);
+  },
 
   // Media Library Manager
   library: {

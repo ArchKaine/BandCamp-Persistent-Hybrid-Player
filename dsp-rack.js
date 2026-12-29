@@ -23,11 +23,11 @@
       }
       .dspr-flow {
         font-size: 10.5px;
-        opacity: 0.7;
+        color: var(--text-muted, #939cad);
         padding: 6px 9px;
-        border-radius: 6px;
-        background: rgba(0,0,0,0.22);
-        border: 1px solid rgba(255,255,255,0.07);
+        border-radius: var(--radius-sm, 6px);
+        background: var(--bg-inset, rgba(0,0,0,0.22));
+        border: 1px solid var(--border, rgba(255,255,255,0.07));
         white-space: nowrap;
         overflow-x: auto;
       }
@@ -37,9 +37,9 @@
         gap: 8px;
       }
       .dspr-card {
-        background: rgba(0,0,0,0.28);
-        border: 1px solid rgba(255,255,255,0.1);
-        border-radius: 8px;
+        background: var(--bg-elevated, rgba(0,0,0,0.28));
+        border: 1px solid var(--border, rgba(255,255,255,0.1));
+        border-radius: var(--radius-md, 8px);
         padding: 9px 11px;
         display: flex;
         flex-direction: column;
@@ -47,7 +47,7 @@
         transition: border-color 0.15s ease, opacity 0.15s ease;
       }
       .dspr-card.active {
-        border-color: rgba(56,189,248,0.45);
+        border-color: var(--accent-border, rgba(56,189,248,0.45));
       }
       .dspr-card.dragging {
         opacity: 0.45;
@@ -66,7 +66,7 @@
       }
       .dspr-handle {
         cursor: grab;
-        opacity: 0.55;
+        color: var(--text-muted, #939cad);
         font-size: 14px;
         user-select: none;
       }
@@ -76,7 +76,7 @@
       }
       .dspr-sub {
         font-size: 11px;
-        opacity: 0.7;
+        color: var(--text-muted, #939cad);
       }
       .dspr-controls {
         display: flex;
@@ -86,19 +86,19 @@
       }
       .dspr-btn {
         padding: 3px 8px;
-        border-radius: 5px;
-        border: 1px solid rgba(255,255,255,0.16);
-        background: rgba(255,255,255,0.06);
-        color: inherit;
+        border-radius: var(--radius-sm, 5px);
+        border: 1px solid var(--border-strong, rgba(255,255,255,0.16));
+        background: var(--bg-panel, rgba(255,255,255,0.06));
+        color: var(--text, inherit);
         font-size: 11px;
         font-weight: 600;
         cursor: pointer;
       }
-      .dspr-btn:hover { background: rgba(255,255,255,0.13); }
+      .dspr-btn:hover { background: var(--bg-hover, rgba(255,255,255,0.13)); }
       .dspr-btn.on {
-        border-color: rgba(56,189,248,0.55);
-        background: rgba(56,189,248,0.2);
-        color: #7dd3fc;
+        border-color: var(--accent-border, rgba(56,189,248,0.55));
+        background: var(--accent, #1da0c3);
+        color: var(--accent-fg, #0b1015);
       }
       .dspr-row {
         display: flex;
@@ -108,7 +108,7 @@
       }
       .dspr-slider {
         flex: 1 1 110px;
-        accent-color: #38bdf8;
+        accent-color: var(--accent, #38bdf8);
       }
       .dspr-out {
         display: flex;
@@ -117,13 +117,13 @@
         flex-wrap: wrap;
         gap: 8px;
         padding: 8px 10px;
-        border-radius: 7px;
-        background: rgba(0,0,0,0.22);
-        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: var(--radius-md, 7px);
+        background: var(--bg-elevated, rgba(0,0,0,0.22));
+        border: 1px solid var(--border, rgba(255,255,255,0.08));
       }
       .dspr-status {
         font-size: 11px;
-        opacity: 0.72;
+        color: var(--text-muted, #939cad);
         min-height: 14px;
       }
     `;

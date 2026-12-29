@@ -4,15 +4,60 @@
  * <userData>/plugins/<plugin-id>/manifest.json
  * ============================================================================ */
 const { ipcMain, dialog, shell } = require('electron');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
 const DISABLED_META_KEY = 'plugins_disabled_json';
+const SEEDED_META_KEY = 'plugins_bundled_seeded_json';
 const VALID_ID_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const RESERVED_IDS = new Set([
   'eq', 'queue', 'library', 'analysis', 'lyrics', 'audio-lab', 'dsp-rack'
 ]);
+
+function copyDirRecursive(srcDir, destDir) {
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const dirent of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, dirent.name);
+    const destPath = path.join(destDir, dirent.name);
+    if (dirent.isDirectory()) {
+      copyDirRecursive(srcPath, destPath);
+    } else if (dirent.isFile()) {
+      fs.writeFileSync(destPath, fs.readFileSync(srcPath));
+    }
+  }
+}
+
+function resolvePythonCmd() {
+  const candidates = process.platform === 'win32'
+    ? [
+        { cmd: 'py', args: ['-3'] },
+        { cmd: 'python3', args: [] },
+        { cmd: 'python', args: [] }
+      ]
+    : process.platform === 'darwin'
+      ? [
+          { cmd: '/opt/homebrew/bin/python3', args: [] },
+          { cmd: '/usr/local/bin/python3', args: [] },
+          { cmd: 'python3', args: [] },
+          { cmd: 'python', args: [] }
+        ]
+      : [
+          { cmd: 'python3', args: [] },
+          { cmd: 'python', args: [] }
+        ];
+  for (const c of candidates) {
+    try {
+      const r = spawnSync(c.cmd, [...c.args, '--version'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 3000
+      });
+      if (r.status === 0) return c;
+    } catch {}
+  }
+  return candidates[candidates.length - 1];
+}
 
 function resolveInside(baseDir, relPath) {
   if (!relPath || typeof relPath !== 'string') return null;
@@ -25,12 +70,14 @@ function resolveInside(baseDir, relPath) {
 }
 
 class PluginManager {
-  constructor({ configDir, getDb, getDialogParent }) {
+  constructor({ configDir, bundledDir, getDb, getDialogParent }) {
     this.configDir = configDir;
     this.pluginsDir = path.join(configDir, 'plugins');
+    this.bundledDir = bundledDir || path.join(__dirname, 'bundled-plugins');
     this.getDb = getDb;
     this.getDialogParent = getDialogParent;
     this.ensurePluginsDir();
+    this.seedBundledPlugins();
   }
 
   ensurePluginsDir() {
@@ -39,6 +86,72 @@ class PluginManager {
     } catch (err) {
       console.warn('[PluginManager] Could not create plugins dir:', err?.message || err);
     }
+  }
+
+  _getSeededSet() {
+    try {
+      const db = this.getDb?.();
+      const raw = db?.getMeta?.(SEEDED_META_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(arr) ? arr.map(String) : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  _saveSeededSet(seededSet) {
+    try {
+      const db = this.getDb?.();
+      db?.setMeta?.(SEEDED_META_KEY, JSON.stringify([...seededSet].sort()));
+    } catch (err) {
+      console.warn('[PluginManager] Failed to save seeded bundled plugins:', err?.message || err);
+    }
+  }
+
+  seedBundledPlugins() {
+    if (!this.bundledDir || !fs.existsSync(this.bundledDir)) return [];
+    const seeded = this._getSeededSet();
+    let changed = false;
+    const newlySeeded = [];
+
+    let dirEntries = [];
+    try {
+      dirEntries = fs.readdirSync(this.bundledDir, { withFileTypes: true });
+    } catch (err) {
+      console.warn('[PluginManager] Could not read bundled plugins dir:', err?.message || err);
+      return [];
+    }
+
+    for (const dirent of dirEntries) {
+      if (!dirent.isDirectory() || dirent.name.startsWith('.')) continue;
+      const srcDir = path.join(this.bundledDir, dirent.name);
+      const manifestPath = path.join(srcDir, 'manifest.json');
+      if (!fs.existsSync(manifestPath)) continue;
+
+      try {
+        const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        const id = String(manifest?.id || '').trim();
+        if (!VALID_ID_RE.test(id) || RESERVED_IDS.has(id)) continue;
+
+        const destDir = path.join(this.pluginsDir, id);
+        if (fs.existsSync(destDir)) {
+          if (!seeded.has(id)) {
+            seeded.add(id);
+            changed = true;
+          }
+        } else if (!seeded.has(id)) {
+          copyDirRecursive(srcDir, destDir);
+          seeded.add(id);
+          newlySeeded.push(id);
+          changed = true;
+        }
+      } catch (err) {
+        console.warn(`[PluginManager] Failed to seed bundled plugin "${dirent.name}":`, err?.message || err);
+      }
+    }
+
+    if (changed) this._saveSeededSet(seeded);
+    return newlySeeded;
   }
 
   _getDisabledSet() {
@@ -252,9 +365,9 @@ class PluginManager {
       '    print(json.dumps({"ok": True, "id": pid}))'
     ].join('\n');
 
-    const pyBin = process.platform === 'win32' ? 'python' : 'python3';
+    const py = resolvePythonCmd();
     return await new Promise((resolve) => {
-      const proc = spawn(pyBin, ['-c', pyScript, targetFile, this.pluginsDir], { windowsHide: true });
+      const proc = spawn(py.cmd, [...py.args, '-c', pyScript, targetFile, this.pluginsDir], { windowsHide: true });
       let stdout = '';
       let stderr = '';
       proc.stdout.on('data', (d) => { stdout += d.toString('utf8'); });

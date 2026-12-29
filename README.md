@@ -33,13 +33,16 @@ Highlights include:
 * **Detached Lyrics Window (`Ctrl+Y`):** Standalone, pin-able OS window with real-time synced highlighting, click-to-seek, and broad embedded tag support (`SYLT`, `USLT`, `TXXX`, Vorbis/APE, MP4 atoms, WMA, `.lrc`)
 * **Opt-In Missing Album Art Lookup:** One-click **Find Art** search across iTunes & MusicBrainz/Cover Art Archive (with Unicode ligature folding and local file picker) that saves `cover.jpg` directly to album folders
 * Multi-Tab Queues with auto-follow, A–B looping, and long-track bookmarks
-* **Smart Auto-DJ** with TF-IDF genre graph, BPM & Camelot harmonic matching, time-based repeat cooldowns, session learning, and 24-hour circadian vibe nudging
+* **True Dual-Deck Equal-Power Crossfade & BPM Sync:** A/B dual-deck Web Audio playback with 64-point constant-power cosine/sine curves, independent per-deck ReplayGain matching during overlap, album-aware gapless bypass (with instant prebuffered deck promotion), waveform-aware dead-air outro trimming, and optional **BPM-Synced Crossfade (`BPM`)** that gently nudges close/half-time tempos (±6%) and shortens fades on BPM clashes
+* **True Master A/B Bypass:** Click-free `15 ms` dry/wet bypass across the entire EQ + DSP chain (keeping ReplayGain loudness matched) with a persistent amber **`DSP BYPASSED`** badge in the titlebar
+* **Smart Waveform Scrubber:** Cached waveform display with trailing dead-air shading, live crossfade trigger line, A–B loop brackets, and long-track resume bookmark markers
+* **Smart Auto-DJ & Live Steering API:** TF-IDF genre graph, BPM & Camelot harmonic matching, time-based repeat cooldowns, session learning, 24-hour circadian vibe nudging, persistent **Clean Masters artist exemptions** (for AI/vocoder catalogs with intentional 16 kHz shelves), and per-slot **Lock / Swap** hooks
+* **First-Party & Modular Plugins (`API.md`):** Extensible plugin host supporting **Auto-DJ Cockpit** (Energy Arc BPM sparkline, Camelot flow dots, Lock/Swap, Clean Masters exemptions), **Command Palette (`Ctrl+K`)**, **True-Peak Meter & Master Bypass**, and **Per-Device DSP Profiles** (auto-switching EQ/AutoEQ/Crossfeed per output device)
 * **Local Audio Analysis Suite** (`ffmpeg`): Dynamic Range (TT-DR), BPM & Musical Key (Camelot), and Spectral / Fake-FLAC shelf detection with on-play lazy scanning and parallel batch queues
 * **Studio Meters (Analysis Mode):** Real-time RTA with Peak Hold, Lissajous Vectorscope, and Phase Correlation meter
 * **Hardware-Adaptive Performance Engine:** Automatically scales parallel `ffmpeg` workers and unlimited progressive tracklist rendering to your CPU and RAM
 * Genre Auto-EQ, per-album EQ pinning, Winamp skin (`.wsz`) and preset (`.eqf`) support, and EQ Pack (`.json`) import/export
-* ReplayGain, gapless playback, and crossfade
-* Cached waveform scrubber
+* **Verification & Automated Tests:** Run `npm run check` (syntax checks across all JS modules) and `npm test` (zero-dependency `node:test` unit suite for preferences schema, Auto-DJ/crossfade math, SQLite v1→v2 migrations, and preload bridge parity)
 * Built-in visualizers and native projectM support
 * Local music playback and M3U/M3U8 playlists
 * Winamp-style Media Library with Smart Search operators and Offline Listening Stats
@@ -548,6 +551,7 @@ Standalone installers can be generated using **electron-builder**. Artifacts are
 
 ```bash
 npm install
+npm run check && npm test
 npm run dist:linux
 npm run dist:win
 npm run dist:mac
@@ -579,6 +583,7 @@ OmniDeck Studio is designed to be driven from the keyboard just as easily as the
 | `Ctrl+Y` (`Cmd+Y`) | Toggle Detached Lyrics Window (or Lyrics Drawer in Classic mode) |
 | `Shift+T` | Toggle Theater Mode |
 | `F` / `Esc` *(in Theater Mode)* | Toggle Fullscreen / Exit Theater Mode |
+| `Ctrl+K` (`Cmd+K`) | Open Command Palette (with `command-palette` plugin; `⌘K` button in titlebar) |
 | `Ctrl+P` (`Cmd+P`) | Open Deck, Skin & Library Preferences |
 | `J` | Jump to Current Track |
 | `V` | Cycle Visualizers |
@@ -607,7 +612,7 @@ OmniDeck Studio stores its configuration inside Electron's standard `userData` d
 | File / Folder | Purpose |
 | --- | --- |
 | `omnideck.db` | Native SQLite database (WAL mode) storing the Media Library, watched folders, play statistics, audiophile analysis results (LUFS, True Peak, LRA, DR, BPM/Key, Spectral), Smart Playlists, and up to 15,000 cached waveforms. |
-| `plugins/` | Local user plugins discovered on startup (see [API.md](API.md#5-plugin-architecture-structure--installation)). |
+| `plugins/` | Local user plugins discovered on startup (see [API.md](API.md#6-plugin-architecture-runtime-host--installation)). |
 | `gm-store.json` | Playback queues, saved mixes, user preferences, EQ presets, mastering shaper state (Tilt, Scale, Auto-Gain, RTA, Contour, Analog Glue), Auto-EQ rules, album pins, and update metadata. |
 | `desktop-settings.json` | Desktop-specific settings including projectM paths and global shortcut assignments. |
 | `window-state.json` | Window sizes, positions, drawer state, and panel preferences. |
