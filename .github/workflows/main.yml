@@ -24,8 +24,8 @@ jobs:
 
   build:
     needs: test
-    fail-fast: false
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
