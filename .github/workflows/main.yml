@@ -29,11 +29,11 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            cmd: npm run dist:linux
+            cmd: npm run dist:linux -- --publish never
           - os: windows-latest
-            cmd: npm run dist:win
+            cmd: npm run dist:win -- --publish never
           - os: macos-latest
-            cmd: npm run dist:mac
+            cmd: npm run dist:mac -- --publish never
     runs-on: ${{ matrix.os }}
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
