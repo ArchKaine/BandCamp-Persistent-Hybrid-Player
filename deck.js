@@ -5907,6 +5907,8 @@
     $('pm-preset-label').textContent = projectmStatus.presetDir || 'Default / built-in';
     $('pm-preset-label').title = projectmStatus.presetDir || '';
     const isLinux = (bridge?.platform || 'linux') === 'linux';
+    const isMac = bridge?.platform === 'darwin';
+    const hasLoopbackUi = isLinux || isMac;
     $('pop-pm-toggle').textContent = running ? 'Close projectM' : 'Launch projectM';
     $('pop-pm-toggle').disabled = installing;
     $('pop-pm-presets').disabled = !projectmStatus.presetDir;
@@ -5922,14 +5924,14 @@
     const lbEl = $('pm-loopback-label');
     if (lbEl) {
       const lb = projectmStatus.loopback || {};
-      lbEl.textContent = isLinux ? (running ? (lb.message || 'Checking…') : 'Idle') : 'N/A (OS default)';
-      lbEl.title = isLinux && lb.target ? `Target: ${lb.target}${lb.actual ? ` | Actual: ${lb.actual}` : ''}` : '';
-      lbEl.style.color = (!isLinux || !running) ? '' : (lb.state === 'warn' ? '#f59e0b' : (lb.state === 'ok' || lb.state === 'rebound' ? '#22c55e' : ''));
+      lbEl.textContent = hasLoopbackUi ? (running ? (lb.message || 'Checking…') : 'Idle') : 'N/A (OS default)';
+      lbEl.title = hasLoopbackUi && lb.target ? `Target: ${lb.target}${lb.actual ? ` | Actual: ${lb.actual}` : ''}` : '';
+      lbEl.style.color = (!hasLoopbackUi || !running) ? '' : (lb.state === 'warn' ? '#f59e0b' : (lb.state === 'ok' || lb.state === 'rebound' ? '#22c55e' : ''));
     }
     const rebindBtn = $('pop-pm-rebind');
     if (rebindBtn) {
-      rebindBtn.hidden = !isLinux;
-      rebindBtn.disabled = !isLinux || !running;
+      rebindBtn.hidden = !hasLoopbackUi;
+      rebindBtn.disabled = !hasLoopbackUi || !running;
       if (!rebindBtn.dataset.wired) {
         rebindBtn.dataset.wired = '1';
         rebindBtn.addEventListener('click', async () => {
@@ -8232,7 +8234,8 @@
         return;
       }
 
-      if (e.altKey && e.key.toLowerCase() === 'v') {
+      const isMacAltChar = e.key === 'Dead' || (e.key && e.key.length === 1 && e.key.charCodeAt(0) > 127);
+      if (!typing && e.altKey && !e.ctrlKey && !e.metaKey && (e.key.toLowerCase() === 'v' || (isMacAltChar && e.code === 'KeyV'))) {
         e.preventDefault();
         onPmToggle();
         return;
@@ -8419,6 +8422,7 @@
       else if (cmd === 'mute') toggleMute();
       else if (cmd === 'stop') stopPlayback();
       else if (cmd === 'toggle-shade') setShadeMode(!deckPrefs.shaded);
+      else if (cmd === 'open-prefs') window.openDeckPreferences?.();
       else if (cmd === 'pause-yield') {
         if (isAudioPlaying()) {
           audio.pause();
@@ -8499,6 +8503,16 @@
     buildEqSliders();
     wireEvents();
     wireIpcListeners();
+    if (bridge?.platform === 'darwin') {
+      for (const id of ['tb-cmd-btn', 'tb-prefs-btn', 'tb-viz-btn', 'tb-browser-btn', 'library-toggle-btn', 'lyrics-toggle-btn', 'pm-toggle-btn']) {
+        const el = $(id);
+        if (el && el.title) {
+          el.title = el.title.replace(/Ctrl\+/g, 'Cmd+').replace(/Alt\+/g, 'Option+');
+        }
+      }
+      if ($('tb-close-btn')) $('tb-close-btn').title = 'Hide OmniDeck Studio to Dock / menu bar (keeps audio playing)';
+      if ($('shade-close')) $('shade-close').title = 'Hide OmniDeck Studio to Dock / menu bar';
+    }
 
     const initData = await bridge.getInit();
     mySenderId = initData.senderId;

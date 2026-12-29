@@ -1122,11 +1122,22 @@
       }
     }, true);
 
-    // Alt+1..4 workspace shortcuts
+    // Alt+1..5 workspace shortcuts
     window.addEventListener('keydown', (e) => {
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      const idx = Number(e.key) - 1;
-      if (idx >= 0 && idx < state.workspaces.length) {
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) {
+        return;
+      }
+      let num = Number(e.key);
+      if (!(Number.isInteger(num) && num >= 1 && num <= 9)) {
+        if (e.key === 'Dead' || (e.key && e.key.length === 1 && e.key.charCodeAt(0) > 127)) {
+          const m = /^(?:Digit|Numpad)([1-9])$/.exec(e.code || '');
+          if (m) num = Number(m[1]);
+        }
+      }
+      const idx = num - 1;
+      if (Number.isInteger(idx) && idx >= 0 && idx < state.workspaces.length) {
         e.preventDefault();
         switchWorkspace(state.workspaces[idx].id);
       }
@@ -1145,6 +1156,7 @@
     const shadeVol = document.getElementById('shade-vol');
     if (shadeBar && shadeVol) {
       shadeBar.addEventListener('wheel', (e) => {
+        if (!e.deltaY || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
         e.preventDefault();
         const step = e.deltaY < 0 ? 0.04 : -0.04;
         const next = Math.min(1, Math.max(0, (parseFloat(shadeVol.value) || 0) + step));

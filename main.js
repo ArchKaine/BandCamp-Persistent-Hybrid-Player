@@ -13,7 +13,8 @@ const {
   Notification,
   screen,
   clipboard,
-  protocol
+  protocol,
+  nativeImage
 } = require('electron');
 const { spawn, spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
@@ -154,6 +155,9 @@ if (!gotSingleLock) {
 let mainWindow = null;
 let deckWindow = null;
 let tray = null;
+let downloadsWatcher = null;
+let pendingMacOpenFiles = [];
+let macOpenFilesTimer = null;
 let isQuitting = false;
 let missingScriptShown = false;
 let browserUserRequested = false;
@@ -218,10 +222,12 @@ function pickBestReleaseAsset(assets) {
       ? findFirst((n) => n.endsWith('.appimage'))
       : (findFirst((n) => n.endsWith('.rpm')) || findFirst((n) => n.endsWith('.appimage')));
   } else if (process.platform === 'darwin') {
-    const archHint = process.arch === 'arm64' ? 'arm64' : 'x64';
+    const archHint = (process.arch === 'arm64' || Boolean(app.runningUnderARM64Translation)) ? 'arm64' : 'x64';
     pick = findFirst((n) => n.endsWith('.dmg') && n.includes(archHint))
-      || findFirst((n) => n.endsWith('.dmg'))
       || findFirst((n) => n.endsWith('.zip') && n.includes(archHint))
+      || findFirst((n) => n.endsWith('.dmg') && n.includes('universal'))
+      || findFirst((n) => n.endsWith('.zip') && n.includes('universal'))
+      || findFirst((n) => n.endsWith('.dmg'))
       || findFirst((n) => n.endsWith('.zip'));
   } else if (process.platform === 'win32') {
     const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE || process.env.PORTABLE_EXECUTABLE_DIR);
@@ -641,7 +647,7 @@ function scheduleWindowStateSave() {
 }
 
 function recordMainWindowSize() {
-  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()) return;
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized() || mainWindow.isFullScreen()) return;
   const maximized = mainWindow.isMaximized();
   windowState.main.isMaximized = maximized;
   if (!maximized) {
@@ -655,7 +661,7 @@ function recordMainWindowSize() {
 }
 
 function recordDeckWindowSize() {
-  if (!deckWindow || deckWindow.isDestroyed()) return;
+  if (!deckWindow || deckWindow.isDestroyed() || deckWindow.isMinimized() || deckWindow.isFullScreen()) return;
   const [w, h] = deckWindow.getSize();
   if (w >= DECK_MIN_WIDTH) {
     windowState.deck.width = w;
@@ -818,6 +824,22 @@ function focusPreferredWindow() {
   }
 }
 
+function hideWindowSafely(win, onHidden) {
+  if (!win || win.isDestroyed()) return;
+  if (process.platform === 'darwin' && win.isFullScreen()) {
+    win.once('leave-full-screen', () => {
+      if (!win.isDestroyed()) {
+        win.hide();
+        if (typeof onHidden === 'function') onHidden();
+      }
+    });
+    win.setFullScreen(false);
+    return;
+  }
+  win.hide();
+  if (typeof onHidden === 'function') onHidden();
+}
+
 function showMainWindow(url) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   browserUserRequested = true;
@@ -836,7 +858,7 @@ function showMainWindow(url) {
 function toggleMainWindowVisibility() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused()) {
-    mainWindow.hide();
+    hideWindowSafely(mainWindow);
   } else {
     showMainWindow();
   }
@@ -855,7 +877,7 @@ function findFolderCoverCaseInsensitive(audioPath) {
   const scanDir = (dir, strictPreferredOnly) => {
     try {
       const entries = fs.readdirSync(dir);
-      const images = entries.filter((name) => imgExts.has(path.extname(name).toLowerCase()));
+      const images = entries.filter((name) => !name.startsWith('.') && imgExts.has(path.extname(name).toLowerCase()));
       if (!images.length) return null;
       for (const pref of preferredNames) {
         const hit = images.find((name) => path.basename(name, path.extname(name)).toLowerCase() === pref);
@@ -1277,7 +1299,7 @@ function findBestImageInDir(dirPath) {
   }
   let best = null;
   for (const ent of entries) {
-    if (!ent.isFile()) continue;
+    if (ent.name.startsWith('.') || !ent.isFile()) continue;
     const ext = path.extname(ent.name).toLowerCase();
     if (!ART_IMAGE_EXTS.has(ext)) continue;
     const full = path.join(dirPath, ent.name);
@@ -1754,10 +1776,12 @@ function buildLocalTracksFromPaths(rawPaths, overrideMap = new Map()) {
       if (st.isDirectory()) {
         const entries = fs.readdirSync(resolved).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
         for (const entry of entries) {
+          if (entry.startsWith('.') || entry === '__MACOSX') continue;
           addOne(path.join(resolved, entry));
         }
         return;
       }
+      if (path.basename(resolved).startsWith('._')) return;
       const ext = path.extname(resolved).toLowerCase();
       if (!AUDIO_EXTENSIONS.has(ext)) return;
     } catch {
@@ -1934,6 +1958,30 @@ function isExecutableFile(filePath) {
   }
 }
 
+function resolveMacAppBundleExecutable(bundlePath) {
+  if (process.platform !== 'darwin' || !bundlePath || !bundlePath.toLowerCase().endsWith('.app')) return '';
+  try {
+    if (!fs.statSync(bundlePath).isDirectory()) return '';
+    const plistPath = path.join(bundlePath, 'Contents', 'Info.plist');
+    if (fs.existsSync(plistPath)) {
+      const plist = fs.readFileSync(plistPath, 'utf8');
+      const m = plist.match(/<key>CFBundleExecutable<\/key>\s*<string>([^<]+)<\/string>/);
+      if (m && m[1]) {
+        const execPath = path.join(bundlePath, 'Contents', 'MacOS', m[1].trim());
+        if (isExecutableFile(execPath)) return execPath;
+      }
+    }
+    const macOsDir = path.join(bundlePath, 'Contents', 'MacOS');
+    if (fs.existsSync(macOsDir)) {
+      for (const entry of fs.readdirSync(macOsDir)) {
+        const cand = path.join(macOsDir, entry);
+        if (isExecutableFile(cand)) return cand;
+      }
+    }
+  } catch {}
+  return '';
+}
+
 function findExecutable(names) {
   const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
   const home = app.getPath('home');
@@ -1951,7 +1999,7 @@ function findExecutable(names) {
       ...(localAppData ? [path.join(localAppData, 'Programs', 'projectM')] : [])
     ];
   } else if (process.platform === 'darwin') {
-    extraDirs = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', path.join(home, '.local/bin')];
+    extraDirs = ['/opt/homebrew/bin', '/usr/local/bin', '/opt/local/bin', '/usr/bin', path.join(home, '.local/bin')];
   } else {
     extraDirs = ['/usr/local/bin', '/usr/bin', path.join(home, '.local/bin')];
   }
@@ -1962,6 +2010,10 @@ function findExecutable(names) {
     if (!name) continue;
     if (path.isAbsolute(name)) {
       if (isExecutableFile(name)) return name;
+      if (process.platform === 'darwin') {
+        const appExec = resolveMacAppBundleExecutable(name);
+        if (appExec) return appExec;
+      }
       if (process.platform === 'win32') {
         for (const ext of suffixes.slice(1)) {
           if (isExecutableFile(name + ext)) return name + ext;
@@ -2105,6 +2157,19 @@ function detectProjectMTarget() {
   const sys4 = findExecutable(['projectMSDL', 'projectM-qt', 'frontend-qt', 'projectM-SDL', 'projectm-sdl', 'projectM-SDL2']);
   if (sys4) {
     return { kind: 'binary', bin: sys4, label: sys4, source: 'System' };
+  }
+
+  // 3b. macOS .app bundles in /Applications or ~/Applications
+  if (process.platform === 'darwin') {
+    const macApp = findExecutable([
+      '/Applications/projectMSDL.app',
+      '/Applications/projectM.app',
+      path.join(home, 'Applications/projectMSDL.app'),
+      path.join(home, 'Applications/projectM.app')
+    ]);
+    if (macApp) {
+      return { kind: 'binary', bin: macApp, label: macApp, source: 'App Bundle' };
+    }
   }
 
   // 4. Steam Linux projectM build (DRM-free frontend-sdl-cpp)
@@ -2867,7 +2932,9 @@ function toggleProjectM() {
 async function pickProjectMBinary() {
   const opts = {
     title: 'Select projectM Executable',
-    defaultPath: process.platform === 'linux' ? '/usr/local/bin' : app.getPath('home'),
+    defaultPath: process.platform === 'darwin'
+      ? '/Applications'
+      : (process.platform === 'linux' ? '/usr/local/bin' : app.getPath('home')),
     properties: ['openFile']
   };
   if (process.platform === 'win32') {
@@ -3057,10 +3124,16 @@ function sendPlayerCommand(cmd) {
 // -----------------------------------------------------------------------------
 function applyDeckShadeBounds(shaded) {
   if (!deckWindow || deckWindow.isDestroyed()) return;
+  if (shaded && deckWindow.isFullScreen()) {
+    windowState.deck.shaded = false;
+    deckWindow.setFullScreen(false);
+    return;
+  }
   const currentW = deckWindow.getSize()[0];
   windowState.deck.shaded = Boolean(shaded);
 
   if (shaded) {
+    if (deckWindow.isMaximized()) deckWindow.unmaximize();
     deckWindow.setMinimumSize(DECK_MIN_WIDTH, SHADE_HEIGHT);
     deckWindow.setMaximumSize(4096, SHADE_HEIGHT);
     deckWindow.setSize(Math.max(DECK_MIN_WIDTH, currentW), SHADE_HEIGHT);
@@ -3150,7 +3223,7 @@ function getInitialDeckCoords(width, height) {
 }
 
 function recordDeckWindowPosition() {
-  if (!deckWindow || deckWindow.isDestroyed() || deckWindow.isMinimized()) return;
+  if (!deckWindow || deckWindow.isDestroyed() || deckWindow.isMinimized() || deckWindow.isFullScreen()) return;
   const isMax = deckWindow.isMaximized();
   windowState.deck.isMaximized = isMax;
   if (!isMax) {
@@ -3228,8 +3301,7 @@ function createDeckWindow() {
     flushWindowState();
     if (!isQuitting) {
       e.preventDefault();
-      deckWindow.hide();
-      updateTrayMenu();
+      hideWindowSafely(deckWindow, updateTrayMenu);
     }
   });
   deckWindow.on('closed', () => {
@@ -3255,8 +3327,7 @@ function showDeckWindow() {
 
 function toggleDeckWindow() {
   if (deckWindow && !deckWindow.isDestroyed() && deckWindow.isVisible() && deckWindow.isFocused()) {
-    deckWindow.hide();
-    updateTrayMenu();
+    hideWindowSafely(deckWindow, updateTrayMenu);
   } else {
     showDeckWindow();
   }
@@ -3265,6 +3336,7 @@ function toggleDeckWindow() {
 function centerDeckWindowOnPrimary() {
   const win = createDeckWindow();
   scheduleAppUpdateChecks();
+  if (win.isFullScreen()) win.setFullScreen(false);
   if (win.isMinimized()) win.restore();
   if (win.isMaximized()) win.unmaximize();
   try {
@@ -3421,7 +3493,7 @@ function updateTrayMenu() {
           }
         },
         {
-          label: 'Global Shortcuts (Ctrl+Alt+…)',
+          label: process.platform === 'darwin' ? 'Global Shortcuts (⌘⌥…)' : 'Global Shortcuts (Ctrl+Alt+…)',
           type: 'checkbox',
           checked: Boolean(settings.globalShortcutsEnabled),
           click: (item) => {
@@ -3676,9 +3748,9 @@ function wireWindow(win, isMain = false) {
     win.on('close', (e) => {
       recordMainWindowSize();
       flushWindowState();
-      if (!isQuitting && tray) {
+      if (!isQuitting && (tray || process.platform === 'darwin' || (deckWindow && !deckWindow.isDestroyed()))) {
         e.preventDefault();
-        win.hide();
+        hideWindowSafely(win);
       }
     });
   }
@@ -3863,8 +3935,7 @@ function registerIpc() {
 
   ipcMain.on('deck:hide', () => {
     if (deckWindow && !deckWindow.isDestroyed()) {
-      deckWindow.hide();
-      updateTrayMenu();
+      hideWindowSafely(deckWindow, updateTrayMenu);
     }
   });
 
@@ -3892,8 +3963,7 @@ function registerIpc() {
     }
     showMainWindow();
     if (deckWindow && !deckWindow.isDestroyed()) {
-      deckWindow.hide();
-      updateTrayMenu();
+      hideWindowSafely(deckWindow, updateTrayMenu);
     }
   });
 
@@ -4310,7 +4380,7 @@ ipcMain.handle('bc:pop-in-to-deck', (_e) => {
     ? (mainWindow.webContents.getURL() || BANDCAMP_HOME)
     : BANDCAMP_HOME;
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.hide();
+    hideWindowSafely(mainWindow);
   }
   if (!deckWindow || deckWindow.isDestroyed()) {
     createDeckWindow();
@@ -4461,7 +4531,7 @@ ipcMain.handle('deck:get-app-update', () => {
       defaultPath: (() => { try { return app.getPath('music'); } catch { return path.join(app.getPath('home'), 'Music'); } })(),
       properties: ['openFile', 'multiSelections'],
       filters: [
-        { name: 'Audio Files', extensions: ['mp3', 'flac', 'ogg', 'oga', 'opus', 'wav', 'm4a', 'aac', 'webm'] },
+        { name: 'Audio Files', extensions: ['mp3', 'flac', 'ogg', 'oga', 'opus', 'wav', 'm4a', 'aac', 'webm', 'mp4', 'm4b', 'aiff', 'aif', 'alac'] },
         { name: 'All Files', extensions: ['*'] }
       ]
     });
@@ -4677,10 +4747,11 @@ ipcMain.handle('deck:get-app-update', () => {
     let settled = false;
     const finish = (val) => { if (!settled) { settled = true; resolve(val); } };
     try {
-      const proc = spawn('ffmpeg', [
+      const ffmpegBin = findExecutable(['ffmpeg']) || 'ffmpeg';
+      const proc = spawn(ffmpegBin, [
         '-v', 'error', '-i', filePath,
         '-ac', '1', '-ar', '2000', '-f', 'f32le', 'pipe:1'
-      ], { stdio: ['ignore', 'pipe', 'ignore'] });
+      ], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
 
       const chunks = [];
       let totalBytes = 0;
@@ -4895,7 +4966,7 @@ ipcMain.handle('deck:get-app-update', () => {
         };
 
         const zipTimers = new Map();
-        fs.watch(downloadsDir, (_evt, filename) => {
+        downloadsWatcher = fs.watch(downloadsDir, (_evt, filename) => {
           if (!filename || !/\.zip$/i.test(String(filename))) return;
           const full = path.join(downloadsDir, String(filename));
           clearTimeout(zipTimers.get(full));
@@ -4903,6 +4974,10 @@ ipcMain.handle('deck:get-app-update', () => {
             zipTimers.delete(full);
             checkZipCandidate(full);
           }, 1800));
+        });
+        downloadsWatcher.on('error', () => {
+          try { downloadsWatcher?.close(); } catch {}
+          downloadsWatcher = null;
         });
       }
     } catch { /* ignore watcher failure */ }
@@ -4964,7 +5039,7 @@ ipcMain.handle('deck:get-app-update', () => {
     const safeName = String(defaultName || 'bandcamp-queue').replace(/[^a-z0-9._-]+/gi, '_') + '.m3u8';
     const res = await dialog.showSaveDialog(getDialogParent(), {
       title: 'Export M3U8 Playlist',
-      defaultPath: path.join(app.getPath('home'), 'Music', safeName),
+      defaultPath: path.join((() => { try { return app.getPath('music'); } catch { return path.join(app.getPath('home'), 'Music'); } })(), safeName),
       filters: [{ name: 'Extended M3U Playlist', extensions: ['m3u8'] }]
     });
     if (res.canceled || !res.filePath) return { ok: false };
@@ -5014,14 +5089,31 @@ ipcMain.handle('deck:get-app-update', () => {
 function createTray() {
   if (!fs.existsSync(ICON_PATH)) return;
 
-  tray = new Tray(ICON_PATH);
-  tray.on('click', () => {
-    if (deckWindow && !deckWindow.isDestroyed()) {
-      toggleDeckWindow();
-    } else {
-      toggleMainWindowVisibility();
-    }
-  });
+  let trayIcon = ICON_PATH;
+  if (process.platform === 'darwin') {
+    try {
+      const base = nativeImage.createFromPath(ICON_PATH);
+      if (base && !base.isEmpty()) {
+        const img = nativeImage.createEmpty();
+        const r1 = base.resize({ width: 18, height: 18, quality: 'best' });
+        const r2 = base.resize({ width: 36, height: 36, quality: 'best' });
+        img.addRepresentation({ scaleFactor: 1.0, buffer: r1.toPNG() });
+        img.addRepresentation({ scaleFactor: 2.0, buffer: r2.toPNG() });
+        if (!img.isEmpty()) trayIcon = img;
+      }
+    } catch {}
+  }
+
+  tray = new Tray(trayIcon);
+  if (process.platform !== 'darwin') {
+    tray.on('click', () => {
+      if (deckWindow && !deckWindow.isDestroyed()) {
+        toggleDeckWindow();
+      } else {
+        toggleMainWindowVisibility();
+      }
+    });
+  }
   updateTrayMenu();
 }
 
@@ -5058,6 +5150,39 @@ app.on('second-instance', () => {
   focusPreferredWindow();
 });
 
+function dispatchMacOpenFiles() {
+  if (!pendingMacOpenFiles.length) return;
+  const paths = pendingMacOpenFiles.splice(0, pendingMacOpenFiles.length);
+  const win = createDeckWindow();
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  const sendCmd = () => {
+    if (deckWindow && !deckWindow.isDestroyed()) {
+      deckWindow.webContents.send('bc:command', {
+        type: 'play-local-paths',
+        paths,
+        mode: 'play'
+      });
+    }
+  };
+  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', sendCmd);
+  else sendCmd();
+}
+
+app.on('open-file', (event, filePath) => {
+  event.preventDefault();
+  if (!filePath || typeof filePath !== 'string') return;
+  pendingMacOpenFiles.push(filePath);
+  if (!app.isReady()) return;
+  clearTimeout(macOpenFilesTimer);
+  macOpenFilesTimer = setTimeout(() => {
+    macOpenFilesTimer = null;
+    dispatchMacOpenFiles();
+  }, 150);
+});
+
 function setupMacApplicationMenu() {
   if (process.platform !== 'darwin') return;
   const template = [
@@ -5065,6 +5190,23 @@ function setupMacApplicationMenu() {
       label: app.name || 'OmniDeck Studio',
       submenu: [
         { role: 'about' },
+        { type: 'separator' },
+        {
+          label: 'Preferences…',
+          accelerator: 'Command+,',
+          click: () => {
+            showDeckWindow();
+            if (deckWindow && !deckWindow.isDestroyed()) {
+              const sendOpen = () => {
+                if (deckWindow && !deckWindow.isDestroyed()) {
+                  deckWindow.webContents.send('bc:command', 'open-prefs');
+                }
+              };
+              if (deckWindow.webContents.isLoading()) deckWindow.webContents.once('did-finish-load', sendOpen);
+              else sendOpen();
+            }
+          }
+        },
         { type: 'separator' },
         { role: 'services' },
         { type: 'separator' },
@@ -5102,8 +5244,13 @@ function setupMacApplicationMenu() {
     {
       label: 'Window',
       submenu: [
+        { role: 'close' },
         { role: 'minimize' },
         { role: 'zoom' },
+        { type: 'separator' },
+        { label: 'Show Studio Deck', click: () => showDeckWindow() },
+        { label: 'Show Bandcamp Browser', click: () => showMainWindow() },
+        { label: 'Center Studio Deck on Primary Screen', click: () => centerDeckWindowOnPrimary() },
         { type: 'separator' },
         { role: 'front' }
       ]
@@ -5167,6 +5314,10 @@ if (gotSingleLock) {
           mainWindow.focus();
         }
       } else if (startMode === 'minimized') {
+        if (process.platform === 'darwin' && settings.openDeckOnStart) {
+          // Leave hidden on macOS launch when Studio Deck opens to avoid a flash and rogue Dock minimized tile
+          return;
+        }
         // Map without stealing focus, then minimize so KWin/Wayland keeps it selectable in the taskbar & Alt+Tab
         mainWindow.once('show', () => {
           setTimeout(() => {
@@ -5192,6 +5343,9 @@ if (gotSingleLock) {
       createDeckWindow();
       activeOwnerId = deckWindow.webContents.id;
       updateTrayMenu();
+    }
+    if (pendingMacOpenFiles.length) {
+      dispatchMacOpenFiles();
     }
   });
 }
@@ -5303,6 +5457,7 @@ app.on('before-quit', () => {
   flushWindowState();
   isQuitting = true;
   stopProjectM();
+  stopSystemVolumeWatcher();
   if (powerBlockerId !== null && powerSaveBlocker.isStarted(powerBlockerId)) {
     powerSaveBlocker.stop(powerBlockerId);
     powerBlockerId = null;
@@ -5323,9 +5478,18 @@ app.on('before-quit', () => {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  if (downloadsWatcher) {
+    try { downloadsWatcher.close(); } catch {}
+    downloadsWatcher = null;
+  }
+  if (activeLibraryManager && activeLibraryManager._lufsWorker) {
+    try { activeLibraryManager._lufsWorker.terminate(); } catch {}
+    activeLibraryManager._lufsWorker = null;
+  }
 });
 
 app.on('activate', () => {
+  if (typeof app.show === 'function') app.show();
   if (deckWindow && !deckWindow.isDestroyed()) {
     if (deckWindow.isMinimized()) deckWindow.restore();
     deckWindow.show();

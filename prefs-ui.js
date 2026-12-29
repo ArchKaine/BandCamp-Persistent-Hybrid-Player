@@ -133,7 +133,7 @@
           </div>
           <div class="prefs-row">
             <button class="lib-tab active" id="p-add-folder">+ Add Watch Folder</button>
-            ${/win/i.test(navigator.platform || navigator.userAgent) ? '<button class="lib-btn" id="p-import-win-lib" title="Import all member folders from Windows Music Library (.library-ms)">Import Windows Music Library</button>' : ''}
+            ${bridge.platform === 'win32' ? '<button class="lib-btn" id="p-import-win-lib" title="Import all member folders from Windows Music Library (.library-ms)">Import Windows Music Library</button>' : ''}
             <button class="lib-btn" id="p-rescan">Rescan Now</button>
             <button class="lib-btn" id="p-prune">Prune Missing Files</button>
           </div>
@@ -1228,11 +1228,13 @@
         'toggle-projectm': 'Global Toggle projectM'
       };
 
+      const fmtKey = (c) => (c ? (ctrl?.formatCombo ? ctrl.formatCombo(c) : c) : 'Unbound');
+
       const appRows = actions.map((a) => `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.06);">
           <div><span style="opacity:0.55;font-size:10px;text-transform:uppercase;margin-right:6px;">${esc(a.group)}</span>${esc(a.label)}</div>
           <div style="display:flex;gap:5px;align-items:center;">
-            <button class="lib-btn" data-bind-app="${esc(a.id)}" style="min-width:110px;font-family:monospace;">${esc(a.current || 'Unbound')}</button>
+            <button class="lib-btn" data-bind-app="${esc(a.id)}" style="min-width:110px;font-family:monospace;">${esc(fmtKey(a.current))}</button>
             <button class="lib-btn" data-clear-app="${esc(a.id)}" title="Unbind">✕</button>
           </div>
         </div>
@@ -1242,7 +1244,7 @@
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.06);">
           <div>${esc(globalLabels[k])}</div>
           <div style="display:flex;gap:5px;align-items:center;">
-            <button class="lib-btn" data-bind-global="${esc(k)}" style="min-width:170px;font-family:monospace;">${esc(globalShorts[k] || 'Unbound')}</button>
+            <button class="lib-btn" data-bind-global="${esc(k)}" style="min-width:170px;font-family:monospace;">${esc(fmtKey(globalShorts[k]))}</button>
             <button class="lib-btn" data-clear-global="${esc(k)}" title="Unbind">✕</button>
           </div>
         </div>
@@ -1259,7 +1261,7 @@
             <select id="p-m-mod" class="lib-select">
               <option value="shift" ${mcfg.wheelFineMod === 'shift' ? 'selected' : ''}>Shift</option>
               <option value="ctrl" ${mcfg.wheelFineMod === 'ctrl' ? 'selected' : ''}>Ctrl / Cmd</option>
-              <option value="alt" ${mcfg.wheelFineMod === 'alt' ? 'selected' : ''}>Alt</option>
+              <option value="alt" ${mcfg.wheelFineMod === 'alt' ? 'selected' : ''}>${bridge.platform === 'darwin' ? 'Option' : 'Alt'}</option>
             </select>
           </div>
         </div>

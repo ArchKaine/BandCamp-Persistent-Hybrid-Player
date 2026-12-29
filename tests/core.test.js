@@ -671,3 +671,251 @@ test('tag-engine: reads, writes tags, cover art, and ReplayGain without Python',
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('macOS invariants & packaging: lyrics bundle, tray, fullscreen, ffmpeg, app menu, open-file, Option keys', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.ok(pkg.build.files.includes('lyrics-window.html'), 'package.json build.files must include lyrics-window.html');
+  assert.ok(pkg.build.files.includes('lyrics-preload.js'), 'package.json build.files must include lyrics-preload.js');
+  assert.ok(pkg.scripts.check.includes('lyrics-preload.js'), 'scripts.check must include lyrics-preload.js');
+  assert.ok(pkg.scripts.check.includes('lufs-worker.js'), 'scripts.check must include lufs-worker.js');
+
+  const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  assert.ok(mainJs.includes('nativeImage.createEmpty()'), 'main.js must resize macOS tray icon with nativeImage');
+  assert.ok(mainJs.includes("if (process.platform !== 'darwin') {\n    tray.on('click'"), 'main.js must guard tray.on(click) for darwin');
+  assert.ok(mainJs.includes('function hideWindowSafely('), 'main.js must define hideWindowSafely');
+  assert.ok(mainJs.includes('mainWindow.isFullScreen()'), 'recordMainWindowSize must guard isFullScreen()');
+  assert.ok(mainJs.includes('deckWindow.isFullScreen()'), 'deckWindow geometry/shade must guard isFullScreen()');
+  assert.ok(mainJs.includes('function resolveMacAppBundleExecutable('), 'main.js must define resolveMacAppBundleExecutable');
+  assert.ok(mainJs.includes("'aiff', 'aif', 'alac'"), 'deck:pick-audio-files must include aiff/aif/alac');
+  assert.ok(!/spawn\('ffmpeg',/.test(mainJs), 'main.js must not hardcode bare spawn(ffmpeg)');
+  assert.ok(mainJs.includes("downloadsWatcher.on('error'"), 'main.js must attach error handler to downloadsWatcher');
+  assert.ok(mainJs.includes("accelerator: 'Command+,'"), 'macOS menu must include Preferences Command+,');
+  assert.ok(mainJs.includes("{ role: 'close' }"), 'macOS Window menu must include close role');
+  assert.ok(mainJs.includes("app.on('open-file'"), 'main.js must handle macOS Dock open-file');
+  assert.ok(mainJs.includes("if (process.platform === 'darwin' && settings.openDeckOnStart)"), 'main.js must avoid minimized Dock tile on macOS launch when openDeckOnStart is true');
+
+  const libMgr = fs.readFileSync(path.join(ROOT, 'library-manager.js'), 'utf8');
+  assert.ok(!/spawn\('ffmpeg',/.test(libMgr), 'library-manager.js must not hardcode bare spawn(ffmpeg)');
+  assert.ok(libMgr.includes('ffmpegBin: _resolveAnalysisFfmpeg()'), '_runLufsWorker must pass resolved ffmpegBin');
+  assert.ok(libMgr.includes("ent.name === '__MACOSX'"), 'walkLibraryFiles must skip __MACOSX directories');
+  assert.ok(libMgr.includes('win.isFullScreen?.()'), 'setWindowLayout must guard isFullScreen');
+  assert.ok(libMgr.includes('isCaseOnlyRename'), 'buildOrganizePlan must handle case-only renames');
+
+  const lufsWorker = fs.readFileSync(path.join(ROOT, 'lufs-worker.js'), 'utf8');
+  assert.ok(!/spawn\('ffmpeg',/.test(lufsWorker), 'lufs-worker.js must not hardcode bare spawn(ffmpeg)');
+  assert.ok(lufsWorker.includes('/opt/homebrew/bin/ffmpeg') && lufsWorker.includes('/opt/local/bin/ffmpeg'), 'lufs-worker.js must check Homebrew and MacPorts ffmpeg');
+  assert.ok(lufsWorker.includes('msg.ffmpegBin'), 'lufs-worker.js must accept msg.ffmpegBin');
+
+  const wsJs = fs.readFileSync(path.join(ROOT, 'workspace-layout.js'), 'utf8');
+  assert.ok(wsJs.includes('/^(?:Digit|Numpad)([1-9])$/'), 'workspace-layout.js must fall back to e.code for macOS Option+1..5');
+  assert.ok(wsJs.includes("tag === 'input' || tag === 'textarea' || tag === 'select'"), 'workspace-layout.js Alt+1..5 must guard typing targets');
+
+  const deckJs = fs.readFileSync(path.join(ROOT, 'deck.js'), 'utf8');
+  assert.ok(deckJs.includes("e.code === 'KeyV'"), 'deck.js must fall back to KeyV for macOS Option+V');
+  assert.ok(deckJs.includes("cmd === 'open-prefs'"), 'deck.js must handle open-prefs command');
+
+  const bchJs = fs.readFileSync(path.join(ROOT, 'BCH_Player.js'), 'utf8');
+  assert.ok(bchJs.includes('BracketLeft:') && bchJs.includes('KeyP:'), 'BCH_Player.js must fall back to e.code for macOS Option shortcuts');
+});
+
+test('macOS metadata filtering: zip-utils and walkLibraryFiles ignore __MACOSX, .DS_Store, and ._* files', () => {
+  const AdmZip = require('adm-zip');
+  const {
+    isMacOsMetadataEntry,
+    inspectAudioZip,
+    extractAudioZip,
+    parseWszSkin
+  } = require('../zip-utils');
+
+  assert.equal(isMacOsMetadataEntry('../escape.flac'), false);
+  assert.equal(isMacOsMetadataEntry('__MACOSX/._01 - Song.flac'), true);
+  assert.equal(isMacOsMetadataEntry('.DS_Store'), true);
+  assert.equal(isMacOsMetadataEntry('Album/._cover.jpg'), true);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnideck-macos-meta-'));
+  try {
+    const zipPath = path.join(tmpDir, 'mac-album.zip');
+    const az = new AdmZip();
+    az.addFile('01 - Song.flac', Buffer.from('realflac'));
+    az.addFile('__MACOSX/._01 - Song.flac', Buffer.from('appledouble'));
+    az.addFile('.DS_Store', Buffer.from('dsstore'));
+    az.addFile('._hidden.flac', Buffer.from('appledouble2'));
+    az.addFile('cover.jpg', Buffer.from('realjpg'));
+    az.writeZip(zipPath);
+
+    const info = inspectAudioZip(zipPath);
+    assert.equal(info.ok, true);
+    assert.equal(info.audioCount, 1);
+    assert.equal(info.totalFiles, 2);
+
+    const outDir = path.join(tmpDir, 'out');
+    const extRes = extractAudioZip(zipPath, outDir);
+    assert.equal(extRes.ok, true);
+    assert.equal(extRes.extracted, 2);
+    assert.equal(fs.existsSync(path.join(outDir, '01 - Song.flac')), true);
+    assert.equal(fs.existsSync(path.join(outDir, 'cover.jpg')), true);
+    assert.equal(fs.existsSync(path.join(outDir, '__MACOSX')), false);
+    assert.equal(fs.existsSync(path.join(outDir, '.DS_Store')), false);
+    assert.equal(fs.existsSync(path.join(outDir, '._hidden.flac')), false);
+
+    const wszPath = path.join(tmpDir, 'mac-skin.wsz');
+    const wz = new AdmZip();
+    wz.addFile('__MACOSX/._PLEDIT.TXT', Buffer.from('[Text]\nNormal=#ff0000\n', 'latin1'));
+    wz.addFile('Skin/PLEDIT.TXT', Buffer.from('[Text]\nNormal=#00ff00\n', 'latin1'));
+    wz.writeZip(wszPath);
+    const wsz = parseWszSkin(wszPath);
+    assert.equal(wsz.ok, true);
+    assert.equal(wsz.pledit.normal, '#00ff00');
+
+    // walkLibraryFiles skips __MACOSX/ and ._* audio files
+    const Module = require('node:module');
+    const origLoad = Module._load;
+    let libMod;
+    Module._load = function (request) {
+      if (request === 'electron') {
+        return {
+          app: { getPath: (k) => `/fake/${k}` },
+          dialog: {},
+          shell: {},
+          screen: {},
+          BrowserWindow: { getAllWindows: () => [] },
+          ipcMain: { handle: () => {} }
+        };
+      }
+      return origLoad.apply(this, arguments);
+    };
+    try {
+      delete require.cache[require.resolve('../library-manager')];
+      libMod = require('../library-manager');
+    } finally {
+      Module._load = origLoad;
+    }
+
+    const musicDir = path.join(tmpDir, 'music');
+    fs.mkdirSync(path.join(musicDir, '__MACOSX'), { recursive: true });
+    const realTrack = path.join(musicDir, '01 - Real.flac');
+    fs.writeFileSync(realTrack, 'ok');
+    fs.writeFileSync(path.join(musicDir, '._01 - Real.flac'), 'bad');
+    fs.writeFileSync(path.join(musicDir, '__MACOSX', '02 - Ghost.flac'), 'bad');
+
+    const audioOut = [];
+    libMod.walkLibraryFiles(musicDir, audioOut, [], new Set(), []);
+    assert.deepEqual(audioOut, [realTrack]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('keybinds.js: macOS Option/Dead keys map to physical codes and format as Cmd/Option', () => {
+  const code = fs.readFileSync(path.join(ROOT, 'keybinds.js'), 'utf8');
+  const makeSandbox = (platform) => {
+    const store = new Map();
+    const listeners = [];
+    const windowObj = {
+      deckBridge: { platform },
+      addEventListener: (type, fn) => listeners.push({ type, fn }),
+      dispatchEvent: () => true
+    };
+    const sandbox = {
+      window: windowObj,
+      document: { dispatchEvent: () => true },
+      localStorage: {
+        getItem: (k) => store.get(k) || null,
+        setItem: (k, v) => store.set(k, String(v))
+      },
+      CustomEvent: class CustomEvent { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+      KeyboardEvent: class KeyboardEvent { constructor(t, o) { Object.assign(this, { type: t, ...o }); } }
+    };
+    vm.runInNewContext(code, sandbox, { filename: 'keybinds.js' });
+    return { ctrl: windowObj.OmniDeckControls, listeners };
+  };
+
+  const { ctrl: macCtrl } = makeSandbox('darwin');
+  assert.equal(macCtrl.eventToCombo({ key: '¡', code: 'Digit1', altKey: true }), 'Alt+1');
+  assert.equal(macCtrl.eventToCombo({ key: '√', code: 'KeyV', altKey: true }), 'Alt+V');
+  assert.equal(macCtrl.eventToCombo({ key: 'Dead', code: 'KeyE', altKey: true }), 'Alt+E');
+  assert.equal(macCtrl.formatCombo('Ctrl+P'), 'Cmd+P');
+  assert.equal(macCtrl.formatCombo('Alt+1'), 'Option+1');
+  assert.equal(macCtrl.formatCombo('CommandOrControl+Alt+P'), 'Cmd+Option+P');
+
+  const { ctrl: linuxCtrl } = makeSandbox('linux');
+  assert.equal(linuxCtrl.eventToCombo({ key: 'v', code: 'KeyV', altKey: true }), 'Alt+V');
+  assert.equal(linuxCtrl.eventToCombo({ key: '1', code: 'Digit1', altKey: true }), 'Alt+1');
+  assert.equal(linuxCtrl.formatCombo('Ctrl+P'), 'Ctrl+P');
+  assert.equal(linuxCtrl.formatCombo('Alt+1'), 'Alt+1');
+});
+
+test('slider-controls.js: ignores horizontal trackpad swipes, accumulates fine deltas, steps discrete wheel', () => {
+  const code = fs.readFileSync(path.join(ROOT, 'slider-controls.js'), 'utf8');
+  class FakeInput {
+    constructor() {
+      this.type = 'range';
+      this.id = 'vol';
+      this.min = '0';
+      this.max = '100';
+      this.step = '1';
+      this.value = '50';
+      this.disabled = false;
+      this.style = {};
+      this.dataset = {};
+      this.events = [];
+    }
+    dispatchEvent(ev) {
+      this.events.push(ev.type);
+      return true;
+    }
+  }
+
+  let wheelHandler = null;
+  let fakeNow = 1000;
+  const sandbox = {
+    HTMLInputElement: FakeInput,
+    Event: class Event { constructor(t, o) { this.type = t; this.bubbles = Boolean(o?.bubbles); } },
+    performance: { now: () => fakeNow },
+    setTimeout: () => 0,
+    window: { OmniDeckControls: { getMouseSettings: () => ({ wheelEnabled: true, wheelInvert: false, wheelFineMod: 'shift', dblRightClickReset: true }) } },
+    document: {
+      addEventListener: (type, fn) => {
+        if (type === 'wheel') wheelHandler = fn;
+      }
+    }
+  };
+  vm.runInNewContext(code, sandbox, { filename: 'slider-controls.js' });
+  assert.ok(wheelHandler, 'wheel listener must be registered');
+
+  const slider = new FakeInput();
+  const sendWheel = (deltaX, deltaY, deltaMode = 0) => {
+    let prevented = false;
+    wheelHandler({
+      target: slider,
+      deltaX,
+      deltaY,
+      deltaMode,
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      preventDefault: () => { prevented = true; }
+    });
+    return prevented;
+  };
+
+  // Horizontal trackpad swipe with deltaY=0 must be ignored
+  assert.equal(sendWheel(12, 0), false);
+  assert.equal(slider.value, '50');
+
+  // Fine trackpad deltas accumulate before stepping (threshold = 24)
+  for (let i = 0; i < 5; i++) {
+    fakeNow += 16;
+    assert.equal(sendWheel(0, -4), true);
+  }
+  assert.equal(slider.value, '50');
+  fakeNow += 16;
+  sendWheel(0, -4); // total = -24 -> step up once (totalSteps=100 > 40 -> mult=5)
+  assert.equal(slider.value, '55');
+
+  // Discrete mouse wheel notch steps immediately
+  fakeNow += 300;
+  sendWheel(0, -100);
+  assert.equal(slider.value, '60');
+});

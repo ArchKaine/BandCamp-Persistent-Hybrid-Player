@@ -39,6 +39,7 @@
   let selIdx = 0;
 
   function buildCommands() {
+    const isMac = window.deckBridge?.platform === 'darwin';
     const cmds = [];
     const dsp = window.OmniDeckDSP;
     const dj = window.OmniDeckAutoDJ;
@@ -62,9 +63,9 @@
       { cat: 'Playback', title: 'Toggle Shuffle', hint: 'S', run: () => document.getElementById('shuffle-btn')?.click() },
       { cat: 'Playback', title: 'Cycle Repeat Mode', hint: 'R', run: () => document.getElementById('repeat-btn')?.click() },
       { cat: 'Playback', title: 'Toggle Theater Mode', hint: 'Shift+T', run: () => document.getElementById('theater-toggle-btn')?.click() },
-      { cat: 'Playback', title: 'Toggle Lyrics', hint: 'Ctrl+Y', run: () => document.getElementById('lyrics-toggle-btn')?.click() },
+      { cat: 'Playback', title: 'Toggle Lyrics', hint: isMac ? 'Cmd+Y' : 'Ctrl+Y', run: () => document.getElementById('lyrics-toggle-btn')?.click() },
       { cat: 'Playback', title: 'Toggle Analysis Mode', hint: 'Shift+A', run: () => document.getElementById('analysis-toggle-btn')?.click() },
-      { cat: 'projectM', title: 'projectM: Launch / Close', hint: 'Alt+V', run: () => window.deckBridge?.toggleProjectM?.() },
+      { cat: 'projectM', title: 'projectM: Launch / Close', hint: isMac ? 'Option+V' : 'Alt+V', run: () => window.deckBridge?.toggleProjectM?.() },
       { cat: 'projectM', title: 'projectM: Next Preset (Soft Blend)', hint: 'N', run: () => window.deckBridge?.sendProjectMCommand?.({ cmd: 'next', hardCut: false }) },
       { cat: 'projectM', title: 'projectM: Hard Cut to Next Preset', hint: 'H', run: () => window.deckBridge?.sendProjectMCommand?.({ cmd: 'next', hardCut: true }) },
       { cat: 'projectM', title: 'projectM: Previous Preset', hint: 'P', run: () => window.deckBridge?.sendProjectMCommand?.({ cmd: 'prev', hardCut: false }) },
@@ -155,7 +156,7 @@
         cmds.push({
           cat: 'Prefs',
           title: `Preferences: ${label}`,
-          hint: 'Ctrl+P',
+          hint: isMac ? 'Cmd+P' : 'Ctrl+P',
           run: () => window.openDeckPreferences(id)
         });
       }
@@ -167,6 +168,7 @@
   function ensureModal() {
     if (backdrop) return;
     injectStyles();
+    const isMac = window.deckBridge?.platform === 'darwin';
     backdrop = document.createElement('div');
     backdrop.className = 'modal-backdrop od-cmdp-backdrop';
     backdrop.hidden = true;
@@ -179,7 +181,7 @@
         <div class="od-cmdp-list" id="od-cmdp-list"></div>
         <div class="od-cmdp-foot">
           <span>↑↓ Navigate · ↵ Run</span>
-          <span>Ctrl+K</span>
+          <span>${isMac ? 'Cmd+K' : 'Ctrl+K'}</span>
         </div>
       </div>
     `;

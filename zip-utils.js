@@ -29,6 +29,13 @@ function resolveSafeEntryPath(destRoot, entryName) {
   return resolvedTarget;
 }
 
+function isMacOsMetadataEntry(entryName) {
+  const parts = String(entryName || '').replace(/\\/g, '/').split('/').filter(Boolean);
+  if (!parts.length) return true;
+  if (parts.some((p) => p === '__MACOSX' || p === '.DS_Store')) return true;
+  return parts[parts.length - 1].startsWith('._');
+}
+
 function inspectAudioZip(zipPath, audioExts = DEFAULT_AUDIO_EXTS) {
   if (!zipPath || !fs.existsSync(zipPath)) {
     return { ok: false, hasAudio: false, audioCount: 0, totalFiles: 0, error: 'Archive not found.' };
@@ -39,7 +46,7 @@ function inspectAudioZip(zipPath, audioExts = DEFAULT_AUDIO_EXTS) {
     let totalFiles = 0;
     let audioCount = 0;
     for (const entry of entries) {
-      if (entry.isDirectory) continue;
+      if (entry.isDirectory || isMacOsMetadataEntry(entry.entryName)) continue;
       totalFiles++;
       const ext = path.extname(entry.entryName).toLowerCase();
       if (audioExts.has(ext)) audioCount++;
@@ -59,7 +66,7 @@ function extractAudioZip(zipPath, destDir, allowedExts = DEFAULT_EXTRACT_EXTS) {
     fs.mkdirSync(destDir, { recursive: true });
     let extracted = 0;
     for (const entry of zip.getEntries()) {
-      if (entry.isDirectory) continue;
+      if (entry.isDirectory || isMacOsMetadataEntry(entry.entryName)) continue;
       const ext = path.extname(entry.entryName).toLowerCase();
       if (!allowedExts.has(ext)) continue;
       const outPath = resolveSafeEntryPath(destDir, entry.entryName);
@@ -82,7 +89,7 @@ function parseWszSkin(filePath) {
     const zip = new AdmZip(filePath);
     const entries = zip.getEntries();
     const findEntry = (targetLower) => entries.find((e) => {
-      if (e.isDirectory) return false;
+      if (e.isDirectory || isMacOsMetadataEntry(e.entryName)) return false;
       const base = String(e.entryName || '').replace(/\\/g, '/').split('/').pop() || '';
       return base.toLowerCase() === targetLower;
     });
@@ -148,6 +155,7 @@ function extractPluginArchive(archivePath, destRoot) {
     }
 
     for (const entry of entries) {
+      if (isMacOsMetadataEntry(entry.entryName)) continue;
       const safe = resolveSafeEntryPath(tmpDir, entry.entryName);
       if (!safe) continue;
       if (entry.isDirectory) {
@@ -185,6 +193,7 @@ function extractPluginArchive(archivePath, destRoot) {
 
 module.exports = {
   resolveSafeEntryPath,
+  isMacOsMetadataEntry,
   inspectAudioZip,
   extractAudioZip,
   parseWszSkin,

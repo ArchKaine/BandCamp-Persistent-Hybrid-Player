@@ -2,9 +2,20 @@
 
 const { parentPort } = require('node:worker_threads');
 const { spawn } = require('node:child_process');
+const fs = require('node:fs');
 const os = require('node:os');
 
-function analyzeFile(filePath) {
+function resolveWorkerFfmpeg(preferred) {
+  if (typeof preferred === 'string' && preferred.trim()) return preferred.trim();
+  if (process.platform === 'darwin') {
+    for (const candidate of ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/opt/local/bin/ffmpeg']) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return 'ffmpeg';
+}
+
+function analyzeFile(filePath, ffmpegBin) {
   return new Promise((resolve) => {
     const args = [
       '-hide_banner',
@@ -15,7 +26,7 @@ function analyzeFile(filePath) {
       '-f', 'null',
       '-'
     ];
-    const proc = spawn('ffmpeg', args, { windowsHide: true });
+    const proc = spawn(resolveWorkerFfmpeg(ffmpegBin), args, { windowsHide: true });
 
     // Lower OS priority so ffmpeg never competes with Electron UI or Web Audio
     try {
@@ -82,7 +93,7 @@ let queue = Promise.resolve();
 parentPort.on('message', (msg) => {
   if (!msg || !msg.id) return;
   queue = queue.then(async () => {
-    const res = await analyzeFile(msg.filePath);
+    const res = await analyzeFile(msg.filePath, msg.ffmpegBin);
     parentPort.postMessage({ id: msg.id, ...res });
   });
 });
