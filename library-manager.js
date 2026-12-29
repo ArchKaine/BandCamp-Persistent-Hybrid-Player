@@ -1761,8 +1761,8 @@ class LibraryManager {
       return { ok: false, error: 'File not found.' };
     }
     const force = Boolean(opts.force);
-    const track = this.data?.tracks?.[filePath] || null;
-    if (!force && track && Number.isFinite(Number(track.lufs)) && Number.isFinite(Number(track.truePeak))) {
+    const track = this.data?.tracks?.[filePath] || (typeof this._getTrackStore === 'function' ? this._getTrackStore()?.byPath?.get(filePath) : null) || null;
+    if (!force && track && track.lufs !== null && track.lufs !== undefined && track.truePeak !== null && track.truePeak !== undefined && Number.isFinite(Number(track.lufs)) && Number.isFinite(Number(track.truePeak))) {
       return {
         ok: true,
         cached: true,
@@ -1779,81 +1779,71 @@ class LibraryManager {
       };
     }
 
-    const { spawn } = require('node:child_process');
-    return await new Promise((resolve) => {
-      const args = [
-        '-hide_banner',
-        '-nostats',
-        '-i', filePath,
-        '-af', 'ebur128=peak=true,astats=metadata=0:reset=0',
-        '-f', 'null',
-        '-'
-      ];
-      const proc = spawn('ffmpeg', args, { windowsHide: true });
-      let stderr = '';
-      proc.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
-      proc.on('error', (err) => {
-        resolve({ ok: false, error: `ffmpeg error: ${err?.message || err}` });
+    const result = await this._runLufsWorker(filePath);
+    if (!result || !result.ok) {
+      return result || { ok: false, error: 'LUFS worker failed.' };
+    }
+
+    const metrics = result.metrics || {};
+    if (track) {
+      if (metrics.lufs !== null && metrics.lufs !== undefined) track.lufs = metrics.lufs;
+      if (metrics.truePeak !== null && metrics.truePeak !== undefined) track.truePeak = metrics.truePeak;
+      if (metrics.lra !== null && metrics.lra !== undefined) track.lra = metrics.lra;
+      if (metrics.crestFactor !== null && metrics.crestFactor !== undefined) track.crestFactor = metrics.crestFactor;
+      if (metrics.rmsDb !== null && metrics.rmsDb !== undefined) track.rmsDb = metrics.rmsDb;
+      if (metrics.dcOffset !== null && metrics.dcOffset !== undefined) track.dcOffset = metrics.dcOffset;
+      if (metrics.noiseFloorDb !== null && metrics.noiseFloorDb !== undefined) track.noiseFloorDb = metrics.noiseFloorDb;
+      track.audiophileAnalyzedAt = Date.now();
+      if (opts.batch) {
+        if (!this._lufsFlushTimer) {
+          this._lufsFlushTimer = setTimeout(() => {
+            this._lufsFlushTimer = null;
+            this._saveAndBroadcastAnalysis();
+          }, 2500);
+        }
+      } else {
+        this._saveAndBroadcastAnalysis();
+      }
+    }
+
+    return { ok: true, cached: false, metrics, track };
+  }
+
+  _runLufsWorker(filePath) {
+    if (!this._lufsWorker) {
+      const { Worker } = require('node:worker_threads');
+      const workerPath = path.join(__dirname, 'lufs-worker.js');
+      this._lufsWorkerPending = new Map();
+      this._lufsWorkerSeq = 1;
+      const w = new Worker(workerPath);
+      w.on('message', (msg) => {
+        const cb = this._lufsWorkerPending?.get(msg?.id);
+        if (cb) {
+          this._lufsWorkerPending.delete(msg.id);
+          cb(msg);
+        }
       });
-      proc.on('close', (code) => {
-        if (code !== 0 && !stderr.includes('Integrated loudness:')) {
-          resolve({ ok: false, error: `ffmpeg exited with code ${code}` });
-          return;
+      const resetWorker = (errMsg) => {
+        if (this._lufsWorkerPending) {
+          for (const cb of this._lufsWorkerPending.values()) {
+            cb({ ok: false, error: errMsg });
+          }
+          this._lufsWorkerPending.clear();
         }
-        const grabLast = (re) => {
-          let m, last = null;
-          while ((m = re.exec(stderr)) !== null) last = m[1];
-          const n = last !== null ? Number(last) : NaN;
-          return Number.isFinite(n) ? n : null;
-        };
-
-        // Parse ebur128 summary block
-        const lufs = grabLast(/Integrated loudness:[\s\S]*?I:\s*([-+]?\d+(?:\.\d+)?)\s*LUFS/g);
-        const lra = grabLast(/Loudness range:[\s\S]*?LRA:\s*([-+]?\d+(?:\.\d+)?)\s*LU/g);
-        const truePeak = grabLast(/True peak:[\s\S]*?Peak:\s*([-+]?\d+(?:\.\d+)?)\s*dBFS/g);
-
-        // Parse astats Overall block (fallback to last occurrence)
-        const overallIdx = stderr.lastIndexOf('Overall');
-        const astatsTail = overallIdx >= 0 ? stderr.slice(overallIdx) : stderr;
-        const grabTail = (re) => {
-          const m = astatsTail.match(re);
-          const n = m ? Number(m[1]) : NaN;
-          return Number.isFinite(n) ? n : null;
-        };
-
-        const dcOffset = grabTail(/DC offset:\s*([-+]?\d+(?:\.\d+)?)/i);
-        const peakDb = grabTail(/Peak level dB:\s*([-+]?\d+(?:\.\d+)?)/i);
-        const rmsDb = grabTail(/RMS level dB:\s*([-+]?\d+(?:\.\d+)?)/i);
-        const noiseFloorDb = grabTail(/Noise floor dB:\s*([-+]?\d+(?:\.\d+)?)/i);
-        let crestFactor = null;
-        if (peakDb !== null && rmsDb !== null) {
-          crestFactor = Math.round((peakDb - rmsDb) * 100) / 100;
-        }
-
-        const metrics = {
-          lufs,
-          truePeak,
-          lra,
-          crestFactor,
-          rmsDb,
-          dcOffset: dcOffset !== null ? Math.round(dcOffset * 100000) / 100000 : null,
-          noiseFloorDb
-        };
-
-        if (track) {
-          if (lufs !== null) track.lufs = lufs;
-          if (truePeak !== null) track.truePeak = truePeak;
-          if (lra !== null) track.lra = lra;
-          if (crestFactor !== null) track.crestFactor = crestFactor;
-          if (rmsDb !== null) track.rmsDb = rmsDb;
-          if (metrics.dcOffset !== null) track.dcOffset = metrics.dcOffset;
-          if (noiseFloorDb !== null) track.noiseFloorDb = noiseFloorDb;
-          track.audiophileAnalyzedAt = Date.now();
-          this._saveAndBroadcastAnalysis();
-        }
-
-        resolve({ ok: true, cached: false, metrics, track });
+        this._lufsWorker = null;
+      };
+      w.on('error', (err) => resetWorker(`LUFS worker error: ${err?.message || err}`));
+      w.on('exit', (code) => {
+        if (code !== 0) resetWorker(`LUFS worker exited (${code})`);
+        else this._lufsWorker = null;
       });
+      this._lufsWorker = w;
+    }
+
+    return new Promise((resolve) => {
+      const id = this._lufsWorkerSeq++;
+      this._lufsWorkerPending.set(id, resolve);
+      this._lufsWorker.postMessage({ id, filePath });
     });
   }
 

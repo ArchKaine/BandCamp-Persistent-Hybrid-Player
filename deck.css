@@ -2616,3 +2616,202 @@ body.shaded .shade-bar {
   background: rgba(56, 189, 248, 0.28) !important;
   color: #e0f2fe !important;
 }
+
+/* === Queue Responsive Grid & Toolbar Auto-Fold === */
+.queue-panel {
+  container-type: inline-size;
+  container-name: queue-pane;
+}
+
+.queue-toolbar {
+  flex-wrap: wrap;
+  row-gap: 6px;
+  column-gap: 8px;
+}
+
+.q-search-wrap {
+  flex: 1 1 160px;
+  min-width: 120px;
+}
+
+.q-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+@container queue-pane (max-width: 760px) {
+  .queue-toolbar {
+    padding: 6px 8px;
+    row-gap: 5px;
+  }
+  .q-tools {
+    flex: 1 1 100%;
+    gap: 3px;
+  }
+  .q-tools .mini-btn {
+    height: 24px;
+    padding: 0 6px;
+    font-size: 10.5px;
+  }
+}
+
+@container queue-pane (max-width: 460px) {
+  .q-stats {
+    font-size: 10px;
+  }
+  .q-tools .mini-btn {
+    height: 22px;
+    padding: 0 5px;
+    font-size: 10px;
+  }
+}
+
+.queue-list {
+  overflow-y: auto;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.queue-list::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.queue-list::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 4px;
+}
+
+.queue-list::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.q-row {
+  display: grid;
+  grid-template-columns: 14px 26px minmax(180px, 1fr) minmax(84px, 130px) 46px 42px 68px;
+  align-items: center;
+  column-gap: 8px;
+  min-width: 480px;
+  box-sizing: border-box;
+}
+
+.q-drag {
+  justify-self: center;
+}
+
+.q-idx {
+  width: auto;
+  justify-self: end;
+}
+
+.q-meta {
+  min-width: 0;
+}
+
+.q-genre {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.q-genre.empty {
+  opacity: 0.4;
+}
+
+.q-fmt {
+  justify-self: center;
+  text-align: center;
+}
+
+.q-dur {
+  width: auto;
+  justify-self: end;
+}
+
+.q-acts {
+  justify-self: end;
+}
+/* === End Queue Responsive Grid & Toolbar Auto-Fold === */
+
+/* === 10-Band EQ Full-Container Fit === */
+.eq-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+}
+
+.eq-panel[hidden] {
+  display: none !important;
+}
+
+.eq-toolbar {
+  flex-shrink: 0;
+  margin-bottom: 8px;
+}
+
+.eq-left,
+.eq-right {
+  flex-wrap: wrap;
+}
+
+.eq-body {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 132px;
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+
+.eq-sliders {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  grid-template-columns: repeat(11, minmax(0, 1fr));
+  gap: clamp(4px, 0.8vw, 12px);
+}
+
+.eq-col {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  gap: 4px;
+}
+
+.eq-slider-slot {
+  flex: 1 1 auto;
+  min-height: 60px;
+  padding: 4px 0;
+  box-sizing: border-box;
+}
+
+.eq-slider {
+  height: 100%;
+  min-height: 52px;
+  width: 6px;
+}
+
+.eq-slider::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+}
+
+.eq-val,
+.eq-freq {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  height: 15px;
+}
+/* === End 10-Band EQ Full-Container Fit === */

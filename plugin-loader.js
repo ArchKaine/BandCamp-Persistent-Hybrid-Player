@@ -1,11 +1,12 @@
 /* ============================================================================
  * OmniDeck Studio v5 — Renderer Plugin Loader & Runtime Host
  * Loads enabled user plugins from <userData>/plugins/ via window.deckBridge.plugins
+ * Uses CSP-safe blob: <script> injection (no unsafe-eval required).
  * ============================================================================ */
 (() => {
   'use strict';
 
-  const loadedPlugins = new Map(); // id -> { manifest, panelIds, styleEl }
+  const loadedPlugins = new Map(); // id -> { manifest, panelIds, styleEl, scriptEl }
   const loadErrors = new Map();    // id -> error string
 
   function clearInjectedPlugins() {
@@ -13,8 +14,14 @@
       if (entry.styleEl && entry.styleEl.parentNode) {
         entry.styleEl.parentNode.removeChild(entry.styleEl);
       }
+      if (entry.scriptEl && entry.scriptEl.parentNode) {
+        entry.scriptEl.parentNode.removeChild(entry.scriptEl);
+      }
       for (const pid of entry.panelIds || []) {
         try { window.OmniDeckPanels?.unregisterPanel?.(pid); } catch {}
+      }
+      for (const iid of entry.insertIds || []) {
+        try { window.OmniDeckDSP?.unregisterInsert?.(iid); } catch {}
       }
       loadedPlugins.delete(id);
     }
@@ -22,50 +29,92 @@
   }
 
   function runPluginBundle(bundle) {
-    let styleEl = null;
-    if (bundle.css) {
-      styleEl = document.createElement('style');
-      styleEl.dataset.omnideckPluginStyle = bundle.id;
-      styleEl.textContent = bundle.css;
-      document.head.appendChild(styleEl);
-    }
+    return new Promise((resolve) => {
+      let styleEl = null;
+      if (bundle.css) {
+        styleEl = document.createElement('style');
+        styleEl.dataset.omnideckPluginStyle = bundle.id;
+        styleEl.textContent = bundle.css;
+        document.head.appendChild(styleEl);
+      }
 
-    // Track panels registered synchronously by this plugin so reload/disable cleans them up
-    const registeredPanelIds = new Set(
-      Array.isArray(bundle.manifest?.panels) ? bundle.manifest.panels.map((p) => p?.id).filter(Boolean) : []
-    );
-    const origRegister = window.OmniDeckPanels?.registerPanel;
-    if (typeof origRegister === 'function') {
-      window.OmniDeckPanels.registerPanel = (def) => {
-        if (def?.id) registeredPanelIds.add(String(def.id).trim());
-        return origRegister.call(window.OmniDeckPanels, def);
+      const registeredPanelIds = new Set(
+        Array.isArray(bundle.manifest?.panels) ? bundle.manifest.panels.map((p) => p?.id).filter(Boolean) : []
+      );
+      const registeredInsertIds = new Set();
+      const origRegister = window.OmniDeckPanels?.registerPanel;
+      if (typeof origRegister === 'function') {
+        window.OmniDeckPanels.registerPanel = (def) => {
+          if (def?.id) registeredPanelIds.add(String(def.id).trim());
+          return origRegister.call(window.OmniDeckPanels, def);
+        };
+      }
+      const origRegisterInsert = window.OmniDeckDSP?.registerInsert;
+      if (typeof origRegisterInsert === 'function') {
+        window.OmniDeckDSP.registerInsert = (def) => {
+          if (def?.id) registeredInsertIds.add(String(def.id).trim());
+          return origRegisterInsert.call(window.OmniDeckDSP, def);
+        };
+      }
+
+      const restoreRegister = () => {
+        if (typeof origRegister === 'function') {
+          window.OmniDeckPanels.registerPanel = origRegister;
+        }
+        if (typeof origRegisterInsert === 'function') {
+          window.OmniDeckDSP.registerInsert = origRegisterInsert;
+        }
       };
-    }
 
-    try {
-      const sourceUrl = `//# sourceURL=omnideck-plugin://${bundle.id}/${bundle.main || 'index.js'}`;
-      const fn = new Function('plugin', `${bundle.js}\n${sourceUrl}`);
-      fn(Object.freeze({
+      const pluginMeta = Object.freeze({
         id: bundle.id,
         name: bundle.name,
         version: bundle.version,
         manifest: bundle.manifest
-      }));
-      loadedPlugins.set(bundle.id, {
-        manifest: bundle.manifest,
-        panelIds: [...registeredPanelIds],
-        styleEl
       });
-    } catch (err) {
-      if (styleEl && styleEl.parentNode) styleEl.parentNode.removeChild(styleEl);
-      const msg = err?.message || String(err);
-      loadErrors.set(bundle.id, msg);
-      console.error(`[OmniDeck Plugin "${bundle.id}"] Load error:`, err);
-    } finally {
-      if (typeof origRegister === 'function') {
-        window.OmniDeckPanels.registerPanel = origRegister;
-      }
-    }
+
+      const errKey = `__odPluginErr_${bundle.id.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+      window.__odCurrentPlugin = pluginMeta;
+      delete window[errKey];
+
+      const sourceUrl = `//# sourceURL=omnideck-plugin://${bundle.id}/${bundle.main || 'index.js'}`;
+      const wrapped = `((plugin) => {\n  try {\n${bundle.js}\n  } catch (err) {\n    window[${JSON.stringify(errKey)}] = err?.message || String(err);\n    console.error(${JSON.stringify(`[OmniDeck Plugin "${bundle.id}"] Runtime error:`)}, err);\n  }\n})(window.__odCurrentPlugin);\n${sourceUrl}`;
+
+      const blob = new Blob([wrapped], { type: 'text/javascript' });
+      const blobUrl = URL.createObjectURL(blob);
+      const scriptEl = document.createElement('script');
+      scriptEl.src = blobUrl;
+      scriptEl.dataset.omnideckPluginScript = bundle.id;
+
+      const finish = (loadErr) => {
+        URL.revokeObjectURL(blobUrl);
+        delete window.__odCurrentPlugin;
+        restoreRegister();
+
+        const runtimeErr = window[errKey];
+        delete window[errKey];
+        const finalErr = loadErr || runtimeErr || null;
+
+        if (finalErr) {
+          if (styleEl && styleEl.parentNode) styleEl.parentNode.removeChild(styleEl);
+          if (scriptEl && scriptEl.parentNode) scriptEl.parentNode.removeChild(scriptEl);
+          loadErrors.set(bundle.id, finalErr);
+        } else {
+          loadedPlugins.set(bundle.id, {
+            manifest: bundle.manifest,
+            panelIds: [...registeredPanelIds],
+            insertIds: [...registeredInsertIds],
+            styleEl,
+            scriptEl
+          });
+        }
+        resolve();
+      };
+
+      scriptEl.onload = () => finish(null);
+      scriptEl.onerror = () => finish('Failed to execute plugin script (check CSP or syntax).');
+      document.head.appendChild(scriptEl);
+    });
   }
 
   async function loadAllPlugins() {
@@ -77,7 +126,7 @@
       const res = await api.getEnabledBundles();
       const bundles = Array.isArray(res?.bundles) ? res.bundles : [];
       for (const bundle of bundles) {
-        runPluginBundle(bundle);
+        await runPluginBundle(bundle);
       }
     } catch (err) {
       console.warn('[OmniDeck Plugins] Failed to fetch bundles:', err);

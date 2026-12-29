@@ -1,0 +1,88 @@
+'use strict';
+
+const { parentPort } = require('node:worker_threads');
+const { spawn } = require('node:child_process');
+const os = require('node:os');
+
+function analyzeFile(filePath) {
+  return new Promise((resolve) => {
+    const args = [
+      '-hide_banner',
+      '-nostats',
+      '-threads', '1',
+      '-i', filePath,
+      '-af', 'ebur128=peak=true,astats=metadata=0:reset=0',
+      '-f', 'null',
+      '-'
+    ];
+    const proc = spawn('ffmpeg', args, { windowsHide: true });
+
+    // Lower OS priority so ffmpeg never competes with Electron UI or Web Audio
+    try {
+      if (proc.pid) os.setPriority(proc.pid, 15);
+    } catch {}
+
+    let stderr = '';
+    proc.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+    proc.on('error', (err) => {
+      resolve({ ok: false, error: `ffmpeg error: ${err?.message || err}` });
+    });
+    proc.on('close', (code) => {
+      if (code !== 0 && !stderr.includes('Integrated loudness:')) {
+        resolve({ ok: false, error: `ffmpeg exited with code ${code}` });
+        return;
+      }
+
+      const grabLast = (re) => {
+        let m, last = null;
+        while ((m = re.exec(stderr)) !== null) last = m[1];
+        const n = last !== null ? Number(last) : NaN;
+        return Number.isFinite(n) ? n : null;
+      };
+
+      const lufs = grabLast(/Integrated loudness:[\s\S]*?I:\s*([-+]?\d+(?:\.\d+)?)\s*LUFS/g);
+      const lra = grabLast(/Loudness range:[\s\S]*?LRA:\s*([-+]?\d+(?:\.\d+)?)\s*LU/g);
+      const truePeak = grabLast(/True peak:[\s\S]*?Peak:\s*([-+]?\d+(?:\.\d+)?)\s*dBFS/g);
+
+      const overallIdx = stderr.lastIndexOf('Overall');
+      const astatsTail = overallIdx >= 0 ? stderr.slice(overallIdx) : stderr;
+      const grabTail = (re) => {
+        const m = astatsTail.match(re);
+        const n = m ? Number(m[1]) : NaN;
+        return Number.isFinite(n) ? n : null;
+      };
+
+      const dcOffset = grabTail(/DC offset:\s*([-+]?\d+(?:\.\d+)?)/i);
+      const peakDb = grabTail(/Peak level dB:\s*([-+]?\d+(?:\.\d+)?)/i);
+      const rmsDb = grabTail(/RMS level dB:\s*([-+]?\d+(?:\.\d+)?)/i);
+      const noiseFloorDb = grabTail(/Noise floor dB:\s*([-+]?\d+(?:\.\d+)?)/i);
+      let crestFactor = null;
+      if (peakDb !== null && rmsDb !== null) {
+        crestFactor = Math.round((peakDb - rmsDb) * 100) / 100;
+      }
+
+      resolve({
+        ok: true,
+        metrics: {
+          lufs,
+          truePeak,
+          lra,
+          crestFactor,
+          rmsDb,
+          dcOffset: dcOffset !== null ? Math.round(dcOffset * 100000) / 100000 : null,
+          noiseFloorDb
+        }
+      });
+    });
+  });
+}
+
+// Process jobs sequentially inside the worker thread so CPU stays flat
+let queue = Promise.resolve();
+parentPort.on('message', (msg) => {
+  if (!msg || !msg.id) return;
+  queue = queue.then(async () => {
+    const res = await analyzeFile(msg.filePath);
+    parentPort.postMessage({ id: msg.id, ...res });
+  });
+});

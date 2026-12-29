@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self' bc-local: https://*.bcbits.com https://bcbits.com https://*.bandcamp.com https://bandcamp.com data: blob:; style-src 'self' 'unsafe-inline'; img-src 'self' bc-local: https: data: blob:; media-src 'self' bc-local: https: http: blob: data:; script-src 'self';" />
+        content="default-src 'self' bc-local: https://*.bcbits.com https://bcbits.com https://*.bandcamp.com https://bandcamp.com data: blob:; style-src 'self' 'unsafe-inline'; img-src 'self' bc-local: https: data: blob:; media-src 'self' bc-local: https: http: blob: data:; script-src 'self' blob:;" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>OmniDeck Studio</title>
   <link rel="stylesheet" href="deck.css" />
@@ -202,6 +202,23 @@
             <button class="mini-pill" id="eq-del-preset-btn" title="Delete custom preset" hidden>Delete</button>
             <button class="mini-pill" id="eq-flat-btn">Flat</button>
             <label class="mini-pill" title="Crossfade duration between tracks (0 = gapless/cut)">XF <input id="eq-xfade-range" type="range" min="0" max="10" step="0.5" value="0" style="width:54px;vertical-align:middle;" /><span id="eq-xfade-val">0s</span></label>
+          </div>
+        </div>
+        <div class="eq-toolbar eq-shaper-bar" id="eq-shaper-bar" style="padding-top:0;gap:6px;flex-wrap:wrap;">
+          <div class="eq-left" style="gap:6px;">
+            <label class="mini-pill" title="Non-destructive Tilt around 1 kHz (-6 = warmer, +6 = brighter; double-click to reset)">TILT <input id="eq-tilt-range" type="range" min="-6" max="6" step="0.2" value="0" style="width:74px;vertical-align:middle;" /><span id="eq-tilt-val">0.0dB</span></label>
+            <label class="mini-pill" title="Curve Scale multiplier over band gains (0% = flat, 100% = normal, 200% = exaggerated; double-click to reset)">SCALE <input id="eq-scale-range" type="range" min="0" max="200" step="5" value="100" style="width:74px;vertical-align:middle;" /><span id="eq-scale-val">100%</span></label>
+            <button class="mini-pill" id="eq-autogain-btn" title="RMS loudness-matched Auto-Gain compensation (80 Hz–8 kHz)">AUTO GAIN</button>
+            <button class="mini-pill" id="eq-contour-btn" title="Fletcher–Munson Contour (click to cycle: OFF → AUTO synced to KDE/PipeWire knob → MILD → DEEP)">CONTOUR</button>
+            <button class="mini-pill active" id="eq-rta-btn" title="Live frequency-aligned RTA spectrum + peak hold behind the EQ curve">RTA</button>
+            <button class="mini-pill" id="eq-glue-btn" title="4x Oversampled Analog Glue (click to cycle: OFF → TAPE → TUBE → CONSOLE)">GLUE</button>
+            <label class="mini-pill" id="eq-glue-wrap" style="display:none;" title="Analog Glue harmonic amount (20–35% = mastering glue; double-click to reset to 25%)"><input id="eq-glue-range" type="range" min="0" max="100" step="1" value="25" style="width:62px;vertical-align:middle;" /><span id="eq-glue-val">25%</span></label>
+          </div>
+          <div class="eq-right" style="gap:6px;">
+            <button class="mini-pill active" id="eq-slot-a-btn" title="EQ Snapshot A (stores 10-band curve, preamp, Tilt &amp; Scale)">A</button>
+            <button class="mini-pill" id="eq-slot-b-btn" title="EQ Snapshot B (click to switch; clones active slot on first use)">B</button>
+            <button class="mini-pill" id="eq-slot-copy-btn" title="Copy active EQ slot into the other slot">A→B</button>
+            <button class="mini-pill" id="eq-shaper-reset-btn" title="Reset Tilt to 0 dB and Curve Scale to 100%">Reset Shape</button>
           </div>
         </div>
         <div class="eq-body">

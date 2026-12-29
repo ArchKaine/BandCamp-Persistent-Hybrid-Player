@@ -104,6 +104,15 @@
     preset: 'Flat',
     preamp: 0,
     bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    tilt: 0,
+    scale: 100,
+    autoGain: false,
+    contourMode: 'off',
+    rta: true,
+    glueMode: 'off',
+    glueAmount: 25,
+    activeSlot: 'A',
+    slots: { A: null, B: null },
     customPresets: {},
     albumPins: {}
   };
@@ -206,6 +215,15 @@
   let preampGain = null;
   let eqFilters = [];
   let limiterNode = null;
+  let loudnessLowNode = null;
+  let loudnessHighNode = null;
+  let glueDryGain = null;
+  let glueDriveGain = null;
+  let glueShaperNode = null;
+  let glueDcBlockNode = null;
+  let glueSilkNode = null;
+  let glueWetGain = null;
+  let glueSumGain = null;
   let analyser = null;
   let analyserL = null;
   let analyserR = null;
@@ -434,6 +452,13 @@
   let convolverBuffer = null;
   let convolverPendingBytes = null;
   let convolverIrName = '';
+  const pluginDspInserts = new Map();
+  let bandSoloDryGain = null;
+  let bandSoloWetGain = null;
+  let bandSoloFilter1 = null;
+  let bandSoloFilter2 = null;
+  let bandSoloOutNode = null;
+  let eqSoloBandIdx = -1;
 
   const DEFAULT_DSP_ORDER = ['autoeq', 'defizz', 'convolver'];
   if (!Array.isArray(dspPrefs.dspOrder) || !dspPrefs.dspOrder.length) {
@@ -559,21 +584,116 @@
     try { localStorage.setItem(DSP_PREFS_KEY, JSON.stringify(dspPrefs)); } catch {}
   }
 
+  function getValidDspSlotIds() {
+    return [...DEFAULT_DSP_ORDER, ...pluginDspInserts.keys()];
+  }
+
+  function getActiveDspOrder() {
+    const allowed = getValidDspSlotIds();
+    const raw = Array.isArray(dspPrefs.dspOrder) && dspPrefs.dspOrder.length
+      ? dspPrefs.dspOrder
+      : DEFAULT_DSP_ORDER;
+    const seen = new Set();
+    const out = [];
+    for (const id of raw) {
+      if (allowed.includes(id) && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    for (const id of allowed) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out;
+  }
+
+  function ensureBandSoloNodes() {
+    if (!audioCtx) return null;
+    if (!bandSoloDryGain) {
+      bandSoloDryGain = audioCtx.createGain();
+      bandSoloDryGain.gain.value = 1;
+      bandSoloWetGain = audioCtx.createGain();
+      bandSoloWetGain.gain.value = 0;
+
+      bandSoloFilter1 = audioCtx.createBiquadFilter();
+      bandSoloFilter1.type = 'bandpass';
+      bandSoloFilter1.frequency.value = 1000;
+      bandSoloFilter1.Q.value = 1.5;
+
+      bandSoloFilter2 = audioCtx.createBiquadFilter();
+      bandSoloFilter2.type = 'bandpass';
+      bandSoloFilter2.frequency.value = 1000;
+      bandSoloFilter2.Q.value = 1.5;
+
+      bandSoloOutNode = audioCtx.createGain();
+      bandSoloOutNode.gain.value = 1;
+
+      bandSoloDryGain.connect(bandSoloOutNode);
+      bandSoloFilter1.connect(bandSoloFilter2);
+      bandSoloFilter2.connect(bandSoloWetGain);
+      bandSoloWetGain.connect(bandSoloOutNode);
+    }
+    return { dry: bandSoloDryGain, f1: bandSoloFilter1, out: bandSoloOutNode };
+  }
+
+  function startBandSolo(idx) {
+    if (!EQ_BANDS[idx]) return;
+    eqSoloBandIdx = idx;
+    if (audioCtx && bandSoloDryGain && bandSoloWetGain && bandSoloFilter1 && bandSoloFilter2) {
+      const now = audioCtx.currentTime;
+      const freq = EQ_BANDS[idx].freq;
+      bandSoloFilter1.frequency.setTargetAtTime(freq, now, 0.008);
+      bandSoloFilter2.frequency.setTargetAtTime(freq, now, 0.008);
+      bandSoloDryGain.gain.setTargetAtTime(0, now, 0.012);
+      bandSoloWetGain.gain.setTargetAtTime(1, now, 0.012);
+    }
+    document.querySelectorAll('.eq-col').forEach((c) => {
+      c.style.outline = c.dataset.bandIdx === String(idx) ? `1px solid ${activeAccentHex}` : '';
+      c.style.borderRadius = c.dataset.bandIdx === String(idx) ? '4px' : '';
+    });
+    drawEqCurve();
+  }
+
+  function stopBandSolo() {
+    if (eqSoloBandIdx < 0) return;
+    eqSoloBandIdx = -1;
+    if (audioCtx && bandSoloDryGain && bandSoloWetGain) {
+      const now = audioCtx.currentTime;
+      bandSoloDryGain.gain.setTargetAtTime(1, now, 0.015);
+      bandSoloWetGain.gain.setTargetAtTime(0, now, 0.015);
+    }
+    document.querySelectorAll('.eq-col').forEach((c) => {
+      c.style.outline = '';
+    });
+    drawEqCurve();
+  }
+
   function rebuildAutoEqChain() {
     if (!audioCtx || !dspInputNode || !dspSplitNode) return;
     try { dspInputNode.disconnect(); } catch {}
+    try { bandSoloOutNode?.disconnect(); } catch {}
     try { autoEqPreampNode?.disconnect(); } catch {}
     for (const n of autoEqFilterNodes) { try { n.disconnect(); } catch {} }
     autoEqFilterNodes = [];
     for (const n of deFizzFilterNodes) { try { n.disconnect(); } catch {} }
     deFizzFilterNodes = [];
     try { convolverOutputNode?.disconnect(); } catch {}
+    for (const entry of pluginDspInserts.values()) {
+      try { entry.nodes?.output?.disconnect(); } catch {}
+    }
 
-    const order = Array.isArray(dspPrefs.dspOrder) && dspPrefs.dspOrder.length
-      ? dspPrefs.dspOrder
-      : DEFAULT_DSP_ORDER;
-
+    const solo = ensureBandSoloNodes();
     let prev = dspInputNode;
+    if (solo) {
+      dspInputNode.connect(solo.dry);
+      dspInputNode.connect(solo.f1);
+      prev = solo.out;
+    }
+
+    const order = getActiveDspOrder();
 
     for (const slot of order) {
       if (slot === 'autoeq') {
@@ -615,6 +735,21 @@
             prev = conv.output;
           }
         }
+      } else if (pluginDspInserts.has(slot)) {
+        const entry = pluginDspInserts.get(slot);
+        try {
+          if ((!entry.nodes || entry.ctx !== audioCtx) && typeof entry.createNodes === 'function') {
+            entry.nodes = entry.createNodes(audioCtx);
+            entry.ctx = audioCtx;
+          }
+          const isOn = typeof entry.isEnabled === 'function' ? Boolean(entry.isEnabled()) : entry.enabled !== false;
+          if (isOn && entry.nodes?.input && entry.nodes?.output) {
+            prev.connect(entry.nodes.input);
+            prev = entry.nodes.output;
+          }
+        } catch (err) {
+          console.warn(`[OmniDeckDSP] Plugin insert "${slot}" error:`, err);
+        }
       }
     }
 
@@ -622,9 +757,78 @@
   }
 
   window.OmniDeckDSP = {
+    getAnalysers: () => ({ left: analyserL || analyser || null, right: analyserR || analyser || null, mono: analyser || null }),
+    getAudio: () => audio,
+    getLimiterReduction: () => (limiterNode ? Number(limiterNode.reduction || 0) : 0),
+    getCurrentTrack: () => state?.tracks?.[state.currentIndex] || null,
+    applyTrackLoudness(trackPath, metrics) {
+      if (!trackPath || !metrics) return false;
+      const m = metrics.metrics || metrics.data || metrics;
+      const lufs = Number(m.lufs);
+      const tp = m.truePeak ?? m.true_peak;
+      let matched = false;
+      if (Array.isArray(state?.tracks)) {
+        for (const t of state.tracks) {
+          if (t && t.path === trackPath) {
+            if (Number.isFinite(lufs) && lufs < 0) t.lufs = lufs;
+            if (tp !== undefined && tp !== null && Number.isFinite(Number(tp))) {
+              t.truePeak = Number(tp);
+              t.true_peak = Number(tp);
+            }
+            matched = true;
+          }
+        }
+      }
+      if (matched && state?.tracks?.[state.currentIndex]?.path === trackPath) {
+        liveRideDb = 0;
+        applyReplayGainNode();
+        emitDspUpdated();
+      }
+      return matched;
+    },
+    setLiveRideDb(db) {
+      liveRideDb = Math.max(-14, Math.min(0, Number(db) || 0));
+      if (audioCtx && rgGain) {
+        const lin = Math.max(0.04, Math.min(2.5, lastBaseRgLin * Math.pow(10, liveRideDb / 20)));
+        rgGain.gain.setTargetAtTime(lin, audioCtx.currentTime, 0.22);
+      }
+      return liveRideDb;
+    },
+    getLoudnessState() {
+      const lg = getLoudnessGuardPrefs();
+      return {
+        ...lg,
+        lastTrimDb: lastLoudnessTrimDb,
+        lastSource: lastLoudnessSource,
+        liveRideDb,
+        reductionDb: limiterNode ? Number(limiterNode.reduction || 0) : 0
+      };
+    },
+    setLoudnessGuard(patch) {
+      if (!patch || typeof patch !== 'object') return this.getLoudnessState();
+      const cur = getLoudnessGuardPrefs();
+      dspPrefs.loudnessGuard = {
+        ...cur,
+        ...(typeof patch.autoLevel === 'boolean' ? { autoLevel: patch.autoLevel } : {}),
+        ...(typeof patch.liveRide === 'boolean' ? { liveRide: patch.liveRide } : {}),
+        ...(patch.targetLufs !== undefined ? { targetLufs: Math.max(-24, Math.min(-6, Number(patch.targetLufs) || -14)) } : {}),
+        ...(patch.unscannedTrimDb !== undefined ? { unscannedTrimDb: Math.max(-12, Math.min(0, Number(patch.unscannedTrimDb) || 0)) } : {}),
+        ...(typeof patch.limiterEnabled === 'boolean' ? { limiterEnabled: patch.limiterEnabled } : {}),
+        ...(patch.limiterThreshold !== undefined ? { limiterThreshold: Math.max(-24, Math.min(0, Number(patch.limiterThreshold))) } : {}),
+        ...(patch.limiterRatio !== undefined ? { limiterRatio: Math.max(1, Math.min(20, Number(patch.limiterRatio) || 12)) } : {}),
+        ...(patch.limiterKnee !== undefined ? { limiterKnee: Math.max(0, Math.min(30, Number(patch.limiterKnee))) } : {}),
+        ...(patch.limiterRelease !== undefined ? { limiterRelease: Math.max(0.03, Math.min(0.6, Number(patch.limiterRelease) || 0.15)) } : {})
+      };
+      saveDspPrefs();
+      applyReplayGainNode();
+      applyEqNodes(true);
+      emitDspUpdated();
+      return this.getLoudnessState();
+    },
+    getAudioContext: () => audioCtx,
     getState() {
       return {
-        order: [...(dspPrefs.dspOrder || DEFAULT_DSP_ORDER)],
+        order: getActiveDspOrder(),
         autoEqName: dspPrefs.autoEq?.name || (dspPrefs.autoEq?.filters?.length ? `${dspPrefs.autoEq.filters.length} bands` : null),
         deFizzMode: dspPrefs.deFizzMode || 'off',
         deFizzActive: Boolean(deFizzActive),
@@ -636,13 +840,76 @@
           mix: Number(dspPrefs.convolverMix ?? 1),
           irName: convolverIrName || '',
           loaded: Boolean(convolverBuffer || convolverPendingBytes)
-        }
+        },
+        inserts: [...pluginDspInserts.values()].map((e) => ({
+          id: e.id,
+          name: e.name,
+          subtitle: typeof e.getSubtitle === 'function' ? String(e.getSubtitle() || '') : String(e.subtitle || ''),
+          enabled: typeof e.isEnabled === 'function' ? Boolean(e.isEnabled()) : e.enabled !== false,
+          panelId: e.panelId || null
+        }))
       };
+    },
+    registerInsert(def) {
+      if (!def || !def.id || typeof def.createNodes !== 'function') return false;
+      const id = String(def.id).trim();
+      if (!id || DEFAULT_DSP_ORDER.includes(id)) return false;
+      if (pluginDspInserts.has(id)) this.unregisterInsert(id);
+      const entry = {
+        id,
+        name: String(def.name || id),
+        subtitle: String(def.subtitle || ''),
+        panelId: def.panelId ? String(def.panelId) : null,
+        enabled: def.enabled !== false,
+        createNodes: def.createNodes,
+        isEnabled: typeof def.isEnabled === 'function' ? def.isEnabled : null,
+        setEnabled: typeof def.setEnabled === 'function' ? def.setEnabled : null,
+        getSubtitle: typeof def.getSubtitle === 'function' ? def.getSubtitle : null,
+        dispose: typeof def.dispose === 'function' ? def.dispose : null,
+        nodes: null,
+        ctx: null
+      };
+      pluginDspInserts.set(id, entry);
+      if (!Array.isArray(dspPrefs.dspOrder)) dspPrefs.dspOrder = [...DEFAULT_DSP_ORDER];
+      if (!dspPrefs.dspOrder.includes(id)) dspPrefs.dspOrder.push(id);
+      rebuildAutoEqChain();
+      emitDspUpdated();
+      return true;
+    },
+    unregisterInsert(id) {
+      const entry = pluginDspInserts.get(id);
+      if (!entry) return false;
+      try { entry.nodes?.input?.disconnect(); } catch {}
+      try { entry.nodes?.output?.disconnect(); } catch {}
+      try { entry.dispose?.(); } catch {}
+      pluginDspInserts.delete(id);
+      rebuildAutoEqChain();
+      emitDspUpdated();
+      return true;
+    },
+    setInsertEnabled(id, enabled) {
+      const entry = pluginDspInserts.get(id);
+      if (!entry) return false;
+      const next = Boolean(enabled);
+      entry.enabled = next;
+      if (typeof entry.setEnabled === 'function') {
+        try { entry.setEnabled(next); } catch {}
+      }
+      rebuildAutoEqChain();
+      emitDspUpdated();
+      return true;
+    },
+    notifyInsertChanged(id, opts = {}) {
+      if (!pluginDspInserts.has(id)) return false;
+      if (opts?.rebuild) rebuildAutoEqChain();
+      emitDspUpdated();
+      return true;
     },
     setOrder(newOrder) {
       if (!Array.isArray(newOrder)) return false;
-      const valid = newOrder.filter((id) => DEFAULT_DSP_ORDER.includes(id));
-      for (const id of DEFAULT_DSP_ORDER) {
+      const allowed = getValidDspSlotIds();
+      const valid = newOrder.filter((id) => allowed.includes(id));
+      for (const id of allowed) {
         if (!valid.includes(id)) valid.push(id);
       }
       dspPrefs.dspOrder = valid;
@@ -900,12 +1167,60 @@
     cfFilterR.connect(cfCrossRtoL);
     cfCrossRtoL.connect(dspMergeNode, 0, 0);
 
+    loudnessLowNode = audioCtx.createBiquadFilter();
+    loudnessLowNode.type = 'lowshelf';
+    loudnessLowNode.frequency.value = 95;
+    loudnessLowNode.gain.value = 0;
+
+    loudnessHighNode = audioCtx.createBiquadFilter();
+    loudnessHighNode.type = 'highshelf';
+    loudnessHighNode.frequency.value = 9500;
+    loudnessHighNode.gain.value = 0;
+
     if (balanceNode) {
       dspMergeNode.connect(balanceNode);
-      balanceNode.connect(limiterNode);
+      balanceNode.connect(loudnessLowNode);
     } else {
-      dspMergeNode.connect(limiterNode);
+      dspMergeNode.connect(loudnessLowNode);
     }
+    glueDryGain = audioCtx.createGain();
+    glueDryGain.gain.value = 1;
+
+    glueDriveGain = audioCtx.createGain();
+    glueDriveGain.gain.value = 0;
+
+    glueShaperNode = audioCtx.createWaveShaper();
+    glueShaperNode.oversample = '4x';
+    glueShaperNode.curve = getGlueCurve('tape');
+
+    glueDcBlockNode = audioCtx.createBiquadFilter();
+    glueDcBlockNode.type = 'highpass';
+    glueDcBlockNode.frequency.value = 8;
+    glueDcBlockNode.Q.value = 0.5;
+
+    glueSilkNode = audioCtx.createBiquadFilter();
+    glueSilkNode.type = 'highshelf';
+    glueSilkNode.frequency.value = 12000;
+    glueSilkNode.gain.value = 0;
+
+    glueWetGain = audioCtx.createGain();
+    glueWetGain.gain.value = 0;
+
+    glueSumGain = audioCtx.createGain();
+    glueSumGain.gain.value = 1;
+
+    loudnessLowNode.connect(loudnessHighNode);
+    loudnessHighNode.connect(glueDryGain);
+    glueDryGain.connect(glueSumGain);
+
+    loudnessHighNode.connect(glueDriveGain);
+    glueDriveGain.connect(glueShaperNode);
+    glueShaperNode.connect(glueDcBlockNode);
+    glueDcBlockNode.connect(glueSilkNode);
+    glueSilkNode.connect(glueWetGain);
+    glueWetGain.connect(glueSumGain);
+
+    glueSumGain.connect(limiterNode);
     rebuildAutoEqChain();
     applyDspNodes();
 
@@ -922,6 +1237,8 @@
     applyVolumeNodes();
     applyReplayGainNode();
     applyEqNodes();
+    applyGlueNodes();
+    ensureEqRtaLoop();
     applyAudioSink(deckPrefs.audioSinkId);
     if (convolverPendingBytes && audioCtx) {
       audioCtx.decodeAudioData(convolverPendingBytes.slice(0)).then((buf) => {
@@ -952,13 +1269,60 @@
     }
   }
 
+  let lastLoudnessTrimDb = 0;
+  let lastLoudnessSource = 'off';
+  let lastBaseRgLin = 1.0;
+  let liveRideDb = 0;
+
+  function getLoudnessGuardPrefs() {
+    const def = {
+      autoLevel: true,
+      liveRide: true,
+      targetLufs: -14,
+      unscannedTrimDb: 0,
+      limiterEnabled: true,
+      limiterThreshold: -2.0,
+      limiterRatio: 12,
+      limiterKnee: 6,
+      limiterRelease: 0.15
+    };
+    const saved = (dspPrefs && typeof dspPrefs.loudnessGuard === 'object' && dspPrefs.loudnessGuard) ? dspPrefs.loudnessGuard : {};
+    return { ...def, ...saved };
+  }
+
   function applyReplayGainNode() {
     if (!audioCtx || !rgGain) return;
     const mode = deckPrefs.replayGainMode || 'off';
+    const lg = getLoudnessGuardPrefs();
     const track = state?.tracks?.[state.currentIndex];
     let lin = 1.0;
+    lastLoudnessTrimDb = 0;
+    lastLoudnessSource = 'off';
 
-    if (mode !== 'off' && track) {
+    if (lg.autoLevel && track) {
+      const target = Number(lg.targetLufs ?? -14);
+      const trackLufs = Number.isFinite(Number(track.lufs)) && Number(track.lufs) < 0 ? Number(track.lufs) : null;
+      const rgDb = typeof track.rgTrackGain === 'number' ? track.rgTrackGain : (typeof track.rgAlbumGain === 'number' ? track.rgAlbumGain : null);
+      let gainDb = null;
+      if (trackLufs !== null) {
+        gainDb = Math.max(-18, Math.min(6, target - trackLufs));
+        lastLoudnessSource = `LUFS (${trackLufs.toFixed(1)})`;
+      } else if (rgDb !== null) {
+        gainDb = Math.max(-18, Math.min(6, rgDb + (target + 18)));
+        lastLoudnessSource = 'ReplayGain';
+      } else {
+        gainDb = Number(lg.unscannedTrimDb || 0);
+        lastLoudnessSource = 'Unscanned';
+      }
+      lin = Math.pow(10, gainDb / 20);
+      const tpDb = Number.isFinite(Number(track.truePeak ?? track.true_peak)) ? Number(track.truePeak ?? track.true_peak) : null;
+      if (tpDb !== null) {
+        const tpLin = Math.pow(10, tpDb / 20);
+        if (tpLin > 0 && lin * tpLin > 0.98) lin = 0.98 / tpLin;
+      }
+      lin = Math.max(0.05, Math.min(2.5, lin));
+      lastLoudnessTrimDb = 20 * Math.log10(lin);
+    } else if (mode !== 'off' && track) {
       let gainDb = null;
       let peak = null;
       if (mode === 'album') {
@@ -975,13 +1339,19 @@
           lin = 1.0 / peak;
         }
         lin = Math.max(0.05, Math.min(4.0, lin));
+        lastLoudnessTrimDb = 20 * Math.log10(lin);
+        lastLoudnessSource = 'RG';
       } else {
         const untaggedDb = Number(deckPrefs.replayGainUntaggedPreamp || 0);
         lin = Math.pow(10, untaggedDb / 20);
         lin = Math.max(0.05, Math.min(4.0, lin));
+        lastLoudnessTrimDb = 20 * Math.log10(lin);
+        lastLoudnessSource = 'RG-untagged';
       }
     }
-    rgGain.gain.setTargetAtTime(lin, audioCtx.currentTime, 0.015);
+    lastBaseRgLin = lin;
+    liveRideDb = 0;
+    rgGain.gain.setTargetAtTime(lin, audioCtx.currentTime, 0.03);
   }
 
   window.__applyDeckAudioPrefs = (patch) => {
@@ -993,6 +1363,224 @@
     }
   };
 
+  const CONTOUR_MODES = ['off', 'auto', 'mild', 'deep'];
+  let sysVolumeInfo = { supported: false, volume: 1.0, muted: false, source: 'none' };
+  let sysVolumeWired = false;
+
+  function getContourMode() {
+    if (CONTOUR_MODES.includes(eqState.contourMode)) return eqState.contourMode;
+    if (eqState.loudness) return 'auto';
+    return 'off';
+  }
+
+  function computeLoudnessContourDb() {
+    const mode = getContourMode();
+    if (mode === 'off' || prefs.muted || (mode === 'auto' && sysVolumeInfo.supported && sysVolumeInfo.muted)) {
+      return { lowDb: 0, highDb: 0 };
+    }
+    if (mode === 'mild') return { lowDb: 3.5, highDb: 1.5 };
+    if (mode === 'deep') return { lowDb: 6.5, highDb: 2.8 };
+
+    // AUTO: combine KDE/PipeWire cubic volume (60*log10) + OmniDeck app slider (20*log10)
+    let attenDb = 0;
+    const appVol = Math.max(0, Math.min(1, Number(prefs.volume ?? 0.85)));
+    if (sysVolumeInfo.supported) {
+      const sysVol = Math.max(0.01, Math.min(1.5, Number(sysVolumeInfo.volume ?? 1.0)));
+      const sysRef = 0.75; // 75% KDE volume = reference flat; turning down blooms contour
+      if (sysVol < sysRef) {
+        attenDb += 60 * Math.log10(sysRef / sysVol);
+      }
+      if (appVol < 0.85 && appVol > 0.001) {
+        attenDb += 20 * Math.log10(0.85 / appVol);
+      }
+    } else {
+      const appRef = 0.80;
+      if (appVol < appRef && appVol > 0.001) {
+        attenDb += 20 * Math.log10(appRef / appVol);
+      }
+    }
+    if (attenDb <= 0.1) return { lowDb: 0, highDb: 0 };
+    return {
+      lowDb: Math.min(8.5, attenDb * 0.30),
+      highDb: Math.min(3.5, attenDb * 0.125)
+    };
+  }
+
+  function syncLoudnessBtn() {
+    const btn = $('eq-contour-btn');
+    if (!btn) return;
+    const mode = getContourMode();
+    const on = mode !== 'off';
+    btn.classList.toggle('active', on);
+    const { lowDb, highDb } = computeLoudnessContourDb();
+    const appPct = Math.round(Math.max(0, Math.min(1, Number(prefs.volume ?? 0.85))) * 100);
+    const sysText = sysVolumeInfo.supported
+      ? `KDE: ${sysVolumeInfo.muted ? 'MUTED' : Math.round(sysVolumeInfo.volume * 100) + '%'} • App: ${appPct}%`
+      : `App: ${appPct}%`;
+    btn.title = `Fletcher–Munson Contour (${mode.toUpperCase()} • ${sysText} • +${lowDb.toFixed(1)} dB low / +${highDb.toFixed(1)} dB high) — Click to cycle: OFF → AUTO → MILD → DEEP`;
+    if (!on) {
+      btn.textContent = 'CONTOUR';
+      return;
+    }
+    const tag = mode.toUpperCase();
+    btn.textContent = lowDb >= 0.05 ? `CONTOUR ${tag} (+${lowDb.toFixed(1)}dB)` : `CONTOUR ${tag} (FLAT)`;
+  }
+
+  function applyLoudnessContour(smooth = false) {
+    const { lowDb, highDb } = computeLoudnessContourDb();
+    if (audioCtx && loudnessLowNode && loudnessHighNode) {
+      const now = audioCtx.currentTime;
+      const tau = smooth ? 0.05 : 0.025;
+      loudnessLowNode.gain.setTargetAtTime(lowDb, now, tau);
+      loudnessHighNode.gain.setTargetAtTime(highDb, now, tau);
+    }
+    syncLoudnessBtn();
+  }
+
+  function initSystemVolumeSync() {
+    if (sysVolumeWired) return;
+    sysVolumeWired = true;
+    const onUpdate = (info) => {
+      if (!info || typeof info !== 'object') return;
+      sysVolumeInfo = {
+        supported: Boolean(info.supported),
+        volume: Number(info.volume ?? 1.0),
+        muted: Boolean(info.muted),
+        source: info.source || 'none'
+      };
+      applyLoudnessContour(true);
+    };
+    if (typeof bridge.onSystemVolume === 'function') {
+      bridge.onSystemVolume(onUpdate);
+    }
+    if (typeof bridge.getSystemVolume === 'function') {
+      bridge.getSystemVolume().then(onUpdate).catch(() => {});
+    }
+  }
+
+  const GLUE_MODES = ['off', 'tape', 'tube', 'console'];
+  const GLUE_DOMAIN = 4.0;
+  const GLUE_CURVE_CACHE = {};
+
+  function getGlueCurve(mode) {
+    const key = (mode === 'tube' || mode === 'console') ? mode : 'tape';
+    if (GLUE_CURVE_CACHE[key]) return GLUE_CURVE_CACHE[key];
+    const n = 8192;
+    const curve = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const u = (i * 2) / (n - 1) - 1;
+      const s = u * GLUE_DOMAIN;
+      let y = 0;
+      if (key === 'tape') {
+        // Symmetric odd-harmonic soft saturation: y(0)=0, dy/ds(0)=1
+        y = Math.tanh(s);
+      } else if (key === 'tube') {
+        // Asymmetric biased tanh (warm 2nd + soft 3rd): y(0)=0, dy/ds(0)=1
+        const bias = 0.24;
+        const y0 = Math.tanh(bias);
+        const slope0 = 1 - y0 * y0;
+        y = (Math.tanh(s + bias) - y0) / slope0;
+      } else {
+        // Console transformer sheen (gentle asymmetric atan): y(0)=0, dy/ds(0)=1
+        const c = 0.75;
+        const bias = 0.12;
+        const y0 = Math.atan(c * bias);
+        const slope0 = c / (1 + (c * bias) * (c * bias));
+        y = (Math.atan(c * (s + bias)) - y0) / slope0;
+      }
+      curve[i] = y;
+    }
+    GLUE_CURVE_CACHE[key] = curve;
+    return curve;
+  }
+
+  function getGlueMode() {
+    return GLUE_MODES.includes(eqState.glueMode) ? eqState.glueMode : 'off';
+  }
+
+  function syncGlueUI() {
+    const btn = $('eq-glue-btn');
+    const wrap = $('eq-glue-wrap');
+    const range = $('eq-glue-range');
+    const lbl = $('eq-glue-val');
+    const mode = getGlueMode();
+    const amt = Math.max(0, Math.min(100, Math.round(Number(eqState.glueAmount ?? 25))));
+    const on = mode !== 'off';
+    if (btn) {
+      btn.classList.toggle('active', on);
+      btn.textContent = on ? `GLUE ${mode.toUpperCase()}` : 'GLUE';
+      const desc = mode === 'tape'
+        ? 'Tape: symmetric odd harmonics, tight lows & soft transient rounding'
+        : mode === 'tube'
+          ? 'Tube: asymmetric even 2nd harmonics, warm vocal/bass depth'
+          : mode === 'console'
+            ? 'Console: ultra-subtle low-order preamp sheen + air'
+            : 'Bypassed (bit-transparent dry path)';
+      btn.title = `4x Oversampled Analog Glue (${mode.toUpperCase()}${on ? ` • ${amt}%` : ''}) — ${desc}. Click to cycle: OFF → TAPE → TUBE → CONSOLE`;
+    }
+    if (wrap) wrap.style.display = on ? '' : 'none';
+    if (range) range.value = String(amt);
+    if (lbl) lbl.textContent = `${amt}%`;
+  }
+
+  function applyGlueNodes(smooth = false) {
+    const mode = getGlueMode();
+    const amt = Math.max(0, Math.min(100, Number(eqState.glueAmount ?? 25))) / 100;
+    const active = mode !== 'off' && amt > 0.001;
+
+    if (audioCtx && glueDryGain && glueDriveGain && glueShaperNode && glueSilkNode && glueWetGain) {
+      const now = audioCtx.currentTime;
+      const tau = smooth ? 0.04 : 0.015;
+      if (!active) {
+        glueDryGain.gain.setTargetAtTime(1, now, tau);
+        glueDriveGain.gain.setTargetAtTime(0, now, tau);
+        glueWetGain.gain.setTargetAtTime(0, now, tau);
+        glueSilkNode.gain.setTargetAtTime(0, now, tau);
+      } else {
+        const nextCurve = getGlueCurve(mode);
+        if (glueShaperNode.curve !== nextCurve) {
+          glueShaperNode.curve = nextCurve;
+        }
+        let drive = 1;
+        let wetMix = 0;
+        let silkFreq = 12000;
+        let silkDb = 0;
+        let makeupSlope = 0.08;
+
+        if (mode === 'tape') {
+          drive = 0.8 + 2.0 * amt;
+          wetMix = 0.25 + 0.65 * amt;
+          silkFreq = 11500;
+          silkDb = -2.2 * amt;
+          makeupSlope = 0.085;
+        } else if (mode === 'tube') {
+          drive = 0.7 + 1.9 * amt;
+          wetMix = 0.25 + 0.65 * amt;
+          silkFreq = 13000;
+          silkDb = -1.0 * amt;
+          makeupSlope = 0.075;
+        } else {
+          drive = 0.6 + 1.5 * amt;
+          wetMix = 0.30 + 0.60 * amt;
+          silkFreq = 14000;
+          silkDb = 0.6 * amt;
+          makeupSlope = 0.05;
+        }
+
+        const makeup = 1 + makeupSlope * Math.max(0, drive - 1);
+        const wetGain = (wetMix / drive) * makeup;
+        const dryGain = 1 - wetMix;
+
+        glueDriveGain.gain.setTargetAtTime(drive / GLUE_DOMAIN, now, tau);
+        glueWetGain.gain.setTargetAtTime(wetGain, now, tau);
+        glueDryGain.gain.setTargetAtTime(dryGain, now, tau);
+        glueSilkNode.frequency.setTargetAtTime(silkFreq, now, tau);
+        glueSilkNode.gain.setTargetAtTime(silkDb, now, tau);
+      }
+    }
+    syncGlueUI();
+  }
+
   function applyVolumeNodes() {
     const vol = prefs.muted ? 0 : Math.max(0, Math.min(1, Number(prefs.volume ?? 0.85)));
     if (masterGain && audioCtx) {
@@ -1001,6 +1589,7 @@
       audio.volume = vol;
       audio.muted = Boolean(prefs.muted);
     }
+    applyLoudnessContour();
   }
 
   function getAlbumPinKey(track) {
@@ -1223,24 +1812,102 @@
     syncEqUI();
   }
 
+  const EQ_RMS_FREQS = (() => {
+    const arr = new Float32Array(64);
+    const fMin = 80;
+    const fMax = 8000;
+    const ratio = fMax / fMin;
+    for (let i = 0; i < arr.length; i++) {
+      arr[i] = fMin * Math.pow(ratio, i / (arr.length - 1));
+    }
+    return arr;
+  })();
+
+  function getEffectiveBandDb(idx) {
+    if (!eqState.enabled) return 0;
+    const raw = Number(eqState.bands[idx] || 0);
+    const scale = Math.max(0, Math.min(2, Number(eqState.scale ?? 100) / 100));
+    const tilt = Math.max(-6, Math.min(6, Number(eqState.tilt || 0)));
+    const freq = EQ_BANDS[idx]?.freq || 1000;
+    const tiltOffset = tilt * (Math.log2(freq / 1000) / 4.0);
+    return Math.max(-18, Math.min(18, raw * scale + tiltOffset));
+  }
+
+  function computeEqAutoGainDb() {
+    if (!eqState.enabled || !eqState.autoGain) return 0;
+    const fs = audioCtx?.sampleRate || 48000;
+    const Q = 1.4;
+    const coeffs = [];
+    for (let idx = 0; idx < EQ_BANDS.length; idx++) {
+      const db = getEffectiveBandDb(idx);
+      if (Math.abs(db) < 0.05) continue;
+      const A = Math.pow(10, db / 40);
+      const w0 = (2 * Math.PI * EQ_BANDS[idx].freq) / fs;
+      if (w0 <= 0 || w0 >= Math.PI) continue;
+      const alpha = Math.sin(w0) / (2 * Q);
+      const cosW0 = Math.cos(w0);
+      coeffs.push({
+        b0: 1 + alpha * A,
+        b1: -2 * cosW0,
+        b2: 1 - alpha * A,
+        a0: 1 + alpha / A,
+        a1: -2 * cosW0,
+        a2: 1 - alpha / A
+      });
+    }
+    if (!coeffs.length) return 0;
+
+    let energySum = 0;
+    const n = EQ_RMS_FREQS.length;
+    for (let k = 0; k < n; k++) {
+      const w = (2 * Math.PI * EQ_RMS_FREQS[k]) / fs;
+      const c1 = Math.cos(w);
+      const s1 = Math.sin(w);
+      const c2 = 2 * c1 * c1 - 1;
+      const s2 = 2 * s1 * c1;
+      let magSq = 1;
+      for (let j = 0; j < coeffs.length; j++) {
+        const c = coeffs[j];
+        const nr = c.b0 + c.b1 * c1 + c.b2 * c2;
+        const ni = -c.b1 * s1 - c.b2 * s2;
+        const dr = c.a0 + c.a1 * c1 + c.a2 * c2;
+        const di = -c.a1 * s1 - c.a2 * s2;
+        const denom = dr * dr + di * di;
+        if (denom > 1e-12) magSq *= (nr * nr + ni * ni) / denom;
+      }
+      energySum += magSq;
+    }
+    const avgEnergy = energySum / n;
+    if (!(avgEnergy > 0)) return 0;
+    return Math.max(-12, Math.min(6, -10 * Math.log10(avgEnergy)));
+  }
+
   function applyEqNodes(smooth = false) {
     if (!audioCtx || !preampGain || !eqFilters.length || !limiterNode) return;
     const now = audioCtx.currentTime;
     const tau = smooth ? 0.08 : 0.015;
     const enabled = Boolean(eqState.enabled);
 
-    const preDb = enabled ? Number(eqState.preamp || 0) : 0;
+    const autoGainDb = computeEqAutoGainDb();
+    const preDb = enabled ? (Number(eqState.preamp || 0) + autoGainDb) : 0;
     const linPre = Math.pow(10, preDb / 20);
     preampGain.gain.setTargetAtTime(linPre, now, tau);
 
     eqFilters.forEach((f, idx) => {
-      const db = enabled ? Number(eqState.bands[idx] || 0) : 0;
+      const db = getEffectiveBandDb(idx);
       f.gain.setTargetAtTime(db, now, tau);
     });
 
-    if (eqState.limiter) {
-      limiterNode.threshold.setTargetAtTime(-1.2, now, 0.02);
-      limiterNode.ratio.setTargetAtTime(12, now, 0.02);
+    const lg = getLoudnessGuardPrefs();
+    if (lg.limiterEnabled || eqState.limiter) {
+      const thr = lg.limiterEnabled ? Number(lg.limiterThreshold ?? -2.0) : -1.2;
+      const rat = lg.limiterEnabled ? Number(lg.limiterRatio ?? 12) : 12;
+      const kn = lg.limiterEnabled ? Number(lg.limiterKnee ?? 6) : 6;
+      const rel = lg.limiterEnabled ? Number(lg.limiterRelease ?? 0.15) : 0.12;
+      limiterNode.threshold.setTargetAtTime(thr, now, 0.02);
+      limiterNode.ratio.setTargetAtTime(rat, now, 0.02);
+      limiterNode.knee.setTargetAtTime(kn, now, 0.02);
+      limiterNode.release.setTargetAtTime(rel, now, 0.02);
     } else {
       limiterNode.threshold.setTargetAtTime(0, now, 0.02);
       limiterNode.ratio.setTargetAtTime(1, now, 0.02);
@@ -1249,6 +1916,79 @@
 
   function saveEqState() {
     bridge.setStore(EQ_KEY, eqState);
+  }
+
+  function getActiveEqSlot() {
+    return eqState.activeSlot === 'B' ? 'B' : 'A';
+  }
+
+  function captureEqSlotSnapshot() {
+    return {
+      preset: eqState.preset || 'Custom',
+      preamp: Number(eqState.preamp || 0),
+      bands: EQ_BANDS.map((_, i) => Number(eqState.bands[i] || 0)),
+      tilt: Number(eqState.tilt || 0),
+      scale: Number(eqState.scale ?? 100)
+    };
+  }
+
+  function syncEqSlotUI() {
+    const slot = getActiveEqSlot();
+    const btnA = $('eq-slot-a-btn');
+    const btnB = $('eq-slot-b-btn');
+    const copyBtn = $('eq-slot-copy-btn');
+    if (btnA) btnA.classList.toggle('active', slot === 'A');
+    if (btnB) btnB.classList.toggle('active', slot === 'B');
+    if (copyBtn && !copyBtn.dataset.flash) {
+      copyBtn.textContent = slot === 'A' ? 'A→B' : 'B→A';
+      copyBtn.title = slot === 'A'
+        ? 'Copy current A curve/Tilt/Scale into Slot B'
+        : 'Copy current B curve/Tilt/Scale into Slot A';
+    }
+  }
+
+  function switchEqSlot(target) {
+    const cur = getActiveEqSlot();
+    const next = target === 'B' ? 'B' : 'A';
+    if (cur === next) return;
+    eqState.slots = eqState.slots && typeof eqState.slots === 'object' ? eqState.slots : { A: null, B: null };
+    eqState.slots[cur] = captureEqSlotSnapshot();
+    const loaded = eqState.slots[next] || captureEqSlotSnapshot();
+    eqState.slots[next] = {
+      preset: loaded.preset || 'Custom',
+      preamp: Number(loaded.preamp || 0),
+      bands: EQ_BANDS.map((_, i) => Number(loaded.bands?.[i] || 0)),
+      tilt: Number(loaded.tilt || 0),
+      scale: Number(loaded.scale ?? 100)
+    };
+    eqState.activeSlot = next;
+    eqState.preset = eqState.slots[next].preset;
+    eqState.preamp = eqState.slots[next].preamp;
+    eqState.bands = [...eqState.slots[next].bands];
+    eqState.tilt = eqState.slots[next].tilt;
+    eqState.scale = eqState.slots[next].scale;
+    applyEqNodes(true);
+    syncEqUI();
+    saveEqState();
+  }
+
+  function copyEqSlotToOther() {
+    const cur = getActiveEqSlot();
+    const other = cur === 'A' ? 'B' : 'A';
+    eqState.slots = eqState.slots && typeof eqState.slots === 'object' ? eqState.slots : { A: null, B: null };
+    const snap = captureEqSlotSnapshot();
+    eqState.slots[cur] = snap;
+    eqState.slots[other] = { ...snap, bands: [...snap.bands] };
+    saveEqState();
+    const copyBtn = $('eq-slot-copy-btn');
+    if (copyBtn) {
+      copyBtn.dataset.flash = '1';
+      copyBtn.textContent = `Copied→${other}`;
+      setTimeout(() => {
+        delete copyBtn.dataset.flash;
+        syncEqSlotUI();
+      }, 650);
+    }
   }
 
   function buildEqSliders() {
@@ -1285,6 +2025,138 @@
         }
         saveEqState();
         syncEqUI();
+      });
+    }
+
+    const tiltRange = $('eq-tilt-range');
+    if (tiltRange && !tiltRange.dataset.wired) {
+      tiltRange.dataset.wired = '1';
+      tiltRange.addEventListener('input', () => {
+        eqState.tilt = Math.max(-6, Math.min(6, Number(tiltRange.value) || 0));
+        applyEqNodes();
+        syncEqUI();
+      });
+      tiltRange.addEventListener('change', () => saveEqState());
+      tiltRange.addEventListener('dblclick', () => {
+        eqState.tilt = 0;
+        applyEqNodes(true);
+        syncEqUI();
+        saveEqState();
+      });
+    }
+    const scaleRange = $('eq-scale-range');
+    if (scaleRange && !scaleRange.dataset.wired) {
+      scaleRange.dataset.wired = '1';
+      scaleRange.addEventListener('input', () => {
+        eqState.scale = Math.max(0, Math.min(200, Number(scaleRange.value) ?? 100));
+        applyEqNodes();
+        syncEqUI();
+      });
+      scaleRange.addEventListener('change', () => saveEqState());
+      scaleRange.addEventListener('dblclick', () => {
+        eqState.scale = 100;
+        applyEqNodes(true);
+        syncEqUI();
+        saveEqState();
+      });
+    }
+    const autoGainBtn = $('eq-autogain-btn');
+    if (autoGainBtn && !autoGainBtn.dataset.wired) {
+      autoGainBtn.dataset.wired = '1';
+      autoGainBtn.addEventListener('click', () => {
+        eqState.autoGain = !eqState.autoGain;
+        applyEqNodes(true);
+        syncEqUI();
+        saveEqState();
+      });
+    }
+    const contourBtn = $('eq-contour-btn');
+    if (contourBtn && !contourBtn.dataset.wired) {
+      contourBtn.dataset.wired = '1';
+      contourBtn.addEventListener('click', () => {
+        const cur = getContourMode();
+        const next = CONTOUR_MODES[(CONTOUR_MODES.indexOf(cur) + 1) % CONTOUR_MODES.length];
+        eqState.contourMode = next;
+        delete eqState.loudness;
+        applyLoudnessContour(true);
+        saveEqState();
+      });
+    }
+    initSystemVolumeSync();
+    const rtaBtn = $('eq-rta-btn');
+    if (rtaBtn && !rtaBtn.dataset.wired) {
+      rtaBtn.dataset.wired = '1';
+      rtaBtn.addEventListener('click', () => {
+        eqState.rta = eqState.rta === false;
+        if (!eqState.rta) {
+          eqRtaSmooth.fill(0);
+          eqRtaPeaks.fill(0);
+        }
+        syncEqUI();
+        saveEqState();
+        if (eqState.rta) ensureEqRtaLoop();
+      });
+    }
+    if (audio && !audio.dataset.eqRtaWired) {
+      audio.dataset.eqRtaWired = '1';
+      audio.addEventListener('play', () => ensureEqRtaLoop());
+    }
+    const glueBtn = $('eq-glue-btn');
+    if (glueBtn && !glueBtn.dataset.wired) {
+      glueBtn.dataset.wired = '1';
+      glueBtn.addEventListener('click', () => {
+        const cur = getGlueMode();
+        const next = GLUE_MODES[(GLUE_MODES.indexOf(cur) + 1) % GLUE_MODES.length];
+        eqState.glueMode = next;
+        applyGlueNodes(true);
+        saveEqState();
+      });
+    }
+    const glueRange = $('eq-glue-range');
+    if (glueRange && !glueRange.dataset.wired) {
+      glueRange.dataset.wired = '1';
+      glueRange.addEventListener('input', () => {
+        eqState.glueAmount = Math.max(0, Math.min(100, Number(glueRange.value) || 0));
+        applyGlueNodes();
+      });
+      glueRange.addEventListener('change', () => saveEqState());
+      glueRange.addEventListener('dblclick', () => {
+        eqState.glueAmount = 25;
+        applyGlueNodes(true);
+        saveEqState();
+      });
+    }
+    const slotABtn = $('eq-slot-a-btn');
+    if (slotABtn && !slotABtn.dataset.wired) {
+      slotABtn.dataset.wired = '1';
+      slotABtn.addEventListener('click', () => switchEqSlot('A'));
+    }
+    const slotBBtn = $('eq-slot-b-btn');
+    if (slotBBtn && !slotBBtn.dataset.wired) {
+      slotBBtn.dataset.wired = '1';
+      slotBBtn.addEventListener('click', () => switchEqSlot('B'));
+    }
+    const slotCopyBtn = $('eq-slot-copy-btn');
+    if (slotCopyBtn && !slotCopyBtn.dataset.wired) {
+      slotCopyBtn.dataset.wired = '1';
+      slotCopyBtn.addEventListener('click', () => copyEqSlotToOther());
+    }
+    if (!window.__eqBandSoloListenersWired) {
+      window.__eqBandSoloListenersWired = true;
+      window.addEventListener('pointerup', stopBandSolo);
+      window.addEventListener('pointercancel', stopBandSolo);
+      window.addEventListener('blur', stopBandSolo);
+      window.addEventListener('keyup', (e) => { if (e.key === 'Alt') stopBandSolo(); });
+    }
+    const shaperResetBtn = $('eq-shaper-reset-btn');
+    if (shaperResetBtn && !shaperResetBtn.dataset.wired) {
+      shaperResetBtn.dataset.wired = '1';
+      shaperResetBtn.addEventListener('click', () => {
+        eqState.tilt = 0;
+        eqState.scale = 100;
+        applyEqNodes(true);
+        syncEqUI();
+        saveEqState();
       });
     }
 
@@ -1423,10 +2295,131 @@
       pinBtn.classList.toggle('active', isPinned);
       pinBtn.textContent = isPinned ? 'Pinned ★' : 'Pin Album';
     }
+    const tiltVal = Number(eqState.tilt || 0);
+    const scaleVal = Number(eqState.scale ?? 100);
+    const tiltRange = $('eq-tilt-range');
+    if (tiltRange) tiltRange.value = String(tiltVal);
+    const tiltLbl = $('eq-tilt-val');
+    if (tiltLbl) tiltLbl.textContent = `${formatDb(tiltVal)}dB`;
+    const scaleRange = $('eq-scale-range');
+    if (scaleRange) scaleRange.value = String(scaleVal);
+    const scaleLbl = $('eq-scale-val');
+    if (scaleLbl) scaleLbl.textContent = `${Math.round(scaleVal)}%`;
+    const autoGainBtn = $('eq-autogain-btn');
+    if (autoGainBtn) {
+      const agOn = Boolean(eqState.autoGain);
+      autoGainBtn.classList.toggle('active', agOn);
+      const agDb = agOn ? computeEqAutoGainDb() : 0;
+      autoGainBtn.textContent = agOn ? `AUTO GAIN (${formatDb(agDb)}dB)` : 'AUTO GAIN';
+    }
+    syncLoudnessBtn();
+    syncGlueUI();
+    syncEqSlotUI();
+    const rtaBtn = $('eq-rta-btn');
+    if (rtaBtn) rtaBtn.classList.toggle('active', eqState.rta !== false);
     drawEqCurve();
+    if (eqState.rta !== false) ensureEqRtaLoop();
   }
 
-  function drawEqCurve() {
+  const EQ_RTA_COLS = 64;
+  const eqRtaSmooth = new Float32Array(EQ_RTA_COLS);
+  const eqRtaPeaks = new Float32Array(EQ_RTA_COLS);
+  let eqRtaRaf = 0;
+
+  const EQ_BAND_LOG2 = EQ_BANDS.map((b) => Math.log2(b.freq));
+
+  function eqNormXToFreq(u) {
+    const n = EQ_BAND_LOG2.length;
+    const idxF = u * n - 0.5;
+    if (idxF <= 0) {
+      const slope = EQ_BAND_LOG2[1] - EQ_BAND_LOG2[0];
+      return Math.pow(2, EQ_BAND_LOG2[0] + idxF * slope);
+    }
+    if (idxF >= n - 1) {
+      const slope = EQ_BAND_LOG2[n - 1] - EQ_BAND_LOG2[n - 2];
+      return Math.pow(2, EQ_BAND_LOG2[n - 1] + (idxF - (n - 1)) * slope);
+    }
+    const i0 = Math.floor(idxF);
+    const frac = idxF - i0;
+    return Math.pow(2, EQ_BAND_LOG2[i0] + frac * (EQ_BAND_LOG2[i0 + 1] - EQ_BAND_LOG2[i0]));
+  }
+
+  function stepEqRtaData() {
+    const playing = Boolean(audio && !audio.paused && !audio.ended);
+    const canSample = playing && analyser && freqData && audioCtx;
+    if (canSample) analyser.getByteFrequencyData(freqData);
+
+    const binHz = canSample ? (audioCtx.sampleRate / analyser.fftSize) : 0;
+    const maxIdx = freqData ? freqData.length - 1 : 0;
+    let maxEnergy = 0;
+
+    for (let i = 0; i < EQ_RTA_COLS; i++) {
+      let target = 0;
+      if (canSample && binHz > 0) {
+        const f0 = eqNormXToFreq(i / EQ_RTA_COLS);
+        const f1 = eqNormXToFreq((i + 1) / EQ_RTA_COLS);
+        const b0 = Math.max(1, Math.min(maxIdx, f0 / binHz));
+        const b1 = Math.max(b0, Math.min(maxIdx, f1 / binHz));
+        if (b1 - b0 < 1.15) {
+          const mid = (b0 + b1) * 0.5;
+          const lo = Math.floor(mid);
+          const hi = Math.min(maxIdx, lo + 1);
+          const frac = mid - lo;
+          target = ((freqData[lo] * (1 - frac) + freqData[hi] * frac) / 255);
+        } else {
+          const i0 = Math.floor(b0);
+          const i1 = Math.min(maxIdx, Math.ceil(b1));
+          let sum = 0;
+          let peak = 0;
+          const count = Math.max(1, i1 - i0 + 1);
+          for (let b = i0; b <= i1; b++) {
+            const v = freqData[b];
+            sum += v;
+            if (v > peak) peak = v;
+          }
+          target = (peak * 0.65 + (sum / count) * 0.35) / 255;
+        }
+        target = Math.pow(Math.max(0, Math.min(1, target)), 1.15);
+      }
+
+      const prev = eqRtaSmooth[i];
+      const next = target > prev
+        ? prev + (target - prev) * 0.45
+        : prev + (target - prev) * 0.16;
+      eqRtaSmooth[i] = next < 0.002 ? 0 : next;
+
+      if (eqRtaSmooth[i] >= eqRtaPeaks[i]) {
+        eqRtaPeaks[i] = eqRtaSmooth[i];
+      } else {
+        eqRtaPeaks[i] = Math.max(0, eqRtaPeaks[i] - 0.0055);
+      }
+      if (eqRtaSmooth[i] > maxEnergy) maxEnergy = eqRtaSmooth[i];
+      if (eqRtaPeaks[i] > maxEnergy) maxEnergy = eqRtaPeaks[i];
+    }
+    return playing || maxEnergy > 0.004;
+  }
+
+  function eqRtaTick() {
+    eqRtaRaf = 0;
+    const panel = $('eq-panel');
+    if (!panel || panel.hidden || eqState.rta === false) return;
+    const keepGoing = stepEqRtaData();
+    drawEqCurve(true);
+    if (keepGoing) {
+      eqRtaRaf = requestAnimationFrame(eqRtaTick);
+    }
+  }
+
+  function ensureEqRtaLoop() {
+    if (eqRtaRaf || eqState.rta === false) return;
+    const panel = $('eq-panel');
+    if (!panel || panel.hidden) return;
+    const playing = Boolean(audio && !audio.paused && !audio.ended);
+    if (!playing) return;
+    eqRtaRaf = requestAnimationFrame(eqRtaTick);
+  }
+
+  function drawEqCurve(fromRtaTick = false) {
     const canvas = $('eq-curve');
     if (!canvas || $('eq-panel').hidden) return;
     const rect = canvas.getBoundingClientRect();
@@ -1443,6 +2436,90 @@
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, w, h);
 
+    // Band-aligned Live RTA background layer
+    const rtaStartX = w / 11;
+    const rtaPlotW = w - rtaStartX;
+    if (eqState.rta !== false) {
+      if (!fromRtaTick) ensureEqRtaLoop();
+      // Subtle vertical band sighting guides
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+      ctx.lineWidth = dpr;
+      for (let idx = 0; idx < EQ_BANDS.length; idx++) {
+        const bx = rtaStartX + ((idx + 0.5) / 10) * rtaPlotW;
+        ctx.beginPath();
+        ctx.moveTo(bx, 0);
+        ctx.lineTo(bx, h);
+        ctx.stroke();
+      }
+
+      // Check if there is any RTA energy to draw
+      let hasRta = false;
+      for (let i = 0; i < EQ_RTA_COLS; i++) {
+        if (eqRtaSmooth[i] > 0.002 || eqRtaPeaks[i] > 0.002) {
+          hasRta = true;
+          break;
+        }
+      }
+      if (hasRta) {
+        const topPad = 4 * dpr;
+        const usableH = h - topPad;
+        const grad = ctx.createLinearGradient(0, topPad, 0, h);
+        grad.addColorStop(0, activeAccentHex);
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+
+        // Smooth filled spectrum silhouette
+        ctx.beginPath();
+        ctx.moveTo(rtaStartX, h);
+        for (let i = 0; i < EQ_RTA_COLS; i++) {
+          const x = rtaStartX + ((i + 0.5) / EQ_RTA_COLS) * rtaPlotW;
+          const y = h - eqRtaSmooth[i] * usableH;
+          if (i === 0) {
+            ctx.lineTo(x, y);
+          } else {
+            const px = rtaStartX + ((i - 0.5) / EQ_RTA_COLS) * rtaPlotW;
+            const py = h - eqRtaSmooth[i - 1] * usableH;
+            ctx.quadraticCurveTo(px, py, (px + x) * 0.5, (py + y) * 0.5);
+          }
+        }
+        ctx.lineTo(w, h - eqRtaSmooth[EQ_RTA_COLS - 1] * usableH);
+        ctx.lineTo(w, h);
+        ctx.closePath();
+        ctx.globalAlpha = 0.24;
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        // Peak-hold trace
+        ctx.globalAlpha = 1;
+        ctx.beginPath();
+        for (let i = 0; i < EQ_RTA_COLS; i++) {
+          const x = rtaStartX + ((i + 0.5) / EQ_RTA_COLS) * rtaPlotW;
+          const y = h - eqRtaPeaks[i] * usableH;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+        ctx.lineWidth = Math.max(1, dpr * 0.9);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Active Alt-Hold Band Solo spotlight
+    if (eqSoloBandIdx >= 0 && EQ_BANDS[eqSoloBandIdx]) {
+      const colW = rtaPlotW / EQ_BANDS.length;
+      const sx = rtaStartX + eqSoloBandIdx * colW;
+      ctx.save();
+      ctx.fillStyle = activeAccentHex;
+      ctx.globalAlpha = 0.16;
+      ctx.fillRect(sx, 0, colW, h);
+      ctx.globalAlpha = 0.85;
+      ctx.font = `bold ${Math.round(10 * dpr)}px monospace`;
+      ctx.textAlign = 'center';
+      ctx.fillText(`SOLO ${EQ_BANDS[eqSoloBandIdx].label}`, sx + colW / 2, 13 * dpr);
+      ctx.restore();
+    }
+
     // Zero dB hairline
     ctx.strokeStyle = 'rgba(255,255,255,0.08)';
     ctx.lineWidth = dpr;
@@ -1454,9 +2531,26 @@
     // Approximate smooth curve directly from the 10 bands + preamp (works even before AudioContext starts)
     const startX = w / 11; // skip preamp column on curve
     const plotW = w - startX;
+    const isShaped = eqState.enabled && (Math.abs(Number(eqState.tilt || 0)) > 0.01 || Math.abs(Number(eqState.scale ?? 100) - 100) > 0.5);
+    if (isShaped) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+      ctx.lineWidth = dpr;
+      ctx.setLineDash([4 * dpr, 4 * dpr]);
+      ctx.beginPath();
+      EQ_BANDS.forEach((_, idx) => {
+        const x = startX + ((idx + 0.5) / 10) * plotW;
+        const rawDb = Number(eqState.bands[idx] || 0);
+        const y = h / 2 - (rawDb / 14) * (h / 2);
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
     const pts = EQ_BANDS.map((_, idx) => {
       const x = startX + ((idx + 0.5) / 10) * plotW;
-      const db = eqState.enabled ? Number(eqState.bands[idx] || 0) : 0;
+      const db = getEffectiveBandDb(idx);
       const y = h / 2 - (db / 14) * (h / 2);
       return { x, y };
     });
@@ -2738,7 +3832,26 @@
     return picked;
   }
 
+  let currentWaveformKey = '';
+  let currentWaveformPeaks = null;
   let autoDjBusy = false;
+
+  const autoDjSteering = {
+    energy: 'neutral', // 'neutral' | 'chill' | 'lock' | 'ramp' | 'heavy'
+    highDr: false,
+    cleanOnly: false,
+    deepCuts: false,
+    eraLock: false,
+    bannedArtists: new Set()
+  };
+  const customAutoDjScorers = new Map();
+  let lastAutoDjDecision = null;
+
+  function emitAutoDjUpdated() {
+    window.dispatchEvent(new CustomEvent('omnideck:autodj-updated', {
+      detail: window.OmniDeckAutoDJ?.getState?.() || null
+    }));
+  }
   async function triggerLocalAutoDj(options = {}) {
     const mode = options.forceMode || autoDjMode;
     const autoPlay = options.autoPlay !== false;
@@ -2981,6 +4094,10 @@
         });
         if (freshPool.length >= pickCount) workingPool = freshPool;
       }
+      if (autoDjSteering.bannedArtists.size) {
+        const unbanned = workingPool.filter((tr) => !autoDjSteering.bannedArtists.has(String(tr.artist || '').trim().toLowerCase()));
+        if (unbanned.length >= pickCount) workingPool = unbanned;
+      }
 
       const scored = workingPool.map((t) => {
         const toks = tokenizeGenres(t.genre);
@@ -3105,13 +4222,77 @@
           circadianScore = bestC * circadianStrength * 0.85;
         }
 
+        let steeringScore = 0;
+        const steeringReasons = [];
+        const refBpm = Number(_refTrack?.bpm || 0);
+        const candBpm = Number(t?.bpm || 0);
+        const candDr = Number(t?.dr || 0);
+        const candSpec = String(t?.specStatus || t?.spec_status || '').toLowerCase();
+
+        if (autoDjSteering.energy === 'chill') {
+          if (refBpm > 0 && candBpm > 0) {
+            const ratio = candBpm / refBpm;
+            if (ratio <= 0.96 && ratio >= 0.65) { steeringScore += 0.95; steeringReasons.push('chill tempo'); }
+            else if (ratio > 1.08) steeringScore -= 0.85;
+          } else if (candBpm > 0 && candBpm <= 102) {
+            steeringScore += 0.65;
+            steeringReasons.push(`${Math.round(candBpm)} BPM`);
+          }
+          if (candDr >= 9) steeringScore += 0.35;
+        } else if (autoDjSteering.energy === 'lock') {
+          if (refBpm > 0 && candBpm > 0) {
+            const pctDiff = Math.abs(candBpm - refBpm) / refBpm;
+            if (pctDiff <= 0.06) { steeringScore += 1.05; steeringReasons.push('tempo lock'); }
+            else if (pctDiff > 0.16) steeringScore -= 0.7;
+          }
+          if (_refTrack?.camelot && t?.camelot && camelotCompat(_refTrack.camelot, t.camelot) >= 0.75) {
+            steeringScore += 0.55;
+            steeringReasons.push(`key ${t.camelot}`);
+          }
+        } else if (autoDjSteering.energy === 'ramp') {
+          if (refBpm > 0 && candBpm > 0) {
+            const ratio = candBpm / refBpm;
+            if (ratio >= 1.02 && ratio <= 1.15) { steeringScore += 1.05; steeringReasons.push('energy ramp'); }
+            else if (ratio < 0.95) steeringScore -= 0.75;
+          }
+        } else if (autoDjSteering.energy === 'heavy') {
+          if (candBpm >= 118) { steeringScore += 0.85; steeringReasons.push(`${Math.round(candBpm)} BPM`); }
+          else if (candBpm > 0 && candBpm < 95) steeringScore -= 0.65;
+          if (gain !== null && gain <= -5.5) steeringScore += 0.45;
+        }
+
+        if (autoDjSteering.highDr && candDr > 0) {
+          if (candDr >= 10) { steeringScore += 0.95; steeringReasons.push(`DR${candDr}`); }
+          else if (candDr <= 6) steeringScore -= 0.85;
+        }
+        if (autoDjSteering.cleanOnly && (candSpec === 'shelf-16k' || candSpec === 'fake' || candSpec === '16k!')) {
+          steeringScore -= 3.5;
+        }
+        if (autoDjSteering.deepCuts) {
+          if (plays === 0) { steeringScore += 1.15; steeringReasons.push('deep cut'); }
+          else steeringScore += 0.45 / (1 + plays * 0.65);
+        }
+        if (autoDjSteering.eraLock && eraMean && year) {
+          const diff = Math.abs(year - eraMean);
+          if (diff <= 4) { steeringScore += 0.9; if (!eraNote) steeringReasons.push(`${year}`); }
+          else if (diff > 10) steeringScore -= 0.75;
+        }
+
+        for (const scorer of customAutoDjScorers.values()) {
+          try {
+            const res = scorer({ track: t, refTrack: _refTrack, mode, steering: autoDjSteering, plays, year, gain });
+            if (res && Number.isFinite(res.delta)) steeringScore += res.delta;
+            if (res?.reason) steeringReasons.push(String(res.reason));
+          } catch {}
+        }
+
         let total = 0;
         if (mode === 'random') {
-          total = 1.0 + cooldownPenalty * 0.5 + feedbackScore * 0.4 + Math.random() * 0.8;
+          total = 1.0 + cooldownPenalty * 0.5 + feedbackScore * 0.4 + steeringScore * 0.6 + Math.random() * 0.8;
         } else if (mode === 'discovery') {
-          total = discoveryScore + genreAffinity * 1.35 + diversityAdj + circadianScore * 0.7 + eraScore * 0.5 + loudnessScore * 0.5 + cooldownPenalty + feedbackScore;
+          total = discoveryScore + genreAffinity * 1.35 + diversityAdj + circadianScore * 0.7 + eraScore * 0.5 + loudnessScore * 0.5 + cooldownPenalty + feedbackScore + steeringScore;
         } else {
-          total = genreAffinity * 2.0 + allBonus + diversityAdj + circadianScore + eraScore + loudnessScore + discoveryScore + cooldownPenalty + feedbackScore;
+          total = genreAffinity * 2.0 + allBonus + diversityAdj + circadianScore + eraScore + loudnessScore + discoveryScore + cooldownPenalty + feedbackScore + steeringScore;
         }
 
         const reasons = [];
@@ -3121,6 +4302,9 @@
         if (circadianScore >= 0.25) reasons.push('time-of-day vibe');
         if (eraNote) reasons.push(eraNote);
         if (mode === 'discovery' && plays === 0) reasons.push('unplayed');
+        for (const sr of steeringReasons) {
+          if (!reasons.includes(sr)) reasons.push(sr);
+        }
 
         return {
           track: t,
@@ -3128,7 +4312,15 @@
           primary,
           score: total,
           weight: 1,
-          reason: reasons.join(' · ') || mode
+          reason: reasons.join(' · ') || mode,
+          factors: {
+            genre: Number((genreAffinity * 2.0).toFixed(2)),
+            diversity: Number(diversityAdj.toFixed(2)),
+            era: Number(eraScore.toFixed(2)),
+            flow: Number(loudnessScore.toFixed(2)),
+            steering: Number(steeringScore.toFixed(2)),
+            feedback: Number(feedbackScore.toFixed(2))
+          }
         };
       });
 
@@ -3161,6 +4353,27 @@
       saveState(true, false);
       renderAll();
 
+      lastAutoDjDecision = {
+        timestamp: Date.now(),
+        mode,
+        steering: { ...autoDjSteering, bannedArtists: [...autoDjSteering.bannedArtists] },
+        picks: chosen.map((c) => ({
+          path: c.track.path,
+          title: c.track.title || '',
+          artist: c.track.artist || '',
+          album: c.track.album || '',
+          bpm: c.track.bpm || null,
+          camelot: c.track.camelot || null,
+          dr: c.track.dr || null,
+          lufs: c.track.lufs ?? null,
+          specStatus: c.track.specStatus || c.track.spec_status || null,
+          score: Number((c.score || 0).toFixed(2)),
+          reason: c.reason || mode,
+          factors: c.factors || null
+        }))
+      };
+      emitAutoDjUpdated();
+
       const topReason = chosen[0]?.reason ? ` — ${chosen[0].reason}` : '';
       const fbNote = strictFallbackUsed ? ' (relaxed)' : '';
       showToast(`Auto-DJ (${AUTODJ_LABELS[mode] || mode}${fbNote}): queued ${resolved.length}${topReason}`);
@@ -3171,6 +4384,93 @@
       autoDjBusy = false;
     }
   }
+
+  window.OmniDeckAutoDJ = {
+    getState() {
+      return {
+        mode: autoDjMode,
+        busy: Boolean(autoDjBusy),
+        steering: {
+          energy: autoDjSteering.energy,
+          highDr: Boolean(autoDjSteering.highDr),
+          cleanOnly: Boolean(autoDjSteering.cleanOnly),
+          deepCuts: Boolean(autoDjSteering.deepCuts),
+          eraLock: Boolean(autoDjSteering.eraLock),
+          bannedArtists: [...autoDjSteering.bannedArtists]
+        },
+        lastDecision: lastAutoDjDecision,
+        currentTrack: state?.tracks?.[state.currentIndex] || null
+      };
+    },
+    setMode(nextMode) {
+      if (!AUTODJ_MODES.includes(nextMode)) return false;
+      autoDjMode = nextMode;
+      try { localStorage.setItem(AUTODJ_MODE_KEY, autoDjMode); } catch {}
+      const djBtn = $('queue-autodj-btn');
+      if (djBtn) {
+        djBtn.textContent = `Auto-DJ: ${AUTODJ_LABELS[autoDjMode] || 'Off'}`;
+        djBtn.classList.toggle('active', autoDjMode !== 'off');
+      }
+      emitAutoDjUpdated();
+      return true;
+    },
+    setSteering(patch) {
+      if (!patch || typeof patch !== 'object') return this.getState();
+      if (['neutral', 'chill', 'lock', 'ramp', 'heavy'].includes(patch.energy)) autoDjSteering.energy = patch.energy;
+      if (typeof patch.highDr === 'boolean') autoDjSteering.highDr = patch.highDr;
+      if (typeof patch.cleanOnly === 'boolean') autoDjSteering.cleanOnly = patch.cleanOnly;
+      if (typeof patch.deepCuts === 'boolean') autoDjSteering.deepCuts = patch.deepCuts;
+      if (typeof patch.eraLock === 'boolean') autoDjSteering.eraLock = patch.eraLock;
+      emitAutoDjUpdated();
+      return this.getState();
+    },
+    resetSteering() {
+      autoDjSteering.energy = 'neutral';
+      autoDjSteering.highDr = false;
+      autoDjSteering.cleanOnly = false;
+      autoDjSteering.deepCuts = false;
+      autoDjSteering.eraLock = false;
+      autoDjSteering.bannedArtists.clear();
+      emitAutoDjUpdated();
+      return this.getState();
+    },
+    banArtist(artist) {
+      const k = String(artist || '').trim().toLowerCase();
+      if (!k) return false;
+      autoDjSteering.bannedArtists.add(k);
+      emitAutoDjUpdated();
+      return true;
+    },
+    unbanArtist(artist) {
+      const k = String(artist || '').trim().toLowerCase();
+      const ok = autoDjSteering.bannedArtists.delete(k);
+      if (ok) emitAutoDjUpdated();
+      return ok;
+    },
+    async rerollUpcoming() {
+      if (autoDjMode === 'off') this.setMode('smart');
+      const curIdx = Number(state?.currentIndex ?? -1);
+      if (Array.isArray(state?.tracks) && curIdx >= 0) {
+        const head = state.tracks.slice(0, curIdx + 1);
+        const tail = state.tracks.slice(curIdx + 1).filter((t) => !t?.autoDj);
+        state.tracks = [...head, ...tail];
+        saveState(true, false);
+        renderAll();
+      }
+      return triggerLocalAutoDj({ autoPlay: false });
+    },
+    async triggerNow(opts = {}) {
+      return triggerLocalAutoDj(opts);
+    },
+    registerScorer(id, fn) {
+      if (!id || typeof fn !== 'function') return false;
+      customAutoDjScorers.set(String(id), fn);
+      return true;
+    },
+    unregisterScorer(id) {
+      return customAutoDjScorers.delete(String(id));
+    }
+  };
 
   function clearUpcoming() {
     if (!state || state.currentIndex >= state.tracks.length - 1) return;
@@ -4205,8 +5505,8 @@
     });
 
     // --- Waveform Scrubber ---
-    let currentWaveformKey = '';
-    let currentWaveformPeaks = null;
+    currentWaveformKey = '';
+    currentWaveformPeaks = null;
     let lastWaveformPct = 0;
 
     function drawWaveform(progress = lastWaveformPct) {
@@ -5892,6 +7192,8 @@
       eqState.preset = 'Flat';
       eqState.preamp = 0;
       eqState.bands = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+      eqState.tilt = 0;
+      eqState.scale = 100;
       applyEqNodes();
       syncEqUI();
       saveEqState();

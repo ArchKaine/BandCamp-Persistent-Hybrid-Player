@@ -169,7 +169,8 @@
       }
       const st = api.getState();
       const labels = { autoeq: 'AutoEQ', defizz: 'De-Fizz', convolver: 'IR Convolver' };
-      flowEl.textContent = `Input → ReplayGain → 10-Band EQ → ${st.order.map((k) => labels[k] || k).join(' → ')} → Crossfeed/Balance → Soft Limiter`;
+      for (const ins of (st.inserts || [])) labels[ins.id] = ins.name || ins.id;
+      flowEl.textContent = `Input → ReplayGain → 10-Band EQ → ${st.order.map((k) => labels[k] || k).join(' → ')} → Crossfeed/Balance → Contour → Glue → Soft Limiter`;
 
       listEl.innerHTML = '';
       st.order.forEach((id, idx) => {
@@ -263,6 +264,29 @@
               <span class="dspr-sub" id="dspr-mix-val">${Math.round(conv.mix * 100)}%</span>
             </div>
           `;
+        } else {
+          const ins = (st.inserts || []).find((x) => x.id === id);
+          if (ins) {
+            if (ins.enabled) card.classList.add('active');
+            card.innerHTML = `
+              <div class="dspr-card-top">
+                <div class="dspr-left">
+                  <span class="dspr-handle" title="Drag to reorder">⠿</span>
+                  <div>
+                    <div class="dspr-name">${ins.name} <span style="opacity:0.55;font-size:10px;font-weight:500;">PLUGIN</span></div>
+                    <div class="dspr-sub">${ins.subtitle || (ins.enabled ? 'Active' : 'Bypassed')}</div>
+                  </div>
+                </div>
+                <div class="dspr-controls">
+                  <button class="dspr-btn ${ins.enabled ? 'on' : ''}" data-ins-toggle="${ins.id}">${ins.enabled ? 'ON' : 'BYPASS'}</button>
+                  ${moveBtns}
+                </div>
+              </div>
+            `;
+            card.querySelector('[data-ins-toggle]')?.addEventListener('click', () => {
+              api.setInsertEnabled?.(ins.id, !ins.enabled);
+            });
+          }
         }
 
         card.addEventListener('click', (e) => {

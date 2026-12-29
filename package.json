@@ -7,7 +7,7 @@
   "scripts": {
     "start": "electron .",
     "start:x11": "electron . --ozone-platform=x11",
-    "check": "node --check main.js && node --check db-manager.js && node --check preload.js && node --check deck-preload.js && node --check gm-shim.js && node --check deck.js && node --check library-manager.js && node --check library-ui.js && node --check BCH_Player.js && node --check browser-enhancer.js && node --check prefs-ui.js && node --check audio-lab.js && node --check dsp-rack.js && node --check plugin-manager.js && node --check plugin-loader.js && node --check keybinds.js && node --check slider-controls.js",
+    "check": "node --check main.js && node --check db-manager.js && node --check preload.js && node --check deck-preload.js && node --check gm-shim.js && node --check deck.js && node --check library-manager.js && node --check library-ui.js && node --check BCH_Player.js && node --check browser-enhancer.js && node --check prefs-ui.js && node --check audio-lab.js && node --check dsp-rack.js && node --check plugin-manager.js && node --check plugin-loader.js && node --check keybinds.js && node --check slider-controls.js && node --check workspace-layout.js",
     "install-launcher": "bash ./install-launcher.sh",
     "install-projectm": "bash ./install-projectm.sh",
     "dist": "electron-builder",
@@ -44,7 +44,17 @@
       "package.json",
       "browser-enhancer.js",
       "prefs-ui.js",
-      "prefs-ui.css"
+      "prefs-ui.css",
+      "db-manager.js",
+      "workspace-layout.js",
+      "workspace-layout.css",
+      "audio-lab.js",
+      "dsp-rack.js",
+      "plugin-manager.js",
+      "plugin-loader.js",
+      "keybinds.js",
+      "slider-controls.js",
+      "lufs-worker.js"
     ],
     "linux": {
       "target": [

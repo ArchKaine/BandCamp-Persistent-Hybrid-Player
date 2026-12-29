@@ -744,21 +744,38 @@ const missingTrackArtCache = new Set();
 const trackArtInflight = new Map();
 
 function findFolderCoverCaseInsensitive(audioPath) {
-  try {
-    const dir = path.dirname(audioPath);
-    const entries = fs.readdirSync(dir);
-    const imgExts = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp']);
-    const preferredNames = ['cover', 'folder', 'front', 'album', 'artwork', 'albumart'];
-    const images = entries.filter((name) => imgExts.has(path.extname(name).toLowerCase()));
-    if (!images.length) return null;
-    for (const pref of preferredNames) {
-      const hit = images.find((name) => path.basename(name, path.extname(name)).toLowerCase() === pref);
-      if (hit) return path.join(dir, hit);
+  const imgExts = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp']);
+  const preferredNames = ['cover', 'folder', 'front', 'album', 'artwork', 'albumart'];
+
+  const scanDir = (dir, strictPreferredOnly) => {
+    try {
+      const entries = fs.readdirSync(dir);
+      const images = entries.filter((name) => imgExts.has(path.extname(name).toLowerCase()));
+      if (!images.length) return null;
+      for (const pref of preferredNames) {
+        const hit = images.find((name) => path.basename(name, path.extname(name)).toLowerCase() === pref);
+        if (hit) return path.join(dir, hit);
+      }
+      if (strictPreferredOnly) return null;
+      const partial = images.find((name) => /cover|front|folder|album|art/i.test(name));
+      if (partial) return path.join(dir, partial);
+      if (images.length === 1) return path.join(dir, images[0]);
+    } catch {}
+    return null;
+  };
+
+  const dir = path.dirname(audioPath);
+  const direct = scanDir(dir, false);
+  if (direct) return direct;
+
+  // Check one folder up only if this looks like a multi-disc subfolder (CD 1, Disc 2, Side A, etc.)
+  const baseName = path.basename(dir);
+  if (/^(cd|disc|disk|side|vol|volume|part)\s*[\dA-Za-z-]+$/i.test(baseName)) {
+    const parent = path.dirname(dir);
+    if (parent && parent !== dir) {
+      return scanDir(parent, true);
     }
-    const partial = images.find((name) => /cover|front|folder|album|art/i.test(name));
-    if (partial) return path.join(dir, partial);
-    if (images.length === 1) return path.join(dir, images[0]);
-  } catch {}
+  }
   return null;
 }
 
@@ -823,6 +840,174 @@ except Exception:
   });
 }
 
+let activeLibraryManager = null;
+const missingAlbumArtCache = new Set();
+const albumArtInflight = new Map();
+
+const WEAK_TAG_RE = /^(unknown|unknown artist|unknown album|various|various artists|va|misc|miscellaneous|singles?|none|n\/a|untitled|default|soundtrack)$/i;
+const TRAP_WORDS = [
+  'karaoke', 'tribute', 'lullaby', '8-bit', 'chiptune', 'made famous',
+  'backing track', 'in the style of', 'piano version', 'acoustic cover',
+  'greatest hits', 'best of', 'very best', 'essential', 'anthology', 'complete recordings'
+];
+
+function normMetaStr(str, isAlbum = false) {
+  let s = String(str || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  if (isAlbum) {
+    s = s.replace(/\s*[\(\[]\s*(remaster(ed)?|deluxe|expanded|special|anniversary|bonus|explicit|clean|edition|version|disc\s*\d+|cd\s*\d+)[^\)\]]*[\)\]]/gi, '');
+    s = s.replace(/\s*-\s*(ep|single)\s*$/i, '');
+  } else {
+    s = s.replace(/^the\s+/i, '');
+  }
+  s = s.replace(/&/g, ' and ').replace(/['’`]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  return s;
+}
+
+function diceSimilarity(a, b) {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return 0;
+  const bigrams = new Map();
+  for (let i = 0; i < a.length - 1; i++) {
+    const bg = a.slice(i, i + 2);
+    bigrams.set(bg, (bigrams.get(bg) || 0) + 1);
+  }
+  let hits = 0;
+  for (let i = 0; i < b.length - 1; i++) {
+    const bg = b.slice(i, i + 2);
+    const cnt = bigrams.get(bg) || 0;
+    if (cnt > 0) {
+      bigrams.set(bg, cnt - 1);
+      hits++;
+    }
+  }
+  return (2 * hits) / ((a.length - 1) + (b.length - 1));
+}
+
+function hasUnwantedTrapWord(candText, userText) {
+  const cLow = String(candText || '').toLowerCase();
+  const uLow = String(userText || '').toLowerCase();
+  return TRAP_WORDS.some((w) => cLow.includes(w) && !uLow.includes(w));
+}
+
+async function fetchStrictOnlineCover(audioPath) {
+  const track = activeLibraryManager?.data?.tracks?.[audioPath];
+  if (!track) return null;
+
+  const rawArtist = String(track.albumArtist || track.artist || '').trim();
+  const rawAlbum = String(track.album || '').trim();
+  const rawYear = Number(track.year) || 0;
+
+  if (!rawArtist || !rawAlbum || WEAK_TAG_RE.test(rawArtist) || WEAK_TAG_RE.test(rawAlbum)) {
+    return null;
+  }
+
+  const nArtist = normMetaStr(rawArtist, false);
+  const nAlbum = normMetaStr(rawAlbum, true);
+  if (nArtist.length < 2 || nAlbum.length < 2) return null;
+
+  const albumKey = `${nArtist}::${nAlbum}`;
+  const albumHash = crypto.createHash('sha1').update('alb:').update(albumKey).digest('hex').slice(0, 16);
+  const artDir = path.join(USER_DATA_DIR, 'cover-cache');
+
+  for (const ext of ['.jpg', '.png', '.webp']) {
+    const cand = path.join(artDir, `alb-${albumHash}${ext}`);
+    if (fs.existsSync(cand)) return cand;
+  }
+
+  if (missingAlbumArtCache.has(albumKey)) return null;
+  if (albumArtInflight.has(albumKey)) return albumArtInflight.get(albumKey);
+
+  const job = (async () => {
+    try {
+      const q = encodeURIComponent(`${rawArtist} ${rawAlbum}`);
+      const url = `https://itunes.apple.com/search?term=${q}&media=music&entity=album&limit=10`;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5500);
+      const resp = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'OmniDeckStudio/5.0' } });
+      clearTimeout(timer);
+      if (!resp.ok) {
+        missingAlbumArtCache.add(albumKey);
+        return null;
+      }
+      const data = await resp.json();
+      const results = Array.isArray(data?.results) ? data.results : [];
+
+      let best = null;
+      let bestScore = -1;
+      const userCombined = `${rawArtist} ${rawAlbum}`;
+
+      for (const r of results) {
+        const cArtist = String(r.artistName || '');
+        const cAlbum = String(r.collectionName || '');
+        if (!cArtist || !cAlbum || !r.artworkUrl100) continue;
+        if (hasUnwantedTrapWord(`${cArtist} ${cAlbum}`, userCombined)) continue;
+
+        const aSim = diceSimilarity(nArtist, normMetaStr(cArtist, false));
+        const alSim = diceSimilarity(nAlbum, normMetaStr(cAlbum, true));
+
+        // Strict dual-field gate: both artist AND album must be >= 0.90
+        if (aSim < 0.90 || alSim < 0.90) continue;
+
+        let score = aSim + alSim;
+        if (rawYear > 1900 && r.releaseDate) {
+          const rYear = Number(String(r.releaseDate).slice(0, 4)) || 0;
+          if (rYear > 1900) {
+            const diff = Math.abs(rYear - rawYear);
+            if (diff <= 1) score += 0.25;
+            else if (diff <= 3) score += 0.1;
+          }
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          best = r;
+        }
+      }
+
+      if (!best) {
+        missingAlbumArtCache.add(albumKey);
+        return null;
+      }
+
+      const hiResUrl = String(best.artworkUrl100).replace(/\/\d+x\d+bb\./, '/600x600bb.');
+      const imgCtrl = new AbortController();
+      const imgTimer = setTimeout(() => imgCtrl.abort(), 7000);
+      const imgResp = await fetch(hiResUrl, { signal: imgCtrl.signal });
+      clearTimeout(imgTimer);
+      if (!imgResp.ok) {
+        missingAlbumArtCache.add(albumKey);
+        return null;
+      }
+
+      const ct = String(imgResp.headers.get('content-type') || '').toLowerCase();
+      if (!ct.startsWith('image/')) {
+        missingAlbumArtCache.add(albumKey);
+        return null;
+      }
+
+      const buf = Buffer.from(await imgResp.arrayBuffer());
+      if (buf.length < 1024 || buf.length > 8 * 1024 * 1024) {
+        missingAlbumArtCache.add(albumKey);
+        return null;
+      }
+
+      fs.mkdirSync(artDir, { recursive: true });
+      const ext = ct.includes('png') ? '.png' : ct.includes('webp') ? '.webp' : '.jpg';
+      const outPath = path.join(artDir, `alb-${albumHash}${ext}`);
+      fs.writeFileSync(outPath, buf);
+      return outPath;
+    } catch {
+      missingAlbumArtCache.add(albumKey);
+      return null;
+    }
+  })().finally(() => {
+    albumArtInflight.delete(albumKey);
+  });
+
+  albumArtInflight.set(albumKey, job);
+  return job;
+}
+
 async function resolveTrackArtOnDemand(audioPath) {
   const hash = crypto.createHash('sha1').update(audioPath).update(':cover').digest('hex').slice(0, 16);
   const cached = localArtMap.get(hash);
@@ -845,9 +1030,16 @@ async function resolveTrackArtOnDemand(audioPath) {
     // 1. Try embedded art via mutagen (FLAC, MP3, M4A, Opus, Ogg)
     const embedded = await extractEmbeddedArtViaMutagen(audioPath);
     if (embedded && fs.existsSync(embedded)) return embedded;
-    // 2. Fallback to case-insensitive sibling folder cover
+    // 2. Fallback to case-insensitive sibling (or multi-disc parent) folder cover
     const folderArt = findFolderCoverCaseInsensitive(audioPath);
     if (folderArt && fs.existsSync(folderArt)) return folderArt;
+    // 3. Strict dual-field online cover lookup (cached per artist+album, never modifies files)
+    const onlineArt = await fetchStrictOnlineCover(audioPath);
+    if (onlineArt && fs.existsSync(onlineArt)) {
+      localArtMap.set(hash, onlineArt);
+      artPathToId.set(onlineArt, hash);
+      return onlineArt;
+    }
     missingTrackArtCache.add(audioPath);
     return null;
   })().finally(() => {
@@ -2021,6 +2213,7 @@ async function verifyWindowsProjectMLoopback(forceRestart = false) {
     projectmWinDeviceSig = sig;
     if (forceRestart && projectmProc && projectmProc.exitCode === null) {
       stopProjectM();
+  stopSystemVolumeWatcher();
       setTimeout(() => { toggleProjectM(); }, 350);
       return { state: 'rebound', target: 'WASAPI Loopback', actual: sig.split('|')[0], message: 'Relaunched projectM for new output', rebound: true };
     }
@@ -4041,6 +4234,7 @@ ipcMain.handle('deck:get-app-update', () => {
     getDeckWindow: () => deckWindow,
     isShaded: () => Boolean(windowState && windowState.deck && windowState.deck.shaded)
   });
+  activeLibraryManager = libraryManager;
   libraryManager.registerIpc();
 
   const { PluginManager } = require('./plugin-manager');
@@ -4868,6 +5062,108 @@ if (gotSingleLock) {
     }
   });
 }
+
+
+// ---------------------------------------------------------------------------
+// PipeWire / PulseAudio System Volume Watcher (event-driven for Contour AUTO)
+// ---------------------------------------------------------------------------
+let sysVolProc = null;
+let sysVolDebounce = null;
+let sysVolLast = { supported: false, volume: 1.0, muted: false, source: 'none' };
+
+function broadcastSystemVolume(info) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win && !win.isDestroyed() && win.webContents) {
+      win.webContents.send('deck:sys-volume-changed', info);
+    }
+  }
+}
+
+function readSystemVolume() {
+  return new Promise((resolve) => {
+    if (process.platform !== 'linux') {
+      sysVolLast = { supported: false, volume: 1.0, muted: false, source: 'none' };
+      resolve(sysVolLast);
+      return;
+    }
+    const p = spawn('wpctl', ['get-volume', '@DEFAULT_AUDIO_SINK@'], {
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    let out = '';
+    p.stdout.on('data', (d) => { out += d.toString('utf8'); });
+    p.on('error', () => resolve(sysVolLast));
+    p.on('close', (code) => {
+      if (code === 0) {
+        const m = out.match(/Volume:\s*([0-9]+(?:\.[0-9]+)?)/i);
+        if (m) {
+          const vol = Math.max(0, Math.min(1.5, parseFloat(m[1])));
+          const muted = /\[MUTED\]/i.test(out);
+          const changed =
+            !sysVolLast.supported ||
+            Math.abs(sysVolLast.volume - vol) >= 0.005 ||
+            sysVolLast.muted !== muted;
+          sysVolLast = { supported: true, volume: vol, muted, source: 'wpctl' };
+          if (changed) broadcastSystemVolume(sysVolLast);
+        }
+      }
+      resolve(sysVolLast);
+    });
+  });
+}
+
+function startSystemVolumeWatcher() {
+  if (process.platform !== 'linux' || sysVolProc) return;
+  try {
+    const proc = spawn('pactl', ['subscribe'], {
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    sysVolProc = proc;
+    let buf = '';
+    proc.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      let relevant = false;
+      for (const line of lines) {
+        if (/\b(sink|server)\b/i.test(line)) {
+          relevant = true;
+          break;
+        }
+      }
+      if (relevant) {
+        if (sysVolDebounce) clearTimeout(sysVolDebounce);
+        sysVolDebounce = setTimeout(() => {
+          sysVolDebounce = null;
+          readSystemVolume();
+        }, 45);
+      }
+    });
+    proc.on('error', () => {
+      if (sysVolProc === proc) sysVolProc = null;
+    });
+    proc.on('close', () => {
+      if (sysVolProc === proc) sysVolProc = null;
+    });
+  } catch {
+    sysVolProc = null;
+  }
+}
+
+function stopSystemVolumeWatcher() {
+  if (sysVolDebounce) {
+    clearTimeout(sysVolDebounce);
+    sysVolDebounce = null;
+  }
+  if (sysVolProc) {
+    try { sysVolProc.kill('SIGTERM'); } catch {}
+    sysVolProc = null;
+  }
+}
+
+ipcMain.handle('deck:get-system-volume', async () => {
+  startSystemVolumeWatcher();
+  return readSystemVolume();
+});
 
 app.on('before-quit', () => {
   recordDeckWindowSize();

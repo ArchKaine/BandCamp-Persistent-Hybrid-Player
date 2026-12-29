@@ -87,6 +87,12 @@ contextBridge.exposeInMainWorld('deckBridge', {
   verifyProjectMAudio: () => ipcRenderer.invoke('deck:projectm-verify-audio'),
   openPresetFolder: () => ipcRenderer.invoke('deck:projectm-open-presets'),
   openQpwgraph: () => ipcRenderer.invoke('deck:open-qpwgraph'),
+  getSystemVolume: () => ipcRenderer.invoke('deck:get-system-volume'),
+  onSystemVolume: (cb) => {
+    const handler = (_event, info) => cb(info);
+    ipcRenderer.on('deck:sys-volume-changed', handler);
+    return () => ipcRenderer.removeListener('deck:sys-volume-changed', handler);
+  },
   onProjectMStatus: (cb) => {
     const handler = (_event, status) => cb(status);
     ipcRenderer.on('deck:projectm-changed', handler);
