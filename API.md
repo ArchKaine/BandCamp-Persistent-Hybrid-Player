@@ -3,10 +3,10 @@
 OmniDeck Studio v5 exposes four modular runtime surfaces and a standardized local plugin format for extending the workstation without modifying core layout or playback internals:
 
 1. **[BSP Workspace Panel API (`window.OmniDeckPanels`)](#1-bsp-workspace-panel-api-windowomnideckpanels)** — Register custom dockable tiles inside the Blender-style Binary Space Partitioning (BSP) workspace engine.
-2. **[Pedalboard DSP API (`window.OmniDeckDSP`)](#2-pedalboard-dsp-api-windowomnideckdsp)** — Inspect, reorder, and control the live Web Audio DSP insert chain and Impulse Response Convolver.
-3. **[Audiophile & Library Bridge (`window.deckBridge.library`)](#3-audiophile--library-bridge-windowdeckbridgelibrary)** — Query the library snapshot, run single-pass `ffmpeg` (`ebur128` + `astats`) analysis, and generate spectrograms.
+2. **[Pedalboard DSP & Insert API (`window.OmniDeckDSP`)](#2-pedalboard-dsp--insert-api-windowomnideckdsp)** — Inspect, reorder, and control the live Web Audio DSP rack, splice custom Web Audio plugin inserts into the signal chain, and query real-time analysers and Loudness Guard telemetry.
+3. **[Renderer Bridge (`window.deckBridge`)](#3-renderer-bridge-windowdeckbridge)** — Query the library snapshot, run single-pass `ffmpeg` (`ebur128` + `astats`) analysis, generate spectrograms, and subscribe to Linux PipeWire/KDE hardware volume events.
 4. **[SQLite Storage Layer (`db-manager.js`)](#4-sqlite-storage-layer-db-managerjs-main-process)** — Main-process `node:sqlite` (`DatabaseSync`) schema and persistence API.
-5. **[Plugin Architecture, Structure & Installation](#5-plugin-architecture-structure--installation)** — Directory layout, `manifest.json` specification, install locations, loading order, and lifecycle rules.
+5. **[Plugin Architecture, Runtime Host & Installation](#5-plugin-architecture-runtime-host--installation)** — Directory layout, `manifest.json` specification, `window.OmniDeckPluginHost`, install locations, loading order, and lifecycle rules.
 
 ---
 
@@ -38,7 +38,7 @@ Registers a custom panel with the BSP engine. Returns an `unregister()` cleanup 
 
 | Property | Type | Required | Description |
 | --- | --- | --- | --- |
-| `id` | `string` | Yes | Unique panel identifier (e.g., `'my-meter'`). Built-in IDs cannot be overwritten. |
+| `id` | `string` | Yes | Unique panel identifier (e.g., `'mid-side-master'`). Built-in and reserved IDs cannot be overwritten. |
 | `label` | `string` | Yes | Human-readable label shown in BSP pane view dropdowns. |
 | `pref` | `'compact' \| 'wide' \| 'tall'` | No | Layout hint for auto-splitting. Defaults to `'wide'`. |
 | `el` | `HTMLElement` | No | Existing DOM element to mount. If omitted, a `<div id="plugin-panel-{id}" class="panel ws-plugin-panel">` is created automatically. |
@@ -115,35 +115,38 @@ Returns `Array<{ id: string, label: string, pref: string, builtin: boolean }>` f
 
 ---
 
-## 2. Pedalboard DSP API (`window.OmniDeckDSP`)
+## 2. Pedalboard DSP & Insert API (`window.OmniDeckDSP`)
 
-Defined in `deck.js`. Controls the live Web Audio insert rack and output stage.
+Defined in `deck.js`. Controls the live Web Audio insert rack, custom plugin DSP inserts, Loudness Guard telemetry, and output mastering stage.
 
 ### Signal Flow
 
 ```text
 MediaElementSource
-  → ReplayGain
-  → Preamp
-  → 10-Band Graphic EQ
-  → [Reorderable Insert Rack: autoeq | defizz | convolver]
+  → ReplayGain (+ Live Loudness Ride)
+  → Preamp (+ RMS Auto-Gain Trim)
+  → 10-Band Graphic EQ (Tilt / Scale)
+  → Band Solo Audition (24 dB/oct Dual-Bandpass on Alt-Hold)
+  → [Reorderable Insert Rack: autoeq | defizz | convolver | <plugin inserts>]
   → Crossfeed / Mono Matrix
   → Stereo Balance (StereoPannerNode)
-  → Soft Limiter
-  → Pre-Fader Analysers (Spectrum + L/R VU)
+  → Fletcher–Munson Contour Shelves (95 Hz Low-Shelf + 9.5 kHz High-Shelf)
+  → 4x Oversampled Analog Glue (Dry ∥ Drive → WaveShaper 4x → 8 Hz DC HPF → Silk Shelf)
+  → Soft Peak Limiter
+  → Pre-Fader Analysers (Live EQ RTA + Spectrum + L/R VU / Vectorscope)
   → Master Gain
   → AudioDestination
 ```
 
-### Methods
+### Core Rack & State Methods
 
 #### `window.OmniDeckDSP.getState()`
 
-Returns a snapshot of the current DSP rack state:
+Returns a snapshot of the current DSP rack state, including all registered plugin inserts:
 
 ```ts
 {
-  order: Array<'autoeq' | 'defizz' | 'convolver'>,
+  order: string[], // Built-in IDs ('autoeq' | 'defizz' | 'convolver') + registered plugin insert IDs
   autoEqName: string | null,
   deFizzMode: 'off' | 'auto' | 'on',
   deFizzActive: boolean,
@@ -155,21 +158,28 @@ Returns a snapshot of the current DSP rack state:
     mix: number,   // 0.0 (100% dry) to 1.0 (100% wet)
     irName: string,
     loaded: boolean
-  }
+  },
+  inserts: Array<{
+    id: string,
+    name: string,
+    subtitle: string,
+    enabled: boolean,
+    panelId: string | null
+  }>
 }
 ```
 
 #### `window.OmniDeckDSP.setOrder(newOrder)`
 
-Reorders the insert rack in real time and persists the order to `localStorage` (`bch_dsp_prefs_v1`). Missing valid slots are appended automatically so no module is dropped. Returns `boolean`.
+Reorders the insert rack in real time (across both built-in modules and registered plugin inserts) and persists the order to `localStorage` (`bch_dsp_prefs_v1`). Missing valid slots are appended automatically so no module is dropped. Returns `boolean`.
 
 ```js
-window.OmniDeckDSP.setOrder(['convolver', 'autoeq', 'defizz']);
+window.OmniDeckDSP.setOrder(['mid-side-master', 'convolver', 'autoeq', 'defizz']);
 ```
 
 #### `window.OmniDeckDSP.setModule(key, value)`
 
-Updates an individual DSP parameter, rebuilds or ramps audio nodes as needed, persists preferences, and dispatches `omnideck:dsp-updated`.
+Updates an individual built-in DSP parameter, rebuilds or ramps audio nodes as needed, persists preferences, and dispatches `omnideck:dsp-updated`.
 
 | `key` | `value` Type | Range / Allowed Values |
 | --- | --- | --- |
@@ -190,19 +200,130 @@ Returns `Promise<{ ok: boolean, pending?: boolean, irName?: string, duration?: n
 
 Clears the loaded Impulse Response buffer, bypasses the convolver, and reconnects the chain. Returns `boolean`.
 
+### Plugin DSP Insert Methods
+
+Plugins can splice custom stereo Web Audio processing graphs directly into the reorderable **Pedalboard DSP Rack**. Registered inserts automatically appear as draggable cards (with `ON / BYPASS` toggles and `▲ / ▼` reorder controls) inside the **DSP Rack** panel, persist their position in `dspOrder`, and are automatically unregistered and disconnected when a plugin is disabled, reloaded, or uninstalled via `plugin-loader.js`.
+
+#### `window.OmniDeckDSP.registerInsert(def)`
+
+Registers a live Web Audio DSP insert. Returns `boolean`.
+
+**Parameters (`def`):**
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | Yes | Unique insert identifier (cannot collide with `'autoeq'`, `'defizz'`, or `'convolver'`). |
+| `name` | `string` | Yes | Display name shown on the DSP Rack pedal card and signal-flow bar. |
+| `createNodes(audioCtx)` | `function` | Yes | Factory called lazily when `AudioContext` becomes available (or changes). Must return `{ input: AudioNode, output: AudioNode }`. |
+| `subtitle` | `string` | No | Static subtitle displayed on the DSP Rack card if `getSubtitle` is not provided. |
+| `getSubtitle()` | `function` | No | Dynamic subtitle callback (e.g., `'Width 115% • Bass Mono <120Hz'`). |
+| `enabled` | `boolean` | No | Initial active state. Defaults to `true`. |
+| `isEnabled()` | `function` | No | Dynamic active-state getter. When returning `false`, the insert is cleanly true-bypassed out of the audio graph. |
+| `setEnabled(enabled)` | `function` | No | Invoked when the user clicks `ON / BYPASS` on the DSP Rack card. |
+| `panelId` | `string` | No | Optional associated BSP panel ID registered via `OmniDeckPanels.registerPanel()`. |
+| `dispose()` | `function` | No | Cleanup hook called during `unregisterInsert(id)` to release node references or timers. |
+
+#### `window.OmniDeckDSP.unregisterInsert(id)`
+
+Disconnects the insert's `input` and `output` nodes, invokes `dispose()`, removes it from the registry, rebuilds the live chain, and dispatches `omnideck:dsp-updated`. Returns `boolean`.
+
+#### `window.OmniDeckDSP.setInsertEnabled(id, enabled)`
+
+Toggles a registered plugin insert on or off, invokes its `setEnabled` callback, rebuilds the chain (true bypass when off), and dispatches `omnideck:dsp-updated`. Returns `boolean`.
+
+#### `window.OmniDeckDSP.notifyInsertChanged(id, opts)`
+
+Notifies the DSP engine and DSP Rack UI that a plugin insert's internal parameters or subtitle have changed. Pass `{ rebuild: true }` if the insert's bypass state or node graph topology changed. Returns `boolean`.
+
+### Live Audio, Telemetry & Loudness Guard Methods
+
+| Method | Returns / Behavior |
+| --- | --- |
+| `getAudioContext()` | Returns the active `AudioContext` instance (or `null` prior to first playback). |
+| `getAnalysers()` | Returns `{ left: AnalyserNode \| null, right: AnalyserNode \| null, mono: AnalyserNode \| null }` tapped pre-`masterGain` for custom meters and scopes. |
+| `getAudio()` | Returns the active `<audio>` playback element. |
+| `getCurrentTrack()` | Returns the currently playing track metadata object (or `null`). |
+| `getLimiterReduction()` | Returns the current soft peak limiter gain reduction in dB (`number`, `<= 0`). |
+| `getLoudnessState()` | Returns Loudness Guard configuration + live telemetry: `{ autoLevel, liveRide, targetLufs, unscannedTrimDb, limiterEnabled, limiterThreshold, limiterRatio, limiterKnee, limiterRelease, lastTrimDb, lastSource, liveRideDb, reductionDb }`. |
+| `setLoudnessGuard(patch)` | Updates Loudness Guard / limiter parameters, recalculates ReplayGain and EQ/limiter nodes, and dispatches `omnideck:dsp-updated`. |
+| `applyTrackLoudness(trackPath, metrics)` | Applies newly scanned `lufs` / `truePeak` metrics to matching queue entries and immediately refreshes gain staging if `trackPath` is currently playing. |
+| `setLiveRideDb(db)` | Applies a smoothed dynamic gain ride (`-14` to `0` dB) on top of the active ReplayGain stage. |
+
 ### DSP Events (`window`)
 
 | Event | Trigger |
 | --- | --- |
-| `omnideck:dsp-updated` | Fired whenever rack order, module toggles, balance, or IR state changes. Call `window.OmniDeckDSP.getState()` inside the listener to refresh UI. |
+| `omnideck:dsp-updated` | Fired whenever rack order, module toggles, balance, IR state, Loudness Guard settings, or plugin insert states change. Call `window.OmniDeckDSP.getState()` inside the listener to refresh UI. |
+
+### Minimal DSP Insert Plugin Example
+
+```js
+(() => {
+  'use strict';
+
+  const INSERT_ID = 'warm-tilt-insert';
+  let enabled = true;
+  let tiltDb = 1.5;
+  let shelf = null;
+  let ctxRef = null;
+
+  function createNodes(ctx) {
+    ctxRef = ctx;
+    shelf = ctx.createBiquadFilter();
+    shelf.type = 'lowshelf';
+    shelf.frequency.value = 180;
+    shelf.gain.value = tiltDb;
+    return { input: shelf, output: shelf };
+  }
+
+  window.OmniDeckDSP?.registerInsert?.({
+    id: INSERT_ID,
+    name: 'Warm Low Shelf',
+    createNodes,
+    isEnabled: () => enabled,
+    setEnabled: (v) => { enabled = Boolean(v); },
+    getSubtitle: () => (enabled ? `+${tiltDb.toFixed(1)} dB @ 180 Hz` : 'Bypassed'),
+    dispose: () => { shelf = null; ctxRef = null; }
+  });
+})();
+```
 
 ---
 
-## 3. Audiophile & Library Bridge (`window.deckBridge.library`)
+## 3. Renderer Bridge (`window.deckBridge`)
 
-Exposed to the renderer via `deck-preload.js` (`contextBridge`) and handled in `library-manager.js`.
+Exposed to the renderer via `deck-preload.js` (`contextBridge`).
 
-### Audiophile Metrics & Spectral Inspection
+### 3.1 System Volume / PipeWire IPC (`window.deckBridge`)
+
+Used on Linux desktops running PipeWire/PulseAudio (such as KDE Plasma) to track hardware volume knobs and desktop mixer changes via an event-driven `pactl subscribe` + `wpctl get-volume @DEFAULT_AUDIO_SINK@` main-process watcher (debounced `45 ms`, zero polling, cleaned up on `before-quit`).
+
+#### `window.deckBridge.getSystemVolume()`
+
+IPC channel: `deck:get-system-volume`. Starts the event-driven system volume watcher on Linux if not already active and returns the current default sink state:
+
+```ts
+Promise<{
+  supported: boolean,        // true on Linux with wpctl available; false otherwise
+  volume: number,            // Linear PipeWire volume scalar (0.0 to 1.5; 1.0 = 100%)
+  muted: boolean,            // true if sink is [MUTED]
+  source: 'wpctl' | 'none'
+}>
+```
+
+#### `window.deckBridge.onSystemVolume(cb)`
+
+IPC channel: `deck:sys-volume-changed`. Subscribes to live default sink volume and mute changes. Returns an unsubscribe function.
+
+```js
+const off = window.deckBridge.onSystemVolume(({ supported, volume, muted }) => {
+  if (supported) console.log(`System volume: ${Math.round(volume * 100)}%${muted ? ' (muted)' : ''}`);
+});
+```
+
+### 3.2 Audiophile & Library Bridge (`window.deckBridge.library`)
+
+Handled in `library-manager.js`.
 
 #### `window.deckBridge.library.analyzeAudiophile({ path, force })`
 
@@ -262,7 +383,7 @@ Uses Electron's built-in `node:sqlite` (`DatabaseSync`) in **WAL mode** (`PRAGMA
 
 | Table | Primary Key | Indexed / Notable Columns |
 | --- | --- | --- |
-| `meta` | `key` | `value` (`schema_version`, `migrated_library_json`, `migrated_waveform_json`, `lastScanAt`) |
+| `meta` | `key` | `value` (`schema_version`, `migrated_library_json`, `migrated_waveform_json`, `lastScanAt`, `plugins_disabled_json`) |
 | `watch_dirs` | `dir` | Watched local music folder paths |
 | `tracks` | `path` | `artist`, `album`, `title`, `genre`, `year`, `duration`, `bitrate`, `format`, `plays`, `dr`, `bpm`, `camelot`, `lufs`, `true_peak`, `lra`, `crest_factor`, `spec_status`, `mtime`, `size`, `raw_json` |
 | `playlists` | `id` | `raw_json` |
@@ -286,9 +407,9 @@ closeAllDbs(); // Invoked automatically on app 'will-quit'
 
 ---
 
-## 5. Plugin Architecture, Structure & Installation
+## 5. Plugin Architecture, Runtime Host & Installation
 
-OmniDeck Studio v5 plugins are **local-first, zero-build directories** (or `.odplugin` zip archives unpacked into the plugins directory). No bundler, npm registry, or cloud store is required.
+OmniDeck Studio v5 plugins are **local-first, zero-build directories** (or `.zip` / `.odplugin` archives unpacked into the plugins directory). No bundler, npm registry, or cloud store is required.
 
 ### 5.1 Install Locations
 
@@ -300,19 +421,16 @@ Plugins are discovered automatically on startup from `<userData>/plugins/`:
 | **macOS** | `~/Library/Application Support/bandcamp-hybrid-desktop/plugins/` |
 | **Windows** | `%APPDATA%\bandcamp-hybrid-desktop\plugins\` |
 
-> **Development / Portable Override:** Set the `OMNIDECK_PLUGINS_DIR` environment variable to point to an alternate folder when testing local plugins.
-
 ### 5.2 Directory Structure
 
-Each plugin lives in its own subfolder named after its `id` (lowercase alphanumeric + hyphens):
+Each plugin lives in its own subfolder named after its `id`:
 
 ```text
 plugins/
-└── my-meter/
-    ├── manifest.json     # Required — plugin metadata, entry points, API version
-    ├── renderer.js       # Optional — UI / BSP panel / DSP client script
-    ├── styles.css        # Optional — scoped stylesheet injected into deck.html
-    ├── main.js           # Optional — Node.js main-process module (privileged)
+└── mid-side-master/
+    ├── manifest.json     # Required — plugin metadata, entry point, declared panels
+    ├── index.js          # Required — renderer script (BSP panel &/or DSP insert)
+    ├── styles.css        # Optional — scoped stylesheet injected before index.js
     └── assets/           # Optional — icons, impulse responses (.wav), presets
 ```
 
@@ -320,47 +438,64 @@ plugins/
 
 ```json
 {
-  "id": "my-meter",
-  "name": "Phase & Correlation Meter",
+  "id": "mid-side-master",
+  "name": "Mid/Side Master",
   "version": "1.0.0",
-  "apiVersion": "5",
-  "description": "Real-time stereo phase correlation scope for OmniDeck Studio.",
-  "author": "Your Name",
-  "renderer": "renderer.js",
+  "author": "OmniDeck Studio",
+  "description": "Mid/Side stereo width matrix with 4th-order Linkwitz-Riley Bass Mono crossover and live correlation meter.",
+  "main": "index.js",
   "styles": "styles.css",
-  "main": null,
-  "permissions": ["panels", "dsp"],
-  "enabled": true
+  "panels": [
+    { "id": "mid-side-master", "label": "Mid/Side" }
+  ]
 }
 ```
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `id` | `string` | Yes | Unique lowercase slug (`^[a-z0-9-]+$`). Must match the folder name and cannot collide with built-in panel IDs (`eq`, `queue`, `library`, `analysis`, `lyrics`). |
+| `id` | `string` | Yes | Unique slug matching `/^[a-z0-9][a-z0-9_-]{1,63}$/`. Cannot collide with reserved IDs (`eq`, `queue`, `library`, `analysis`, `lyrics`, `audio-lab`, `dsp-rack`). |
 | `name` | `string` | Yes | Display name shown in Preferences → Plugins. |
 | `version` | `string` | Yes | SemVer string (e.g., `"1.0.0"`). |
-| `apiVersion` | `string` | Yes | Target OmniDeck API major version (`"5"`). Incompatible versions are skipped with a warning. |
 | `description` | `string` | No | Short summary of what the plugin adds. |
 | `author` | `string` | No | Author name or handle. |
-| `renderer` | `string` | No | Relative path to the renderer JS entry file (e.g., `"renderer.js"`). |
-| `styles` | `string` | No | Relative path to a CSS file loaded before `renderer` executes. |
-| `main` | `string \| null` | No | Relative path to an optional Node.js main-process script. Only loaded if explicitly enabled by the user. |
-| `permissions` | `string[]` | No | Declared capabilities: `"panels"`, `"dsp"`, `"library"`, `"filesystem"`. |
-| `enabled` | `boolean` | No | Defaults to `true`. Set `false` to keep a plugin installed without loading it. |
+| `main` | `string` | Yes | Relative path inside the plugin directory to the renderer JS entry file (e.g., `"index.js"`). |
+| `styles` | `string` | No | Relative path to an optional CSS file injected as a `<style>` tag before `main` executes. |
+| `panels` | `Array<{ id, label }>` | No | Optional declaration of BSP workspace panels registered by the plugin (also auto-tracked dynamically at runtime). |
 
-### 5.4 Installation Methods
+### 5.4 Runtime Plugin Host (`window.OmniDeckPluginHost`)
 
-1. **Manual Folder Drop (Recommended for Developers):** Copy the plugin folder (containing `manifest.json`) directly into `<userData>/plugins/` and restart OmniDeck Studio.
-2. **Archive Install (`.zip` / `.odplugin`):** A `.odplugin` file is a standard `.zip` archive whose root contains `manifest.json` (or a single top-level folder containing `manifest.json`). Extracting it into `<userData>/plugins/<id>/` completes installation.
+Defined in `plugin-loader.js`. Executes enabled plugin bundles via CSP-safe `blob:` `<script>` tags (passing a frozen `plugin` metadata object `{ id, name, version, manifest }`), intercepts both `OmniDeckPanels.registerPanel` and `OmniDeckDSP.registerInsert` during load, and automatically unregisters all owned panels and Web Audio DSP inserts when plugins are toggled, reloaded, or uninstalled.
+
+| Method | Description |
+| --- | --- |
+| `reload()` | Tears down all loaded plugins (styles, scripts, panels, DSP inserts) and reloads enabled bundles from disk. Returns `Promise<{ loaded: string[], errors: Record<string, string> }>`. |
+| `getLoaded()` | Returns `Array<{ id, manifest, panelIds }>` for currently active plugins. |
+| `getErrors()` | Returns a map of `{ [pluginId]: errorMessage }` for plugins that failed to load. |
+| `listInstalled()` | Invokes `deckBridge.plugins.list()` to inspect all installed plugins (enabled and disabled). |
+| `setEnabled(id, enabled)` | Persists enabled/disabled state in SQLite (`plugins_disabled_json`) and hot-reloads plugins. |
+| `installPlugin(archivePath?)` | Installs a `.zip` / `.odplugin` archive (opening a file picker if omitted) and hot-reloads. |
+| `uninstallPlugin(id)` | Deletes the plugin directory and cleanly unmounts its panels and DSP inserts. |
+| `openPluginsDir()` | Opens `<userData>/plugins/` in the OS file manager. |
+
+**Host Event (`window`):**
+
+| Event | `event.detail` | Trigger |
+| --- | --- | --- |
+| `omnideck:plugins-loaded` | `{ loaded: string[], errors: Record<string, string> }` | Fired after `loadAllPlugins()` finishes on startup or hot-reload. |
+
+### 5.5 Installation Methods
+
+1. **Manual Folder Drop (Recommended for Developers):** Copy the plugin folder (containing `manifest.json`) directly into `<userData>/plugins/` and restart OmniDeck Studio (or call `window.OmniDeckPluginHost.reload()`).
+2. **Archive Install (`.zip` / `.odplugin`):** Install via **Deck Preferences → Plugins** or `window.OmniDeckPluginHost.installPlugin()`. A `.odplugin` file is a standard `.zip` archive whose root contains `manifest.json` (or a single top-level folder containing `manifest.json`).
 3. **Disabling or Uninstalling:**
-   * **Disable:** Set `"enabled": false` in `manifest.json`, or prefix the folder name with a dot (e.g., `.my-meter`) to skip discovery.
-   * **Uninstall:** Delete `<userData>/plugins/<id>/`. Any BSP workspace leaves previously pointing to that plugin's panel ID will gracefully fall back to an empty `— Pick View —` pane on next launch.
+   * **Disable:** Toggle off in **Deck Preferences → Plugins** (persisted in SQLite `meta.plugins_disabled_json`), or prefix the folder name with a dot (e.g., `.mid-side-master`) to skip discovery.
+   * **Uninstall:** Uninstall from Preferences or delete `<userData>/plugins/<id>/`. Any BSP workspace leaves pointing to removed panel IDs gracefully fall back on next launch, and any registered DSP inserts are automatically disconnected and removed from the active chain.
 
-### 5.5 Loading Order & Isolation Rules
+### 5.6 Loading Order & Isolation Rules
 
-1. **Core Deck & Engines First:** `deck.js`, `library-ui.js`, `prefs-ui.js`, `workspace-layout.js`, and first-party panels (`audio-lab.js`, `dsp-rack.js`) initialize first.
+1. **Core Deck & Engines First:** `deck.js`, `library-ui.js`, `prefs-ui.js`, `workspace-layout.js`, and first-party panels (`audio-lab.js`, `dsp-rack.js`) initialize before user plugins execute.
 2. **Alphabetical Discovery:** User plugins in `<userData>/plugins/` are scanned in alphabetical order by folder name. Folders starting with `.` or `_` are ignored.
-3. **Styles Before Scripts:** If `styles` is specified, its `<link>` / `<style>` tag is injected before `renderer` executes.
-4. **Fault Isolation:** Each plugin's renderer entry is wrapped in a `try/catch` boundary; a broken plugin logs an error (`[Plugins] Failed to load <id>: ...`) and never blocks OmniDeck Studio from booting.
-5. **CSS Scoping Convention:** Prefix all custom CSS classes with your plugin ID (e.g., `.my-meter-root`) so styles never bleed into other BSP tiles.
-6. **Cleanup Contract:** Always release `MutationObserver`, `ResizeObserver`, `setInterval`, `requestAnimationFrame`, and `window` event listeners inside `unmount(container)`.
+3. **Styles Before Scripts:** If `styles` is specified, its `<style data-omnideck-plugin-style="<id>">` element is appended to `<head>` before `main` executes.
+4. **Fault Isolation:** Each plugin's entry script is wrapped in a `try/catch` boundary with a virtual `//# sourceURL=omnideck-plugin://<id>/<main>` for clean DevTools stack traces; a broken plugin logs an error and never blocks OmniDeck Studio from booting.
+5. **CSS Scoping Convention:** Prefix all custom CSS classes with your plugin ID (e.g., `.msm-wrap`) so styles never bleed into other BSP tiles.
+6. **Cleanup Contract:** Always release `MutationObserver`, `ResizeObserver`, `setInterval`, `requestAnimationFrame`, and `window` event listeners inside `unmount(container)`, and release AudioNode references inside `dispose()` for DSP inserts.
