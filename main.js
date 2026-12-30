@@ -38,6 +38,7 @@ const { createAdblockExtensionsManager } = require('./main/adblock-extensions');
 const { createWebStreamManager } = require('./main/web-stream-protocol');
 const { createBandcampViewManager } = require('./main/bandcamp-view');
 const { createLauncherManager } = require('./main/launcher-manager');
+const { createProfileBackupManager } = require('./main/profile-backup');
 
 const PARTITION = 'persist:bandcamp';
 const BANDCAMP_HOME = 'https://bandcamp.com/';
@@ -4579,6 +4580,7 @@ ipcMain.handle('lyrics:set-aot', (_e, flag) => {
   bandcampViewManager.registerIpc(ipcMain);
   webStreamManager.registerIpc(ipcMain);
   launcherManager.registerIpc(ipcMain);
+  profileBackupManager.registerIpc(ipcMain);
 
 ipcMain.handle('deck:get-app-update', () => {
     appUpdateState.dismissedVersion = String(settings?.dismissedAppUpdateVersion || '');
@@ -5518,6 +5520,15 @@ const launcherManager = createLauncherManager({
   appPath: __dirname,
   getSettings: () => settings,
   saveSettings
+});
+
+const profileBackupManager = createProfileBackupManager({
+  app,
+  dialog,
+  userDataDir: USER_DATA_DIR,
+  getDbManager,
+  closeAllDbs,
+  getOwnerWindow: () => deckWindow || mainWindow || null
 });
 
 function installSessionAdBlocker() {
