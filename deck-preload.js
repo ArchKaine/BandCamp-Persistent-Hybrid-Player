@@ -209,6 +209,8 @@ contextBridge.exposeInMainWorld('deckBridge', {
     nav: (opts) => ipcRenderer.invoke('deck:bc-view-nav', opts),
     pauseMedia: () => ipcRenderer.invoke('deck:bc-view-pause-media'),
     getCurrentUrl: () => ipcRenderer.invoke('deck:bc-view-get-url'),
+    setAutoSend: (enabled) => ipcRenderer.invoke('deck:bc-view-set-autosend', Boolean(enabled)),
+    getAutoSend: () => ipcRenderer.invoke('deck:bc-view-get-autosend'),
     popOut: () => ipcRenderer.invoke('deck:bc-view-popout'),
     onActivate: (cb) => {
       const handler = () => cb();
@@ -229,6 +231,11 @@ contextBridge.exposeInMainWorld('deckBridge', {
     resolveUrl: (opts) => ipcRenderer.invoke('deck:web-resolve-url', opts),
     search: (opts) => ipcRenderer.invoke('deck:web-search', opts),
     fetchSubtitle: (opts) => ipcRenderer.invoke('deck:web-fetch-subtitle', opts),
+    onAutoSend: (cb) => {
+      const handler = (_e, payload) => cb(payload);
+      ipcRenderer.on('deck:web-auto-send', handler);
+      return () => ipcRenderer.removeListener('deck:web-auto-send', handler);
+    },
     onInstallProgress: (cb) => {
       const handler = (_e, info) => cb(info);
       ipcRenderer.on('deck:web-ytdlp-progress', handler);

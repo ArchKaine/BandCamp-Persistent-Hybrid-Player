@@ -9150,6 +9150,15 @@
       });
     });
 
+    bridge?.webVideo?.onAutoSend?.((payload) => {
+      if (!payload?.url) return;
+      openWebUrlInDeck(payload.url, {
+        audioOnly: Boolean(payload.audioOnly),
+        switchToVideoTab: payload.switchToVideoTab !== false,
+        singleOnly: true
+      });
+    });
+
     refreshYtDlpBadge();
 
     $('queue-lock-btn')?.addEventListener('click', () => {

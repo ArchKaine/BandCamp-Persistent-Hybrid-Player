@@ -1448,23 +1448,37 @@ test('web-video-engine: URL classification, format selection (VP9+Opus remux / a
       { url: 'https://v.example/360.mp4', ext: 'mp4', vcodec: 'avc1', acodec: 'mp4a', height: 360, protocol: 'https' },
       { url: 'https://v.example/480.webm', ext: 'webm', vcodec: 'vp9', acodec: 'none', height: 480, tbr: 800, protocol: 'https' },
       { url: 'https://v.example/1080.webm', ext: 'webm', vcodec: 'vp9', acodec: 'none', height: 1080, tbr: 3200, protocol: 'https' },
-      { url: 'https://a.example/opus.webm', ext: 'webm', vcodec: 'none', acodec: 'opus', abr: 160, protocol: 'https' }
+      { url: 'https://a.example/es-dub.webm', ext: 'webm', vcodec: 'none', acodec: 'opus', abr: 168, language: 'es-419', format_note: 'medium, dubbed', language_preference: -1, protocol: 'https' },
+      { url: 'https://a.example/en-drc.webm', ext: 'webm', vcodec: 'none', acodec: 'opus', abr: 160, language: 'en', format_id: '251-drc', format_note: 'medium, original (default), DRC', language_preference: 10, protocol: 'https' },
+      { url: 'https://a.example/opus.webm', ext: 'webm', vcodec: 'none', acodec: 'opus', abr: 158, language: 'en', format_id: '251', format_note: 'medium, original (default)', language_preference: 10, protocol: 'https' }
     ]
   };
-  const remux1080 = wve.selectPlayableFormats(fakeYtInfo, '1080p', false);
+  const remux1080 = wve.selectPlayableFormats(fakeYtInfo, '1080p', false, 'en-US');
   assert.equal(remux1080.mode, 'ffmpeg-remux-webm');
   assert.equal(remux1080.height, 1080);
   assert.equal(remux1080.canRemuxWebm, true);
+  assert.equal(remux1080.audioUrl, 'https://a.example/opus.webm', 'English original non-DRC audio must beat higher-bitrate Spanish dub and DRC track');
 
-  // Auto + lowSpec caps to 480p
-  const lowAuto = wve.selectPlayableFormats(fakeYtInfo, 'auto', true);
+  // Auto + lowSpec caps to 480p and still picks English original
+  const lowAuto = wve.selectPlayableFormats(fakeYtInfo, 'auto', true, 'en-US');
   assert.equal(lowAuto.height, 480);
   assert.equal(lowAuto.mode, 'ffmpeg-remux-webm');
+  assert.equal(lowAuto.audioUrl, 'https://a.example/opus.webm');
 
-  // Audio-Only selects direct-proxy Opus stream
-  const audOnly = wve.selectPlayableFormats(fakeYtInfo, 'audio', false);
+  // Audio-Only selects direct-proxy English Opus stream over Spanish dub
+  const audOnly = wve.selectPlayableFormats(fakeYtInfo, 'audio', false, 'en-US');
   assert.equal(audOnly.mode, 'direct-proxy');
   assert.equal(audOnly.audioUrl, 'https://a.example/opus.webm');
+
+  // Direct watch URL detection (triggers auto-send only on actual video pages, not homepages/search)
+  assert.equal(wve.isDirectWatchVideoUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), true);
+  assert.equal(wve.isDirectWatchVideoUrl('https://music.youtube.com/watch?v=abc12345'), true);
+  assert.equal(wve.isDirectWatchVideoUrl('https://www.youtube.com/shorts/abcdef123'), true);
+  assert.equal(wve.isDirectWatchVideoUrl('https://youtu.be/dQw4w9WgXcQ'), true);
+  assert.equal(wve.isDirectWatchVideoUrl('https://vimeo.com/12345678'), true);
+  assert.equal(wve.isDirectWatchVideoUrl('https://www.youtube.com/'), false);
+  assert.equal(wve.isDirectWatchVideoUrl('https://www.youtube.com/results?search_query=synth'), false);
+  assert.equal(wve.isDirectWatchVideoUrl('https://bandcamp.com/'), false);
 
   // Track builders
   const tr = wve.buildWebTrackFromEntry({
@@ -1498,13 +1512,17 @@ test('web video & hybrid browser invariants: schema, main proxy, preload, Video 
   for (const token of [
     "require('./web-video-engine')",
     "parsed.hostname === 'web-stream'",
+    'maybeAutoInterceptWebVideo',
+    "ipcMain.handle('deck:bc-view-set-autosend'",
+    "ipcMain.handle('deck:bc-view-get-autosend'",
     "ipcMain.handle('deck:bc-view-pause-media'",
     "ipcMain.handle('deck:bc-view-get-url'",
     "ipcMain.handle('deck:web-ytdlp-status'",
     "ipcMain.handle('deck:web-ytdlp-install'",
     "ipcMain.handle('deck:web-resolve-url'",
     "ipcMain.handle('deck:web-search'",
-    "ipcMain.handle('deck:web-fetch-subtitle'"
+    "ipcMain.handle('deck:web-fetch-subtitle'",
+    'deck:web-auto-send'
   ]) {
     assert.ok(mainJs.includes(token), `main.js must include ${token}`);
   }
@@ -1515,7 +1533,8 @@ test('web video & hybrid browser invariants: schema, main proxy, preload, Video 
     "name: 'Web / BC'",
     'activateWorkspace',
     'omnideck:send-web-url',
-    'Send to Video'
+    'Send to Video',
+    'Auto-Send: ON'
   ]) {
     assert.ok(wsJs.includes(token), `workspace-layout.js must include ${token}`);
   }
@@ -1538,6 +1557,7 @@ test('web video & hybrid browser invariants: schema, main proxy, preload, Video 
     'openWebUrlInDeck',
     'runYouTubeSearch',
     'omnideck:send-web-url',
+    'onAutoSend',
     'video-quality-select'
   ]) {
     assert.ok(deckJs.includes(token), `deck.js must include ${token}`);

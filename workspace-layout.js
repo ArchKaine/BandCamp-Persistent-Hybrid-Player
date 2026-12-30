@@ -729,8 +729,23 @@
         }));
       };
 
+      let autoSendOn = true;
+      const btnAutoSend = mkBtn('⚡ Auto-Send: ON', 'When ON, clicking any video on YouTube/Vimeo automatically opens it in OmniDeck Video Player with EQ & DSP', async () => {
+        autoSendOn = !autoSendOn;
+        btnAutoSend.textContent = autoSendOn ? '⚡ Auto-Send: ON' : 'Auto-Send: OFF';
+        btnAutoSend.classList.toggle('accent', autoSendOn);
+        try { await window.deckBridge?.bandcampView?.setAutoSend?.(autoSendOn); } catch {}
+      });
+      btnAutoSend.classList.add('accent');
+      window.deckBridge?.bandcampView?.getAutoSend?.().then((r) => {
+        if (r && typeof r.enabled === 'boolean') {
+          autoSendOn = r.enabled;
+          btnAutoSend.textContent = autoSendOn ? '⚡ Auto-Send: ON' : 'Auto-Send: OFF';
+          btnAutoSend.classList.toggle('accent', autoSendOn);
+        }
+      }).catch(() => {});
+
       const btnSendVideo = mkBtn('▶ Send to Video', 'Send current page/video to dedicated Video tab with full EQ & DSP', () => sendCurrentPageToVideo(false));
-      btnSendVideo.classList.add('accent');
       const btnSendAudio = mkBtn('♪ Audio', 'Stream current page audio-only (Opus) through EQ & DSP', () => sendCurrentPageToVideo(true));
 
       const btnPop = mkBtn('↗ Pop Out', 'Open in separate Bandcamp window', async () => {
@@ -744,7 +759,7 @@
         }
       });
 
-      bar.append(btnBack, btnFwd, btnReload, btnBc, btnYt, btnYtMusic, btnVimeo, urlInput, btnSendVideo, btnSendAudio, btnPop);
+      bar.append(btnBack, btnFwd, btnReload, btnBc, btnYt, btnYtMusic, btnVimeo, urlInput, btnAutoSend, btnSendVideo, btnSendAudio, btnPop);
 
       const host = document.createElement('div');
       host.className = 'ws-bc-host';
