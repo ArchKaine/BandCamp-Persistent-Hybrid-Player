@@ -9803,6 +9803,34 @@
       });
     });
 
+    window.addEventListener('omnideck:search-youtube', (ev) => {
+      const q = String(ev?.detail?.query || '').trim();
+      if (!q) return;
+      focusDedicatedVideoWorkspace();
+      const inp = $('video-web-input');
+      if (inp) inp.value = q;
+      runYouTubeSearch(q);
+    });
+
+    window.OmniDeckQueue = {
+      list: () => (state?.tracks || []).map((t, idx) => ({
+        index: idx,
+        title: t?.title || 'Untitled',
+        artist: t?.artist || '',
+        album: t?.albumTitle || t?.album || '',
+        duration: Number(t?.duration) || 0,
+        isVideo: isTrackVideoCandidate(t),
+        isCurrent: idx === state?.currentIndex
+      })),
+      jumpTo: (idx) => {
+        if (!state?.tracks?.length) return false;
+        const i = Number(idx);
+        if (!Number.isInteger(i) || i < 0 || i >= state.tracks.length) return false;
+        loadTrack(i, true, 0);
+        return true;
+      }
+    };
+
     bridge?.webVideo?.onAutoSend?.((payload) => {
       if (!payload?.url) return;
       openWebUrlInDeck(payload.url, {
