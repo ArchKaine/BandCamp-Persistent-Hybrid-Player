@@ -7,7 +7,7 @@
   "scripts": {
     "start": "electron .",
     "start:x11": "electron . --ozone-platform=x11",
-    "check": "node --check main.js && node --check tag-engine.js && node --check zip-utils.js && node --check deck-prefs-schema.js && node --check autodj-core.js && node --check db-manager.js && node --check preload.js && node --check deck-preload.js && node --check gm-shim.js && node --check deck.js && node --check library-manager.js && node --check library-ui.js && node --check BCH_Player.js && node --check browser-enhancer.js && node --check prefs-ui.js && node --check audio-lab.js && node --check dsp-rack.js && node --check plugin-manager.js && node --check plugin-loader.js && node --check keybinds.js && node --check slider-controls.js && node --check workspace-layout.js && node --check lyrics-preload.js && node --check lufs-worker.js",
+    "check": "node --check main.js && node --check tag-engine.js && node --check zip-utils.js && node --check video-utils.js && node --check deck-prefs-schema.js && node --check autodj-core.js && node --check db-manager.js && node --check preload.js && node --check deck-preload.js && node --check gm-shim.js && node --check deck.js && node --check library-manager.js && node --check library-ui.js && node --check BCH_Player.js && node --check browser-enhancer.js && node --check prefs-ui.js && node --check audio-lab.js && node --check dsp-rack.js && node --check plugin-manager.js && node --check plugin-loader.js && node --check keybinds.js && node --check slider-controls.js && node --check workspace-layout.js && node --check lyrics-preload.js && node --check lufs-worker.js",
     "test": "node --test tests/*.test.js",
     "install-launcher": "bash ./install-launcher.sh",
     "install-projectm": "bash ./install-projectm.sh",
@@ -32,6 +32,7 @@
       "main.js",
       "tag-engine.js",
       "zip-utils.js",
+      "video-utils.js",
       "deck-prefs-schema.js",
       "autodj-core.js",
       "preload.js",

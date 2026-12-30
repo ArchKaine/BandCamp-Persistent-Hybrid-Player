@@ -109,6 +109,19 @@
 }
 .lib-chip button:hover { color: var(--danger, #ef4444); }
 
+.lib-vid-tag {
+  display: inline-block;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--accent-tint, rgba(29, 160, 195, 0.2));
+  border: 1px solid var(--accent-border, rgba(29, 160, 195, 0.5));
+  color: var(--accent, #1da0c3);
+  vertical-align: middle;
+}
+
 .lib-panes {
   display: grid;
   grid-template-columns: 180px 190px 1fr;

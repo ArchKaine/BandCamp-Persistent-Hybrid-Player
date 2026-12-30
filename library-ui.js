@@ -698,10 +698,18 @@
     else if (typeof hooks.appendTracks === 'function') hooks.appendTracks(resolved, mode === 'play');
   }
 
+  function isVideoTrackRecord(t) {
+    if (!t) return false;
+    if (t.mediaType === 'video' || t.isVideo) return true;
+    return /\.(?:mp4|m4v|mkv|webm|mov|avi|ogv|ts)$/i.test(String(t.path || t.localPath || ''));
+  }
+
   function renderSmartBar() {
     const bar = panel.querySelector('#lib-smartbar');
+    const videoCount = (snapshot.tracks || []).filter(isVideoTrackRecord).length;
     const builtIn = [
       ['all', 'All Tracks'],
+      ['videos', `Videos (${videoCount})`],
       ['recent', 'Recently Added'],
       ['most', 'Most Played'],
       ['played', 'Recently Played'],
@@ -798,7 +806,9 @@
 
   function getBaseTracks() {
     let list = snapshot.tracks.slice();
-    if (smartView === 'recent') {
+    if (smartView === 'videos') {
+      list = list.filter(isVideoTrackRecord);
+    } else if (smartView === 'recent') {
       list.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
     } else if (smartView === 'most') {
       list = list.filter((t) => (t.playCount || 0) > 0).sort((a, b) => (b.playCount || 0) - (a.playCount || 0));
@@ -1190,7 +1200,7 @@
     const vc = libViewPrefs.cols;
     const renderTrackRowHtml = (t, idx) => `
           <div class="lib-track-row ${selectedPaths.has(t.path) ? 'selected' : ''}" data-path="${esc(t.path)}" data-idx="${idx}">
-            <span class="ell" title="${esc(t.title)} — ${esc(t.album)}">${esc(t.title)}</span>
+            <span class="ell" title="${esc(t.title)} — ${esc(t.album)}">${isVideoTrackRecord(t) ? '<span class="lib-vid-tag" title="Video file">VID</span> ' : ''}${esc(t.title)}</span>
             ${vc.artist ? `<span class="ell dim">${esc(t.artist)}</span>` : ''}
             ${vc.genre ? `<span class="ell dim" title="${esc(t.genre || '')}">${esc(t.genre || '—')}</span>` : ''}
             ${vc.year ? `<span class="dim">${esc(t.year || '—')}</span>` : ''}

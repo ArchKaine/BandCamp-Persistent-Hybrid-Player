@@ -853,6 +853,10 @@
           </div>
           <div class="prefs-hint" id="p-gpu-hw-info">Detecting graphics &amp; hardware…</div>
           <label class="prefs-check">
+            <input type="checkbox" id="p-video-autopause-viz" ${dPrefs.videoAutoPauseViz !== false ? 'checked' : ''} />
+            <span>Auto-pause Hero Visualizer, EQ RTA &amp; MilkDrop while video is playing</span>
+          </label>
+          <label class="prefs-check">
             <input type="checkbox" id="p-disable-hw-accel" ${desktopSettings[hwAccelOffKey] ? 'checked' : ''} />
             <span>Disable Hardware Acceleration (forces software rendering · requires restart)</span>
           </label>
@@ -934,6 +938,11 @@
         else if (hooks.updatePrefs) hooks.updatePrefs({ lowSpecMode: val });
         updateGpuHwReadout();
         setStatus(`Low-Performance Mode set to ${val.toUpperCase()}.`);
+      });
+      pane.querySelector('#p-video-autopause-viz')?.addEventListener('change', (e) => {
+        const checked = Boolean(e.target.checked);
+        if (hooks.updatePrefs) hooks.updatePrefs({ videoAutoPauseViz: checked });
+        setStatus(checked ? 'Visualizers will auto-pause during video playback.' : 'Visualizers will stay active during video playback.');
       });
       pane.querySelector('#p-disable-hw-accel')?.addEventListener('change', async (e) => {
         const checked = Boolean(e.target.checked);

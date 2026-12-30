@@ -12,7 +12,7 @@ const DISABLED_META_KEY = 'plugins_disabled_json';
 const SEEDED_META_KEY = 'plugins_bundled_seeded_json';
 const VALID_ID_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const RESERVED_IDS = new Set([
-  'eq', 'queue', 'library', 'analysis', 'lyrics', 'audio-lab', 'dsp-rack'
+  'eq', 'queue', 'library', 'analysis', 'lyrics', 'video', 'audio-lab', 'dsp-rack'
 ]);
 
 function compareSemver(a, b) {

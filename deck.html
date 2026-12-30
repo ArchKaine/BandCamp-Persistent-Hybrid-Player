@@ -177,6 +177,7 @@
           <button class="toggle-btn active" id="queue-toggle-btn" title="Toggle Playlist Drawer (L)">QUEUE</button>
           <button class="toggle-btn" id="library-toggle-btn" title="Toggle Media Library (Ctrl+L)">LIBRARY</button>
           <button class="toggle-btn" id="lyrics-toggle-btn" title="Toggle Lyrics Drawer (Ctrl+Y)">LYRICS</button>
+          <button class="toggle-btn" id="video-toggle-btn" title="Toggle Video Stage (Shift+V)">VIDEO</button>
           <button class="toggle-btn" id="theater-toggle-btn" title="Theater Mode — Distraction-free Now Playing (Shift+T)">THEATER</button>
           <button class="toggle-btn" id="analysis-toggle-btn" title="Analysis Mode — Live RTA, Vectorscope &amp; Loudness Meters (Shift+A)">ANALYSIS</button>
           <button class="toggle-btn" id="wsz-skin-btn" hidden title="Import Winamp .wsz Skin (Right-click to reset)">SKIN</button>
@@ -326,6 +327,31 @@
               </div>
             </div>
           </section>
+          <section class="video-panel" id="video-panel" hidden>
+            <div class="video-toolbar">
+              <div class="video-tb-left">
+                <span class="video-title mono">VIDEO STAGE</span>
+                <span class="video-badge" id="video-meta-badge">IDLE</span>
+                <span class="video-badge transcode" id="video-transcode-badge" hidden title="Streaming live WebM transcode via ffmpeg for full Web Audio DSP compatibility">FFMPEG STREAM</span>
+                <span class="video-badge sub-on" id="video-sub-badge" hidden></span>
+              </div>
+              <div class="video-tb-right">
+                <button class="mini-pill" id="video-aspect-btn" type="button" title="Toggle video framing (Fit / Fill)">Fit</button>
+                <button class="mini-pill" id="video-cc-btn" type="button" title="Toggle subtitles (CC)" disabled>CC</button>
+                <button class="mini-pill" id="video-sub-load-btn" type="button" title="Load external .srt or .vtt subtitle file">+ Sub</button>
+                <button class="mini-pill" id="video-pip-btn" type="button" title="Pop out video into Picture-in-Picture">PiP</button>
+                <button class="mini-pill" id="video-theater-btn" type="button" title="Open video in Theater Mode (Shift+T)">Theater</button>
+                <button class="mini-pill" id="video-close-btn" type="button" title="Close Video Stage">✕</button>
+              </div>
+            </div>
+            <div class="video-stage" id="video-stage-slot">
+              <div class="video-stage-inner" id="video-stage-inner"></div>
+              <div class="video-empty" id="video-empty">
+                <div>No video playing</div>
+                <div class="video-empty-sub">Play or drop local video files (.mp4, .mkv, .webm, .mov, .avi) — audio routes through full EQ &amp; DSP</div>
+              </div>
+            </div>
+          </section>
     </main>
 
     <!-- Anchored Popovers -->
@@ -406,8 +432,8 @@
     </div>
 
     <div class="popover compact-pop" id="add-popover" hidden>
-      <button class="pop-menu-item" id="add-files-btn" title="Add local audio files (MP3, FLAC, OGG, WAV, M4A, Opus)">+ Add Audio Files…</button>
-      <button class="pop-menu-item" id="add-folder-btn" title="Add an entire music folder (recursive)">+ Add Music Folder…</button>
+      <button class="pop-menu-item" id="add-files-btn" title="Add local audio or video files (MP3, FLAC, OGG, WAV, M4A, MP4, MKV, WebM, MOV)">+ Add Media Files…</button>
+      <button class="pop-menu-item" id="add-folder-btn" title="Add an entire music or media folder (recursive)">+ Add Media Folder…</button>
     </div>
     <div class="popover compact-pop" id="m3u-popover" hidden>
       <button class="pop-menu-item" id="m3u-import-btn">Import M3U / M3U8…</button>
@@ -446,8 +472,8 @@
     <!-- Drag & Drop Overlay -->
     <div class="drop-overlay" id="drop-overlay" hidden>
       <div class="drop-box">
-        <div class="drop-title">Drop audio files or .m3u8 playlist</div>
-        <div class="drop-sub">MP3 · FLAC · OGG · Opus · WAV · M4A · Folders</div>
+        <div class="drop-title">Drop audio, video, or .m3u8 playlist</div>
+        <div class="drop-sub">FLAC · MP3 · OGG · Opus · WAV · MP4 · MKV · WebM · MOV · Folders</div>
       </div>
     </div>
 
@@ -475,6 +501,8 @@
         <div class="theater-top">
           <span class="theater-badge mono">THEATER MODE</span>
           <div class="theater-top-actions">
+            <button class="mini-pill" id="th-cc-btn" type="button" hidden title="Toggle subtitles (CC)">CC</button>
+            <button class="mini-pill" id="th-pip-btn" type="button" hidden title="Pop out video into Picture-in-Picture">PiP</button>
             <button class="mini-pill" id="th-lyrics-btn" type="button" title="Toggle Lyrics column">Lyrics</button>
             <button class="mini-pill" id="th-fs-btn" type="button" title="Toggle Fullscreen (F)">Fullscreen</button>
             <button class="mini-pill" id="th-close-btn" type="button" title="Exit Theater Mode (Esc)">✕ Exit</button>
@@ -483,6 +511,7 @@
 
         <div class="theater-main" id="theater-main">
           <div class="theater-stage">
+            <div class="theater-video-slot" id="th-video-slot" hidden></div>
             <div class="theater-art-frame">
               <img id="th-art" class="theater-art" alt="Album Art" />
               <div id="th-art-fallback" class="theater-art-fallback">♪</div>
@@ -516,6 +545,7 @@
     </div>
 
   <script src="autodj-core.js"></script>
+  <script src="video-utils.js"></script>
   <script src="deck.js"></script>
   <script src="library-ui.js"></script>
   <script src="prefs-ui.js"></script>

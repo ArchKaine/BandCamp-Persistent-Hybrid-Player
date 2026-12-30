@@ -12,7 +12,8 @@
     { id: 'queue',    label: 'Queue',             elId: 'queue-panel',    btnId: 'queue-toggle-btn',    pref: 'compact', builtin: true },
     { id: 'library',  label: 'Media Library',     elId: 'library-panel',  btnId: 'library-toggle-btn',  pref: 'wide',    builtin: true },
     { id: 'analysis', label: 'Analysis & Meters', elId: 'analysis-panel', btnId: 'analysis-toggle-btn', pref: 'wide',    builtin: true },
-    { id: 'lyrics',   label: 'Lyrics',            elId: 'lyrics-panel',   btnId: 'lyrics-toggle-btn',   pref: 'tall',    builtin: true }
+    { id: 'lyrics',   label: 'Lyrics',            elId: 'lyrics-panel',   btnId: 'lyrics-toggle-btn',   pref: 'tall',    builtin: true },
+    { id: 'video',    label: 'Video',             elId: 'video-panel',    btnId: 'video-toggle-btn',    pref: 'wide',    builtin: true }
   ];
   const VIEW_MAP = new Map(VIEWS.map((v) => [v.id, v]));
   const pendingPanels = [];

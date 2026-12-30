@@ -1252,3 +1252,155 @@ test('low-spec / no-GPU mode: hardware profile tiering, main-process GPU detecti
   }
 });
 
+test('video-utils: detects video/subtitle paths, converts SRT to WebVTT, shifts timestamps, and parses ffmpeg durations', () => {
+  const vu = require('../video-utils');
+
+  assert.equal(vu.isVideoPath('/media/concert.mp4'), true);
+  assert.equal(vu.isVideoPath('C:\\Videos\\Live.MKV'), true);
+  assert.equal(vu.isVideoPath('/media/clip.webm'), true);
+  assert.equal(vu.isVideoPath('/media/clip.mov'), true);
+  assert.equal(vu.isVideoPath('/media/song.flac'), false);
+  assert.equal(vu.isVideoPath('/media/song.m4a'), false);
+  assert.equal(vu.isStrictVideoPath('/media/concert.mkv'), true);
+  assert.equal(vu.isSubtitlePath('/media/concert.en.srt'), true);
+  assert.equal(vu.isSubtitlePath('/media/concert.vtt'), true);
+  assert.equal(vu.isSubtitlePath('/media/concert.lrc'), false);
+
+  const srt = '\uFEFF1\r\n00:00:01,500 --> 00:00:04,250\r\nHello world\r\n\r\n2\r\n00:01:05,000 --> 00:01:09,500\r\nSecond cue\r\n';
+  const vtt = vu.convertSrtToVtt(srt);
+  assert.ok(vtt.startsWith('WEBVTT\n\n'), 'SRT conversion must emit WEBVTT header');
+  assert.ok(vtt.includes('00:00:01.500 --> 00:00:04.250'), 'SRT commas must convert to WebVTT dots');
+  assert.ok(vtt.includes('00:01:05.000 --> 00:01:09.500'), 'Second SRT cue preserved');
+  assert.ok(!vtt.includes('\uFEFF'), 'BOM must be stripped');
+
+  // Shift back by 60 seconds (e.g., seeking to t=60s on a transcoded stream)
+  const shifted = vu.shiftVttTimestamps(vtt, -60);
+  assert.ok(!shifted.includes('Hello world'), 'Cue completely before seek point should be dropped');
+  assert.ok(shifted.includes('00:00:05.000 --> 00:00:09.500'), 'Remaining cue shifted accurately by -60s');
+  assert.ok(shifted.includes('Second cue'));
+
+  // Parse ffmpeg stderr duration string
+  const stderrSample = '  Duration: 01:23:45.67, start: 0.000000, bitrate: 3450 kb/s';
+  assert.ok(Math.abs(vu.parseFfmpegDurationSec(stderrSample) - (3600 + 23 * 60 + 45.67)) < 0.01);
+  assert.equal(vu.parseFfmpegDurationSec('no duration here'), 0);
+});
+
+test('video support: schema, library indexing, transcode fallback, Video Stage UI, Theater takeover, and MilkDrop auto-pause', () => {
+  // 1. Schema defaults & validation
+  const { DEFAULT_DECK_PREFS, applyDeckPrefsPatch } = require('../deck-prefs-schema');
+  assert.equal(DEFAULT_DECK_PREFS.videoOpen, false);
+  assert.equal(DEFAULT_DECK_PREFS.videoAutoPauseViz, true);
+  const patched = applyDeckPrefsPatch(DEFAULT_DECK_PREFS, { videoOpen: true, videoAutoPauseViz: false });
+  assert.equal(patched.videoOpen, true);
+  assert.equal(patched.videoAutoPauseViz, false);
+
+  // 2. Library walker discovers video files alongside audio
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  let libMod;
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') {
+      return {
+        app: { getPath: (k) => `/fake/${k}` },
+        dialog: {},
+        shell: {},
+        screen: {},
+        BrowserWindow: { getAllWindows: () => [] },
+        ipcMain: { handle: () => {} }
+      };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  try {
+    delete require.cache[require.resolve('../library-manager')];
+    libMod = require('../library-manager');
+  } finally {
+    Module._load = origLoad;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnideck-vid-walk-'));
+  try {
+    const flac = path.join(tmpDir, 'song.flac');
+    const mp4 = path.join(tmpDir, 'concert.mp4');
+    const mkv = path.join(tmpDir, 'live.mkv');
+    const srt = path.join(tmpDir, 'concert.srt');
+    fs.writeFileSync(flac, 'a');
+    fs.writeFileSync(mp4, 'b');
+    fs.writeFileSync(mkv, 'c');
+    fs.writeFileSync(srt, '1\n00:00:00,000 --> 00:00:01,000\nHi\n');
+    const found = [];
+    libMod.walkLibraryFiles(tmpDir, found, [], new Set(), []);
+    assert.ok(found.includes(flac), 'walkLibraryFiles discovers audio');
+    assert.ok(found.includes(mp4), 'walkLibraryFiles discovers .mp4');
+    assert.ok(found.includes(mkv), 'walkLibraryFiles discovers .mkv');
+    assert.ok(!found.includes(srt), 'walkLibraryFiles does not index .srt sidecars as tracks');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 3. Static invariants across backend, preload, workspace, UI, deck, and MilkDrop plugin
+  const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  for (const token of [
+    "require('./video-utils')",
+    "parsed.hostname === 'video-transcode'",
+    'stopAllVideoTranscodes()',
+    "ipcMain.handle('deck:find-subtitles'",
+    "ipcMain.handle('deck:pick-subtitle-file'",
+    "ipcMain.handle('deck:probe-media'"
+  ]) {
+    assert.ok(mainJs.includes(token), `main.js must include ${token}`);
+  }
+
+  const libMgrJs = fs.readFileSync(path.join(ROOT, 'library-manager.js'), 'utf8');
+  assert.ok(libMgrJs.includes("require('./video-utils')"), 'library-manager.js must import video-utils');
+  assert.ok(libMgrJs.includes('!isVideoPath(t.path)'), 'library-manager.js must skip video files in whole-library audio-only scans');
+
+  const libUiJs = fs.readFileSync(path.join(ROOT, 'library-ui.js'), 'utf8');
+  assert.ok(libUiJs.includes("['videos'"), 'library-ui.js must expose Videos smart tab');
+  assert.ok(libUiJs.includes('lib-vid-tag'), 'library-ui.js must render video row badge');
+
+  const wsJs = fs.readFileSync(path.join(ROOT, 'workspace-layout.js'), 'utf8');
+  assert.ok(wsJs.includes("id: 'video'") && wsJs.includes("elId: 'video-panel'"), 'workspace-layout.js must register built-in Video BSP view');
+
+  const pmJs = fs.readFileSync(path.join(ROOT, 'plugin-manager.js'), 'utf8');
+  assert.ok(pmJs.includes("'video'"), 'plugin-manager.js must reserve video view id');
+
+  const deckHtml = fs.readFileSync(path.join(ROOT, 'deck.html'), 'utf8');
+  for (const token of [
+    'src="video-utils.js"',
+    'id="video-toggle-btn"',
+    'id="video-panel"',
+    'id="video-stage-inner"',
+    'id="th-video-slot"',
+    'id="video-cc-btn"',
+    'id="video-pip-btn"'
+  ]) {
+    assert.ok(deckHtml.includes(token), `deck.html must include ${token}`);
+  }
+
+  const deckCss = fs.readFileSync(path.join(ROOT, 'deck.css'), 'utf8');
+  assert.ok(deckCss.includes('.deck-video-el.active-video') && deckCss.includes('.theater-overlay.video-mode'), 'deck.css must style active video stage and Theater video takeover');
+
+  const deckJs = fs.readFileSync(path.join(ROOT, 'deck.js'), 'utf8');
+  for (const token of [
+    "document.createElement('video')",
+    'function triggerVideoTranscodeFallback(',
+    'function seekActiveDeck(',
+    'function loadSubtitlesForTrack(',
+    'function syncTheaterVideoMount(',
+    'function shouldPauseVizForVideo(',
+    'omnideck:video-state'
+  ]) {
+    assert.ok(deckJs.includes(token), `deck.js must include ${token}`);
+  }
+
+  const prefsJs = fs.readFileSync(path.join(ROOT, 'prefs-ui.js'), 'utf8');
+  assert.ok(prefsJs.includes('id="p-video-autopause-viz"'), 'prefs-ui.js must expose #p-video-autopause-viz');
+
+  const mdManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'bundled-plugins/milkdrop-studio/manifest.json'), 'utf8'));
+  const mdJs = fs.readFileSync(path.join(ROOT, 'bundled-plugins/milkdrop-studio/index.js'), 'utf8');
+  assert.equal(mdManifest.version, '1.2.0', 'milkdrop-studio manifest should be bumped to 1.2.0');
+  assert.ok(mdJs.includes('shouldPauseVizForVideo') && mdJs.includes('omnideck:video-state'), 'milkdrop-studio must auto-pause during video playback');
+});
+
+
