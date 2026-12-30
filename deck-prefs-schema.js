@@ -11,6 +11,10 @@ const DEFAULT_DECK_PREFS = {
   videoOpen: false,
   videoAutoPauseViz: true,
   webVideoQuality: 'auto',
+  sponsorBlockEnabled: true,
+  sponsorBlockCategories: ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic'],
+  adBlockEnabled: true,
+  videoAudioDelayMs: 0,
   gapless: true,
   crossfadeSec: 0,
   crossfadeBpmSync: false,
@@ -128,6 +132,16 @@ function applyDeckPrefsPatch(target, patch) {
   if (typeof patch.videoAutoPauseViz === 'boolean') target.videoAutoPauseViz = patch.videoAutoPauseViz;
   if (typeof patch.webVideoQuality === 'string' && ['auto', '1080p', '720p', '480p', 'audio'].includes(patch.webVideoQuality)) {
     target.webVideoQuality = patch.webVideoQuality;
+  }
+  if (typeof patch.sponsorBlockEnabled === 'boolean') target.sponsorBlockEnabled = patch.sponsorBlockEnabled;
+  if (Array.isArray(patch.sponsorBlockCategories)) {
+    const allowedSb = new Set(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'preview', 'music_offtopic', 'filler']);
+    target.sponsorBlockCategories = [...new Set(patch.sponsorBlockCategories.map((c) => String(c || '').trim()).filter((c) => allowedSb.has(c)))];
+  }
+  if (typeof patch.adBlockEnabled === 'boolean') target.adBlockEnabled = patch.adBlockEnabled;
+  if (typeof patch.videoAudioDelayMs === 'number') {
+    const v = clampNum(patch.videoAudioDelayMs, 0, 500, true);
+    if (v !== null) target.videoAudioDelayMs = v;
   }
   if (typeof patch.gapless === 'boolean') target.gapless = patch.gapless;
   if (typeof patch.crossfadeSec === 'number' && Number.isFinite(patch.crossfadeSec)) {

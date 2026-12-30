@@ -866,6 +866,48 @@
           </label>
         </div>
         <div class="prefs-section">
+          <div class="prefs-section-title">Web Video, SponsorBlock, AdBlock &amp; Browser Extensions</div>
+          <label class="prefs-check">
+            <input type="checkbox" id="p-sb-enabled" ${dPrefs.sponsorBlockEnabled !== false ? 'checked' : ''} />
+            <span>Enable SponsorBlock (auto-skip sponsor segments on YouTube with 1-click Undo)</span>
+          </label>
+          <div class="prefs-row" id="p-sb-cats" style="flex-wrap:wrap;gap:6px 12px;margin:4px 0 8px 20px;">
+            ${[
+              ['sponsor', 'Sponsor'],
+              ['selfpromo', 'Self-Promo'],
+              ['interaction', 'Interaction'],
+              ['intro', 'Intro'],
+              ['outro', 'Outro'],
+              ['preview', 'Preview'],
+              ['music_offtopic', 'Non-Music'],
+              ['filler', 'Filler']
+            ].map(([key, label]) => {
+              const cats = Array.isArray(dPrefs.sponsorBlockCategories)
+                ? dPrefs.sponsorBlockCategories
+                : ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic'];
+              return `<label class="prefs-check" style="margin:0;font-size:11.5px;">
+                <input type="checkbox" class="p-sb-cat" data-cat="${key}" ${cats.includes(key) ? 'checked' : ''} />
+                <span>${label}</span>
+              </label>`;
+            }).join('')}
+          </div>
+          <label class="prefs-check">
+            <input type="checkbox" id="p-adblock-enabled" ${dPrefs.adBlockEnabled !== false ? 'checked' : ''} />
+            <span>Built-in Network &amp; Cosmetic Ad / Tracker Blocker (Web / BC tab)</span>
+          </label>
+          <div class="prefs-hint" id="p-adblock-stats" style="margin-top:2px;">Checking built-in AdBlock stats…</div>
+          <div style="margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.08);">
+            <div class="prefs-row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span style="font-weight:600;font-size:12px;">Chrome Extensions (uBlock Origin Lite / Unpacked)</span>
+              <button class="lib-btn" id="p-ext-add">+ Load Unpacked Extension…</button>
+            </div>
+            <div class="prefs-hint" style="margin:4px 0 6px;">
+              Point to any unpacked Chrome extension folder containing <code>manifest.json</code> (e.g. unzipped <b>uBlock Origin Lite</b> MV3). Network rules (DNR) and content scripts run automatically in the Web / BC browser; Chrome toolbar popups aren't rendered in Electron, so built-in AdBlock + SponsorBlock stay available above.
+            </div>
+            <div id="p-ext-list" style="display:flex;flex-direction:column;gap:5px;"></div>
+          </div>
+        </div>
+        <div class="prefs-section">
           <div class="prefs-section-title">Desktop Integration</div>
           <label class="prefs-check">
             <input type="checkbox" id="p-sleep" ${desktopSettings[sleepKey] ? 'checked' : ''} />
@@ -976,6 +1018,93 @@
         const checked = Boolean(e.target.checked);
         if (hooks.updatePrefs) hooks.updatePrefs({ videoAutoPauseViz: checked });
         setStatus(checked ? 'Visualizers will auto-pause during video playback.' : 'Visualizers will stay active during video playback.');
+      });
+      pane.querySelector('#p-sb-enabled')?.addEventListener('change', (e) => {
+        const checked = Boolean(e.target.checked);
+        if (hooks.updatePrefs) hooks.updatePrefs({ sponsorBlockEnabled: checked });
+        if (typeof window.__onSponsorBlockPrefsChanged === 'function') window.__onSponsorBlockPrefsChanged();
+        setStatus(checked ? 'SponsorBlock enabled.' : 'SponsorBlock disabled.');
+      });
+      pane.querySelectorAll('.p-sb-cat').forEach((cb) => {
+        cb.addEventListener('change', () => {
+          const nextCats = [...pane.querySelectorAll('.p-sb-cat:checked')].map((n) => n.dataset.cat).filter(Boolean);
+          if (hooks.updatePrefs) hooks.updatePrefs({ sponsorBlockCategories: nextCats });
+          if (typeof window.__onSponsorBlockPrefsChanged === 'function') window.__onSponsorBlockPrefsChanged();
+          setStatus(`SponsorBlock categories updated (${nextCats.length} active).`);
+        });
+      });
+      const refreshAdBlockStats = async () => {
+        const el = pane.querySelector('#p-adblock-stats');
+        const cb = pane.querySelector('#p-adblock-enabled');
+        if (!el || !bridge?.bandcampView?.getAdBlock) return;
+        try {
+          const st = await bridge.bandcampView.getAdBlock();
+          if (cb && typeof st?.enabled === 'boolean') cb.checked = st.enabled;
+          el.textContent = st?.enabled
+            ? `Active · ${Number(st.blockedCount || 0)} ad/tracker requests blocked this session (Bandcamp & media CDNs always allowlisted).`
+            : 'Paused · Built-in Ad & Tracker Blocker is turned off.';
+        } catch {
+          el.textContent = 'Built-in AdBlock status unavailable.';
+        }
+      };
+      refreshAdBlockStats();
+      pane.querySelector('#p-adblock-enabled')?.addEventListener('change', async (e) => {
+        const checked = Boolean(e.target.checked);
+        if (hooks.updatePrefs) hooks.updatePrefs({ adBlockEnabled: checked });
+        try { await bridge?.bandcampView?.setAdBlock?.(checked); } catch {}
+        await refreshAdBlockStats();
+        setStatus(checked ? 'Built-in AdBlock enabled.' : 'Built-in AdBlock disabled.');
+      });
+      const renderExtList = async () => {
+        const listEl = pane.querySelector('#p-ext-list');
+        if (!listEl) return;
+        if (!bridge?.browserExtensions?.list) {
+          listEl.innerHTML = '<div class="prefs-hint">Extension loader unavailable.</div>';
+          return;
+        }
+        try {
+          const res = await bridge.browserExtensions.list();
+          const exts = Array.isArray(res?.extensions) ? res.extensions : [];
+          if (!exts.length) {
+            listEl.innerHTML = '<div class="prefs-hint">No unpacked Chrome extensions loaded yet.</div>';
+            return;
+          }
+          listEl.innerHTML = exts.map((ext, i) => `
+            <div class="prefs-row" style="justify-content:space-between;align-items:center;padding:6px 8px;border-radius:6px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);gap:8px;">
+              <div style="min-width:0;flex:1;">
+                <div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                  ${esc(ext.name || 'Extension')} ${ext.version ? `<span class="prefs-hint" style="margin-left:4px;">v${esc(ext.version)}</span>` : ''}
+                  <span style="margin-left:6px;font-size:10px;padding:1px 5px;border-radius:4px;background:${ext.loaded ? 'rgba(34,197,94,0.2)' : 'rgba(239,68,68,0.2)'};color:${ext.loaded ? '#4ade80' : '#f87171'};">${ext.loaded ? 'Loaded' : 'Error'}</span>
+                </div>
+                <div class="prefs-hint" style="margin:2px 0 0;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(ext.error || ext.path || '')}">
+                  ${esc(ext.error || ext.path || '')}
+                </div>
+              </div>
+              <button class="lib-btn p-ext-rem" data-idx="${i}" style="flex-shrink:0;">Remove</button>
+            </div>
+          `).join('');
+          listEl.querySelectorAll('.p-ext-rem').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const ext = exts[Number(btn.dataset.idx)];
+              if (!ext) return;
+              await bridge.browserExtensions.remove({ id: ext.id, path: ext.path });
+              await renderExtList();
+              setStatus(`Removed extension: ${ext.name || ext.path}`);
+            });
+          });
+        } catch {
+          listEl.innerHTML = '<div class="prefs-hint">Could not list loaded extensions.</div>';
+        }
+      };
+      renderExtList();
+      pane.querySelector('#p-ext-add')?.addEventListener('click', async () => {
+        if (!bridge?.browserExtensions?.add) return;
+        const res = await bridge.browserExtensions.add();
+        await renderExtList();
+        if (res?.canceled) return;
+        setStatus(res?.ok
+          ? `Loaded Chrome extension: ${res.extension?.name || 'Ready'}`
+          : `Extension load failed: ${res?.error || 'Could not load folder'}`);
       });
       pane.querySelector('#p-disable-hw-accel')?.addEventListener('change', async (e) => {
         const checked = Boolean(e.target.checked);
