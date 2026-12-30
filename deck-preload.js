@@ -64,9 +64,9 @@ contextBridge.exposeInMainWorld('deckBridge', {
   registerDroppedPaths: (paths) => ipcRenderer.invoke('deck:register-paths', paths),
   getPathForFile: (file) => {
     try {
-      return webUtils.getPathForFile(file) || '';
+      return webUtils.getPathForFile(file) || file?.path || '';
     } catch {
-      return '';
+      return file?.path || '';
     }
   },
   importM3u: () => ipcRenderer.invoke('deck:import-m3u'),
@@ -74,6 +74,7 @@ contextBridge.exposeInMainWorld('deckBridge', {
   readLyrics: (filePath) => ipcRenderer.invoke('deck:read-lyrics', filePath),
   findSubtitles: (filePath) => ipcRenderer.invoke('deck:find-subtitles', filePath),
   pickSubtitleFile: () => ipcRenderer.invoke('deck:pick-subtitle-file'),
+  readSubtitleFile: (filePath) => ipcRenderer.invoke('deck:read-subtitle-file', filePath),
   probeMedia: (filePath) => ipcRenderer.invoke('deck:probe-media', filePath),
   importWsz: (filePath) => ipcRenderer.invoke('deck:import-wsz', filePath),
   importEqf: (filePath) => ipcRenderer.invoke('deck:import-eqf', filePath),

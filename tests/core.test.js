@@ -1346,7 +1346,9 @@ test('video support: schema, library indexing, transcode fallback, Video Stage U
     'stopAllVideoTranscodes()',
     "ipcMain.handle('deck:find-subtitles'",
     "ipcMain.handle('deck:pick-subtitle-file'",
-    "ipcMain.handle('deck:probe-media'"
+    "ipcMain.handle('deck:read-subtitle-file'",
+    "ipcMain.handle('deck:probe-media'",
+    "deckWindow.webContents.on('will-navigate'"
   ]) {
     assert.ok(mainJs.includes(token), `main.js must include ${token}`);
   }
@@ -1379,7 +1381,12 @@ test('video support: schema, library indexing, transcode fallback, Video Stage U
   }
 
   const deckCss = fs.readFileSync(path.join(ROOT, 'deck.css'), 'utf8');
-  assert.ok(deckCss.includes('.deck-video-el.active-video') && deckCss.includes('.theater-overlay.video-mode'), 'deck.css must style active video stage and Theater video takeover');
+  assert.ok(
+    deckCss.includes('.deck-video-el.active-video') &&
+    deckCss.includes('.theater-overlay.video-mode') &&
+    deckCss.includes('.ws-leaf-body > .video-panel'),
+    'deck.css must style active video stage, BSP leaf video panel, and Theater video takeover'
+  );
 
   const deckJs = fs.readFileSync(path.join(ROOT, 'deck.js'), 'utf8');
   for (const token of [
@@ -1387,9 +1394,13 @@ test('video support: schema, library indexing, transcode fallback, Video Stage U
     'function triggerVideoTranscodeFallback(',
     'function seekActiveDeck(',
     'function loadSubtitlesForTrack(',
+    'function loadExternalSubtitleFromPath(',
     'function syncTheaterVideoMount(',
     'function shouldPauseVizForVideo(',
-    'omnideck:video-state'
+    'omnideck:video-state',
+    'extractDroppedPaths',
+    'queueAndPlayIncomingMedia',
+    'res?.vtt'
   ]) {
     assert.ok(deckJs.includes(token), `deck.js must include ${token}`);
   }

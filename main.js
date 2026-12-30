@@ -3647,6 +3647,12 @@ function createDeckWindow() {
     updateTrayMenu();
   });
 
+  deckWindow.webContents.on('will-navigate', (e, url) => {
+    if (url && url !== deckWindow.webContents.getURL()) {
+      e.preventDefault();
+    }
+  });
+
   deckWindow.loadFile(DECK_HTML_PATH);
   return deckWindow;
 }
@@ -4943,6 +4949,27 @@ ipcMain.handle('deck:get-app-update', () => {
         ok: true,
         path: subPath,
         label: path.basename(subPath),
+        vtt: convertSrtToVtt(raw)
+      };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('deck:read-subtitle-file', async (_event, filePath) => {
+    if (!filePath || typeof filePath !== 'string' || !fs.existsSync(filePath)) {
+      return { ok: false, error: 'Subtitle file not found' };
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    if (ext !== '.srt' && ext !== '.vtt') {
+      return { ok: false, error: 'Unsupported subtitle format' };
+    }
+    try {
+      const raw = fs.readFileSync(filePath, 'utf8');
+      return {
+        ok: true,
+        path: filePath,
+        label: path.basename(filePath),
         vtt: convertSrtToVtt(raw)
       };
     } catch (err) {
