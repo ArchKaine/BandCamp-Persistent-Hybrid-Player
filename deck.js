@@ -902,6 +902,97 @@
     }
   };
 
+  // === Unified Media Library: Saved Streams Bookmarking & Resume Progress ===
+  const savedStreamUrls = new Set();
+  let lastProgressSaveAt = 0;
+
+  function getTrackBookmarkUrl(track) {
+    if (!track) return '';
+    const u = String(track.webUrl || track.pageUrl || track.releaseUrl || '').trim();
+    return /^https?:\/\//i.test(u) ? u : '';
+  }
+
+  function getTrackMediaKey(track) {
+    if (!track) return '';
+    const web = String(track.webUrl || '').trim();
+    if (/^https?:\/\//i.test(web)) return web;
+    const fp = String(track.localPath || track.filePath || track.path || '').trim();
+    if (fp) return fp;
+    const rel = String(track.pageUrl || track.releaseUrl || '').trim();
+    if (/^https?:\/\//i.test(rel)) return rel;
+    return track.id ? String(track.id) : '';
+  }
+
+  function getTrackSourceKind(track) {
+    if (!track) return 'local';
+    if (isWebVideoTrack(track)) {
+      const u = String(track.webUrl || '').toLowerCase();
+      if (u.includes('youtube.com') || u.includes('youtu.be')) return 'youtube';
+      if (u.includes('vimeo.com')) return 'vimeo';
+      return 'web';
+    }
+    if (!track.isLocal) return 'bandcamp';
+    return 'local';
+  }
+
+  async function refreshSavedStreamUrls() {
+    if (!bridge?.library?.listSavedStreams) return;
+    try {
+      const list = await bridge.library.listSavedStreams();
+      savedStreamUrls.clear();
+      if (Array.isArray(list)) {
+        for (const s of list) {
+          if (s?.url) savedStreamUrls.add(String(s.url));
+        }
+      }
+      syncVideoSaveBtn(state?.tracks?.[state.currentIndex] || null);
+    } catch {}
+  }
+
+  function syncVideoSaveBtn(track) {
+    const btn = $('video-save-btn');
+    if (!btn) return;
+    const url = getTrackBookmarkUrl(track);
+    if (!url) {
+      btn.hidden = true;
+      return;
+    }
+    btn.hidden = false;
+    const isSaved = savedStreamUrls.has(url);
+    btn.textContent = isSaved ? '★ Saved' : '☆ Save';
+    btn.classList.toggle('active', isSaved);
+    btn.title = isSaved
+      ? 'Bookmarked in Unified Library (Streams tab) — click to remove'
+      : 'Bookmark this stream/video into your Unified Library (Streams tab)';
+  }
+
+  function saveCurrentMediaProgress(force = false) {
+    if (!bridge?.library?.saveProgress) return;
+    const track = state?.tracks?.[state.currentIndex];
+    if (!track) return;
+    const { cur, dur } = getPlaybackTiming();
+    const isVid = isTrackVideoCandidate(track) || isActiveVideoElement();
+    const isLong = dur >= 180;
+    if (!isVid && !isLong) return;
+    if (!(cur >= 5)) return;
+    const now = Date.now();
+    if (!force && now - lastProgressSaveAt < 10000) return;
+    lastProgressSaveAt = now;
+    const mediaKey = getTrackMediaKey(track);
+    if (!mediaKey) return;
+    const source = getTrackSourceKind(track);
+    bridge.library.saveProgress({
+      mediaKey,
+      source,
+      title: track.title || 'Untitled',
+      artist: track.artist || '',
+      thumbnail: track.artUrl || track.thumbnail || '',
+      url: getTrackBookmarkUrl(track) || track.localPath || track.filePath || track.path || '',
+      positionSec: cur,
+      durationSec: dur
+    }).catch(() => {});
+  }
+
   function applySubtitlesToDeck(targetEl = audio) {
     for (const el of [deckA, deckB]) {
       el.querySelectorAll('track[data-omnideck-sub="1"]').forEach((n) => n.remove());
@@ -4386,6 +4477,7 @@
       if (typeof window.__loadWaveformForTrack === 'function') window.__loadWaveformForTrack(track);
       loadSubtitlesForTrack(track);
       loadSponsorSegmentsForTrack(track);
+      syncVideoSaveBtn(track);
       syncVideoStageUi();
       if (deckPrefs.autoAnalyzeOnPlay !== false && !isTrackVideoCandidate(track) && bridge?.library?.analyzeSingleIfMissing) {
         const _fp = track?.localPath || track?.filePath || track?.path || '';
@@ -6219,6 +6311,7 @@
   });
 
   onActiveAudio('pause', () => {
+    saveCurrentMediaProgress(true);
     syncVideoStageUi();
     renderTransportAndHero();
     if (deckOwnsPlayback) {
@@ -6240,6 +6333,7 @@
     const track = state?.tracks?.[state.currentIndex];
     const { cur: curTime, dur } = getPlaybackTiming();
     checkSponsorBlockSkip(curTime);
+    saveCurrentMediaProgress(false);
     if (track && !track.isLocal && track.trackId && curTime >= 12) {
       const key = String(track.trackId);
       if (!pingedTrackIds.has(key)) {
@@ -7383,6 +7477,36 @@
     };
     $('video-sb-btn')?.addEventListener('click', toggleSponsorBlock);
     $('vid-osd-sb')?.addEventListener('click', toggleSponsorBlock);
+
+    $('video-save-btn')?.addEventListener('click', async () => {
+      const curTrack = state?.tracks?.[state.currentIndex];
+      const url = getTrackBookmarkUrl(curTrack);
+      if (!url || !bridge?.library) return;
+      if (savedStreamUrls.has(url)) {
+        const res = await bridge.library.deleteSavedStream?.(url);
+        if (res?.ok) {
+          savedStreamUrls.delete(url);
+          syncVideoSaveBtn(curTrack);
+          showToast('Removed from Saved Streams');
+        }
+      } else {
+        const res = await bridge.library.saveStream?.({
+          url,
+          source: getTrackSourceKind(curTrack),
+          kind: isTrackVideoCandidate(curTrack) ? 'video' : 'audio',
+          title: curTrack.title || url,
+          artist: curTrack.artist || '',
+          album: curTrack.albumTitle || curTrack.album || '',
+          thumbnail: curTrack.artUrl || curTrack.thumbnail || '',
+          duration: Number(curTrack.duration) || 0
+        });
+        if (res?.ok) {
+          savedStreamUrls.add(url);
+          syncVideoSaveBtn(curTrack);
+          showToast('★ Saved to Unified Library (Streams tab)');
+        }
+      }
+    });
 
     $('vid-sb-pill-btn')?.addEventListener('click', () => {
       if (!sbUndoSegment) return;
@@ -9422,8 +9546,9 @@
         appendTracks(added, false);
         const vidOffset = added.findIndex(isTrackVideoCandidate);
         const targetIdx = startIdx + (vidOffset >= 0 ? vidOffset : 0);
+        const resumeAt = Math.max(0, Number(opts.startSec) || Number(added[vidOffset >= 0 ? vidOffset : 0]?.resumeAtSec) || 0);
         if (hasVideo) openVideoStageIfNeeded();
-        loadTrack(targetIdx, true, 0);
+        loadTrack(targetIdx, true, resumeAt);
         return;
       }
       if (queueLocked && hasVideo) {
@@ -9542,7 +9667,7 @@
       if (opts.queueOnly) {
         appendTracks(tracks, false);
       } else {
-        queueAndPlayIncomingMedia(tracks, { forcePlay: true });
+        queueAndPlayIncomingMedia(tracks, { forcePlay: true, startSec: Number(opts.startSec) || 0 });
       }
       if (res.isPlaylist) {
         showToast(`Loaded playlist "${res.playlistTitle || 'Web Playlist'}" (${tracks.length} items)`);
@@ -9672,6 +9797,8 @@
       if (!detail.url) return;
       openWebUrlInDeck(detail.url, {
         audioOnly: Boolean(detail.audioOnly),
+        queueOnly: Boolean(detail.queueOnly),
+        startSec: Number(detail.startSec) || 0,
         switchToVideoTab: detail.switchToVideoTab !== false
       });
     });
@@ -9686,6 +9813,16 @@
     });
 
     refreshYtDlpBadge();
+    refreshSavedStreamUrls();
+    bridge?.library?.onUpdated?.((snap) => {
+      if (Array.isArray(snap?.savedStreams)) {
+        savedStreamUrls.clear();
+        for (const s of snap.savedStreams) {
+          if (s?.url) savedStreamUrls.add(String(s.url));
+        }
+        syncVideoSaveBtn(state?.tracks?.[state.currentIndex] || null);
+      }
+    });
 
     $('queue-lock-btn')?.addEventListener('click', () => {
       queueLocked = !queueLocked;

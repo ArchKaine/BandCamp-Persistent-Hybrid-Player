@@ -1869,6 +1869,76 @@ test('Phase 2 modularization: main/ launcher-manager, packaging, windowsHide, pr
   assert.ok(deckJs.includes('initLauncherPrompt'), 'deck.js must include one-time first-run launcher prompt');
 });
 
+test('Phase 3A Unified Media Library: SQLite v3 saved_streams, media_progress, resume & UI invariants', () => {
+  const { normalizeStreamKey } = require('../db-manager');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnideck-v3-test-'));
+  try {
+    const dbm = getDbManager(tmpDir);
+    assert.equal(dbm.getMeta('schema_version'), '3');
+
+    // Canonical stream key normalization
+    assert.deepEqual(normalizeStreamKey('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=12'), { id: 'yt:dQw4w9WgXcQ', source: 'youtube' });
+    assert.deepEqual(normalizeStreamKey('https://youtu.be/dQw4w9WgXcQ'), { id: 'yt:dQw4w9WgXcQ', source: 'youtube' });
+    assert.deepEqual(normalizeStreamKey('https://artist.bandcamp.com/album/foo?from=discover'), { id: 'bc:https://artist.bandcamp.com/album/foo', source: 'bandcamp' });
+    assert.deepEqual(normalizeStreamKey('https://vimeo.com/12345678'), { id: 'vimeo:12345678', source: 'vimeo' });
+
+    // Saved streams CRUD + play counter preservation across upsert
+    const saved = dbm.saveStream({
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      title: 'Studio Session',
+      artist: 'OmniDeck Labs',
+      duration: 600,
+      tags: ['synth', 'live']
+    });
+    assert.equal(saved.id, 'yt:dQw4w9WgXcQ');
+    assert.equal(saved.source, 'youtube');
+    assert.deepEqual(saved.tags, ['synth', 'live']);
+    assert.equal(dbm.recordStreamPlay('https://youtu.be/dQw4w9WgXcQ'), true);
+    dbm.saveStream({ url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', title: 'Studio Session (HD)', duration: 600 });
+    const list = dbm.listSavedStreams();
+    assert.equal(list.length, 1);
+    assert.equal(list[0].title, 'Studio Session (HD)');
+    assert.equal(list[0].playCount, 1);
+    assert.equal(dbm.deleteSavedStream(saved.id), true);
+    assert.equal(dbm.listSavedStreams().length, 0);
+
+    // Media progress & Continue list (incomplete >= 5s only; >=95% marks completed)
+    dbm.saveProgress({ mediaKey: 'yt:abc', source: 'youtube', title: 'Tutorial', url: 'https://youtu.be/abc', positionSec: 120, durationSec: 600 });
+    dbm.saveProgress({ mediaKey: '/vid/movie.mkv', source: 'local', title: 'Concert Film', url: '/vid/movie.mkv', positionSec: 420, durationSec: 1800 });
+    dbm.saveProgress({ mediaKey: 'yt:done', source: 'youtube', title: 'Finished', url: 'https://youtu.be/done', positionSec: 590, durationSec: 600 });
+    dbm.saveProgress({ mediaKey: 'yt:tiny', source: 'youtube', title: 'Just Started', url: 'https://youtu.be/tiny', positionSec: 2, durationSec: 600 });
+
+    const cont = dbm.listContinueItems(20);
+    assert.equal(cont.length, 2);
+    assert.equal(dbm.getProgress('yt:done').completed, true);
+    assert.equal(dbm.getProgress('yt:abc').positionSec, 120);
+    assert.equal(dbm.clearProgress('yt:abc'), true);
+    assert.equal(dbm.listContinueItems(20).length, 1);
+  } finally {
+    closeAllDbs();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Wiring invariants across library-manager, preload, library-ui, deck.html & deck.js
+  const libMgr = fs.readFileSync(path.join(ROOT, 'library-manager.js'), 'utf8');
+  for (const ch of ['lib:list-saved-streams', 'lib:save-stream', 'lib:delete-saved-stream', 'lib:save-progress', 'lib:list-continue', 'lib:clear-progress']) {
+    assert.ok(libMgr.includes(ch), `library-manager.js must register ${ch}`);
+  }
+  const preloadJs = fs.readFileSync(path.join(ROOT, 'deck-preload.js'), 'utf8');
+  for (const fn of ['listSavedStreams:', 'saveStream:', 'deleteSavedStream:', 'saveProgress:', 'listContinue:', 'clearProgress:']) {
+    assert.ok(preloadJs.includes(fn), `deck-preload.js must expose ${fn}`);
+  }
+  const libUi = fs.readFileSync(path.join(ROOT, 'library-ui.js'), 'utf8');
+  assert.ok(libUi.includes("smartView === 'streams'"), 'library-ui.js must render Saved Streams view');
+  assert.ok(libUi.includes("smartView === 'continue'"), 'library-ui.js must render Continue view');
+  const deckHtml = fs.readFileSync(path.join(ROOT, 'deck.html'), 'utf8');
+  assert.ok(deckHtml.includes('id="video-save-btn"'), 'deck.html must include #video-save-btn');
+  const deckJs = fs.readFileSync(path.join(ROOT, 'deck.js'), 'utf8');
+  assert.ok(deckJs.includes('function saveCurrentMediaProgress('), 'deck.js must save media progress');
+  assert.ok(deckJs.includes('function syncVideoSaveBtn('), 'deck.js must sync #video-save-btn');
+});
+
+
 
 
 

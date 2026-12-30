@@ -7,7 +7,7 @@
   const toggleBtn = document.getElementById('library-toggle-btn');
   if (!panel || !toggleBtn) return;
 
-  let snapshot = { watchDirs: [], tracks: [], playlists: [], smartPlaylists: [], lastScanAt: 0, scanning: false };
+  let snapshot = { watchDirs: [], tracks: [], playlists: [], smartPlaylists: [], savedStreams: [], continueItems: [], lastScanAt: 0, scanning: false };
   let smartView = 'all'; // all | recent | most | played | never | duplicates | playlists | sp:<id>
   let selectedArtist = '__ALL__';
   let selectedAlbum = '__ALL__';
@@ -707,9 +707,13 @@
   function renderSmartBar() {
     const bar = panel.querySelector('#lib-smartbar');
     const videoCount = (snapshot.tracks || []).filter(isVideoTrackRecord).length;
+    const streamCount = Array.isArray(snapshot.savedStreams) ? snapshot.savedStreams.length : 0;
+    const continueCount = Array.isArray(snapshot.continueItems) ? snapshot.continueItems.length : 0;
     const builtIn = [
       ['all', 'All Tracks'],
       ['videos', `Videos (${videoCount})`],
+      ['streams', `Streams (${streamCount})`],
+      ['continue', `Continue (${continueCount})`],
       ['recent', 'Recently Added'],
       ['most', 'Most Played'],
       ['played', 'Recently Played'],
@@ -1018,6 +1022,139 @@
     const albumsEl = panel.querySelector('#lib-albums');
     const tracksEl = panel.querySelector('#lib-tracks');
     const countsEl = panel.querySelector('#lib-counts');
+
+    if (smartView === 'streams') {
+      const allStreams = Array.isArray(snapshot.savedStreams) ? snapshot.savedStreams : [];
+      const srcFilter = selectedArtist === '__ALL__' ? '' : selectedArtist.toLowerCase();
+      const filtered = allStreams.filter((st) => {
+        if (srcFilter && String(st.source || 'web').toLowerCase() !== srcFilter) return false;
+        if (!searchQuery) return true;
+        return `${st.title || ''} ${st.artist || ''} ${st.url || ''} ${(st.tags || []).join(' ')}`.toLowerCase().includes(searchQuery);
+      });
+      const sources = [...new Set(allStreams.map((s) => String(s.source || 'web').toLowerCase()))].sort();
+      artistsEl.innerHTML = `<div class="lib-item ${selectedArtist === '__ALL__' ? 'active' : ''}" data-src="__ALL__">All Sources (${allStreams.length})</div>` +
+        sources.map((src) => {
+          const cnt = allStreams.filter((s) => String(s.source || 'web').toLowerCase() === src).length;
+          return `<div class="lib-item ${selectedArtist.toLowerCase() === src ? 'active' : ''}" data-src="${esc(src)}">${esc(src.toUpperCase())} (${cnt})</div>`;
+        }).join('');
+      artistsEl.querySelectorAll('.lib-item[data-src]').forEach((el) => {
+        el.addEventListener('click', () => { selectedArtist = el.dataset.src; render(); });
+      });
+      albumsEl.innerHTML = `<div class="lib-item active" id="lib-add-stream-btn" style="cursor:pointer;">+ Save Web / YT URL</div>`;
+      albumsEl.querySelector('#lib-add-stream-btn')?.addEventListener('click', async () => {
+        const rawUrl = prompt('Paste YouTube, Bandcamp, Vimeo, or Web video/audio URL to save:');
+        if (!rawUrl || !rawUrl.trim()) return;
+        const trimmed = rawUrl.trim();
+        const title = prompt('Optional label/title (leave blank to use URL):', '') || trimmed;
+        const res = await lib.saveStream?.({ url: trimmed, title: title.trim() || trimmed });
+        if (res?.snapshot) { snapshot = res.snapshot; render(); }
+      });
+      tracksEl.innerHTML = filtered.length
+        ? filtered.map((st) => `
+            <div class="lib-track-row" data-stream-id="${esc(st.id)}">
+              <span class="ell" title="${esc(st.url)}">🌐 ${esc(st.title || st.url)}</span>
+              <span class="ell dim">${esc(st.artist || st.source || 'Web')}</span>
+              <span class="dim">${esc((st.source || 'WEB').toUpperCase())}</span>
+              <span class="dim">${st.duration ? fmtTime(st.duration) : '—'}</span>
+              <span class="dim">${esc((st.kind || 'video').toUpperCase())}</span>
+              <span class="dim">${st.playCount || 0}</span>
+              <span class="lib-row-actions">
+                <button data-st-act="play" title="Play Video">▶</button>
+                <button data-st-act="audio" title="Play Audio Only">♪</button>
+                <button data-st-act="queue" title="Add to Queue">+</button>
+                <button data-st-act="del" title="Remove Saved Stream">✕</button>
+              </span>
+            </div>
+          `).join('')
+        : `<div style="padding:14px;color:#9ca3af;">No saved streams yet. Click <b>☆ Save</b> in the Video Stage or <b>+ Save Web / YT URL</b> to bookmark videos, playlists &amp; Bandcamp releases.</div>`;
+      tracksEl.querySelectorAll('.lib-track-row[data-stream-id]').forEach((row) => {
+        const st = filtered.find((s) => s.id === row.dataset.streamId);
+        if (!st) return;
+        const playStream = (audioOnly = false, queueOnly = false) => {
+          lib.recordStreamPlay?.(st.id);
+          window.dispatchEvent(new CustomEvent('omnideck:send-web-url', {
+            detail: { url: st.url, audioOnly, queueOnly, switchToVideoTab: !audioOnly && !queueOnly }
+          }));
+        };
+        row.addEventListener('dblclick', () => playStream(st.kind === 'audio', false));
+        row.querySelectorAll('button[data-st-act]').forEach((btn) => {
+          btn.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            const act = btn.dataset.stAct;
+            if (act === 'play') playStream(false, false);
+            else if (act === 'audio') playStream(true, false);
+            else if (act === 'queue') playStream(st.kind === 'audio', true);
+            else if (act === 'del') {
+              const res = await lib.deleteSavedStream?.(st.id);
+              if (res?.snapshot) { snapshot = res.snapshot; render(); }
+            }
+          });
+        });
+      });
+      countsEl.textContent = `${filtered.length} saved stream(s)`;
+      updateSelectionUi();
+      return;
+    }
+
+    if (smartView === 'continue') {
+      const allCont = Array.isArray(snapshot.continueItems) ? snapshot.continueItems : [];
+      const filtered = allCont.filter((it) =>
+        !searchQuery || `${it.title || ''} ${it.artist || ''} ${it.url || ''}`.toLowerCase().includes(searchQuery)
+      );
+      artistsEl.innerHTML = `<div class="lib-item active">In Progress (${allCont.length})</div>`;
+      albumsEl.innerHTML = `<div class="lib-item active" id="lib-refresh-cont" style="cursor:pointer;">↻ Refresh</div>`;
+      albumsEl.querySelector('#lib-refresh-cont')?.addEventListener('click', () => loadSnapshot());
+      tracksEl.innerHTML = filtered.length
+        ? filtered.map((it) => {
+            const pct = it.durationSec > 0 ? Math.min(100, Math.round((it.positionSec / it.durationSec) * 100)) : 0;
+            const posLabel = `${fmtTime(it.positionSec)}${it.durationSec > 0 ? ' / ' + fmtTime(it.durationSec) : ''}`;
+            return `
+              <div class="lib-track-row" data-cont-key="${esc(it.mediaKey)}">
+                <span class="ell" title="${esc(it.url || it.mediaKey)}">⏯ ${esc(it.title || it.mediaKey)}</span>
+                <span class="ell dim">${esc(it.artist || it.source || '')}</span>
+                <span class="dim">${esc((it.source || 'local').toUpperCase())}</span>
+                <span class="dim mono">${esc(posLabel)}</span>
+                <span class="dim">${pct > 0 ? pct + '%' : '—'}</span>
+                <span></span>
+                <span class="lib-row-actions">
+                  <button data-ct-act="resume" title="Resume playback">▶</button>
+                  <button data-ct-act="clear" title="Remove from Continue">✕</button>
+                </span>
+              </div>`;
+          }).join('')
+        : `<div style="padding:14px;color:#9ca3af;">Nothing in progress yet. Videos and long tracks automatically save your position so you can resume anytime.</div>`;
+      tracksEl.querySelectorAll('.lib-track-row[data-cont-key]').forEach((row) => {
+        const it = filtered.find((x) => x.mediaKey === row.dataset.contKey);
+        if (!it) return;
+        const doResume = async () => {
+          if (/^https?:\/\//i.test(it.url || '')) {
+            window.dispatchEvent(new CustomEvent('omnideck:send-web-url', {
+              detail: { url: it.url, startSec: it.positionSec, switchToVideoTab: it.source !== 'bandcamp' }
+            }));
+          } else if (it.url || it.mediaKey) {
+            const resolved = await lib.resolveTracks?.([it.url || it.mediaKey]);
+            if (resolved?.length) {
+              resolved[0].resumeAtSec = it.positionSec;
+              dispatchResolvedTracks(resolved, 'play');
+            }
+          }
+        };
+        row.addEventListener('dblclick', doResume);
+        row.querySelectorAll('button[data-ct-act]').forEach((btn) => {
+          btn.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            if (btn.dataset.ctAct === 'resume') await doResume();
+            else {
+              const res = await lib.clearProgress?.(it.mediaKey);
+              if (res?.snapshot) { snapshot = res.snapshot; render(); }
+            }
+          });
+        });
+      });
+      countsEl.textContent = `${filtered.length} item(s) in progress`;
+      updateSelectionUi();
+      return;
+    }
 
     if (smartView === 'playlists') {
       const pls = (snapshot.playlists || []).filter((pl) =>
