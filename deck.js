@@ -10374,4 +10374,50 @@
     bridge.getAppUpdate().then(renderUpdateBadge).catch(() => {});
   })();
 
+  // --- One-time Dismissible First-Run OS Launcher Prompt ---
+  (function initLauncherPrompt() {
+    if (!bridge?.launcher?.getStatus) return;
+    setTimeout(async () => {
+      try {
+        const st = await bridge.launcher.getStatus();
+        if (!st?.ok || !st.canInstall || st.installed || st.promptDismissed) return;
+        if (document.getElementById('omnideck-launcher-prompt')) return;
+        const bar = document.createElement('div');
+        bar.id = 'omnideck-launcher-prompt';
+        bar.style.cssText = [
+          'position:fixed', 'right:16px', 'bottom:16px', 'z-index:9990',
+          'display:flex', 'align-items:center', 'gap:10px', 'flex-wrap:wrap',
+          'max-width:440px', 'padding:10px 12px', 'border-radius:10px',
+          'background:rgba(16,20,28,0.96)', 'border:1px solid rgba(29,160,195,0.45)',
+          'color:#e8edf4', 'font-size:12px', 'box-shadow:0 12px 30px rgba(0,0,0,0.5)'
+        ].join(';');
+        const msg = document.createElement('span');
+        msg.style.cssText = 'flex:1 1 200px;line-height:1.35;';
+        msg.textContent = 'Add OmniDeck Studio to your app menu with audio/video Open With support?';
+        const btnReg = document.createElement('button');
+        btnReg.type = 'button';
+        btnReg.className = 'lib-tab active';
+        btnReg.textContent = 'Register';
+        const btnLater = document.createElement('button');
+        btnLater.type = 'button';
+        btnLater.className = 'lib-btn';
+        btnLater.textContent = 'Later';
+        const close = () => { try { bar.remove(); } catch {} };
+        btnReg.addEventListener('click', async () => {
+          btnReg.disabled = true;
+          btnReg.textContent = 'Registering…';
+          const res = await bridge.launcher.install({ includeMimeTypes: true });
+          close();
+          showToast(res?.ok ? 'App launcher & Open With registered!' : `Launcher failed: ${res?.error || 'error'}`);
+        });
+        btnLater.addEventListener('click', async () => {
+          try { await bridge.launcher.dismissPrompt(); } catch {}
+          close();
+        });
+        bar.append(msg, btnReg, btnLater);
+        document.body.appendChild(bar);
+      } catch {}
+    }, 2500);
+  })();
+
 })();

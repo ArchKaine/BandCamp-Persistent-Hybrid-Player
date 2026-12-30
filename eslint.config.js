@@ -142,6 +142,7 @@ module.exports = [
   {
     files: [
       'main.js',
+      'main/**/*.js',
       'library-manager.js',
       'db-manager.js',
       'tag-engine.js',
