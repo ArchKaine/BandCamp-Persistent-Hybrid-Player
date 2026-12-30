@@ -28,6 +28,8 @@
       .od-cmdp-cat { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted, #939cad); margin-right: 8px; min-width: 68px; display: inline-block; }
       .od-cmdp-sub { font-size: 10.5px; color: var(--text-muted, #939cad); font-family: var(--font-mono, monospace); }
       .od-cmdp-foot { display: flex; justify-content: space-between; padding: 6px 12px; font-size: 10.5px; color: var(--text-muted, #939cad); background: var(--bg-elevated, #1e222b); border-top: 1px solid var(--border, rgba(255,255,255,0.08)); }
+      body.low-spec .od-cmdp-backdrop { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; background: rgba(6, 9, 14, 0.86); }
+      body.low-spec .od-cmdp-box { box-shadow: none !important; }
     `;
     document.head.appendChild(style);
   }
@@ -44,6 +46,19 @@
     const dsp = window.OmniDeckDSP;
     const dj = window.OmniDeckAutoDJ;
     const panels = window.OmniDeckPanels;
+    const perf = window.OmniDeckPerf;
+
+    if (perf) {
+      const lowOn = Boolean(perf.isLowSpec?.());
+      const perfMode = perf.getMode?.() || 'auto';
+      const hint = lowOn ? (perfMode === 'auto' ? 'ON (AUTO)' : 'ON') : 'OFF';
+      cmds.push({
+        cat: 'Performance',
+        title: 'Toggle Low-Performance / No-GPU Mode',
+        hint,
+        run: () => perf.toggle?.()
+      });
+    }
 
     // 1. Panels
     for (const p of (panels?.listPanels?.() || [])) {
@@ -65,6 +80,8 @@
       { cat: 'Playback', title: 'Toggle Theater Mode', hint: 'Shift+T', run: () => document.getElementById('theater-toggle-btn')?.click() },
       { cat: 'Playback', title: 'Toggle Lyrics', hint: isMac ? 'Cmd+Y' : 'Ctrl+Y', run: () => document.getElementById('lyrics-toggle-btn')?.click() },
       { cat: 'Playback', title: 'Toggle Analysis Mode', hint: 'Shift+A', run: () => document.getElementById('analysis-toggle-btn')?.click() },
+      { cat: 'Playback', title: 'Stop After Current Track', hint: '⏹1', run: () => document.getElementById('dsp-stop-after-btn')?.click() },
+      { cat: 'Playback', title: 'Cycle Sleep Timer', hint: '🌙', run: () => document.getElementById('dsp-sleep-btn')?.click() },
       { cat: 'projectM', title: 'projectM: Launch / Close', hint: isMac ? 'Option+V' : 'Alt+V', run: () => window.deckBridge?.toggleProjectM?.() },
       { cat: 'projectM', title: 'projectM: Next Preset (Soft Blend)', hint: 'N', run: () => window.deckBridge?.sendProjectMCommand?.({ cmd: 'next', hardCut: false }) },
       { cat: 'projectM', title: 'projectM: Hard Cut to Next Preset', hint: 'H', run: () => window.deckBridge?.sendProjectMCommand?.({ cmd: 'next', hardCut: true }) },
@@ -167,6 +184,7 @@
 
   function ensureModal() {
     if (backdrop) return;
+    document.querySelectorAll('.od-cmdp-backdrop').forEach((n) => n.remove());
     injectStyles();
     const isMac = window.deckBridge?.platform === 'darwin';
     backdrop = document.createElement('div');
@@ -277,6 +295,7 @@
   if (window.__odCmdPaletteKeyHandler) {
     window.removeEventListener('keydown', window.__odCmdPaletteKeyHandler, true);
   }
+  document.querySelectorAll('.od-cmdp-backdrop').forEach((n) => n.remove());
   window.__odCmdPaletteKeyHandler = onKeydown;
   window.addEventListener('keydown', onKeydown, true);
   window.OmniDeckCommandPalette = { open: openPalette, close: closePalette };

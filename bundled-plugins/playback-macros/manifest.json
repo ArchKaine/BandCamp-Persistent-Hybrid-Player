@@ -1,9 +1,9 @@
 {
   "id": "playback-macros",
-  "name": "Playback Macros & Sleep",
-  "version": "1.0.0",
-  "description": "Stop After Current Track and Sleep Timer with smooth 30-second volume fade-out.",
-  "author": "OmniDeck Wave 2",
+  "name": "Playback Macros & Sleep Timer",
+  "version": "1.1.0",
+  "description": "Stop After Current Track toggle and smooth fade-out sleep timer (5m/15m/30m/45m/60m/Fade 5s).",
+  "author": "OmniDeck Starter Pack",
   "main": "index.js",
   "style": "style.css",
   "panels": [

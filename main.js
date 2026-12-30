@@ -95,6 +95,7 @@ const DEFAULT_SETTINGS = {
   preventSuspend: true,
   notifyOnTrackChange: true,
   globalShortcutsEnabled: true,
+  disableHardwareAcceleration: false,
   projectmBin: '',
   projectmArgs: [],
   shortcuts: {
@@ -117,6 +118,77 @@ const DEFAULT_WINDOW_STATE = {
 const SHADE_HEIGHT = 72;
 const DECK_MIN_WIDTH = 480;
 const DECK_MIN_EXPANDED_HEIGHT = 270;
+
+const CLI_LOW_SPEC = process.argv.includes('--low-spec') || process.argv.includes('--eco');
+const CLI_DISABLE_GPU = process.argv.includes('--disable-gpu');
+let earlyDisableHwAccel = false;
+try {
+  if (fs.existsSync(SETTINGS_PATH)) {
+    const rawEarly = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8'));
+    if (rawEarly && rawEarly.disableHardwareAcceleration === true) earlyDisableHwAccel = true;
+  }
+} catch {}
+const EARLY_DISABLE_HW_ACCEL = Boolean(earlyDisableHwAccel || CLI_DISABLE_GPU);
+if (EARLY_DISABLE_HW_ACCEL) {
+  app.disableHardwareAcceleration();
+}
+
+function evaluateGpuStatus(featureStatus, basicInfo, opts = {}) {
+  const disableHw = Boolean(opts.disableHardwareAcceleration);
+  const forcedCli = Boolean(opts.forcedCliLowSpec);
+  const swRe = /swiftshader|llvmpipe|softpipe|lavapipe|microsoft basic render|vmware|virtualbox|bochs|qxl|virtio/i;
+  let softwareRendering = disableHw;
+  let reason = disableHw ? 'Hardware acceleration disabled' : '';
+  let deviceDesc = '';
+
+  const fsObj = featureStatus && typeof featureStatus === 'object' ? featureStatus : null;
+  if (!softwareRendering && fsObj) {
+    const comp = String(fsObj.gpu_compositing || '');
+    const c2d = String(fsObj['2d_canvas'] || '');
+    const webgl = String(fsObj.webgl || '');
+    if (comp && !/^enabled/i.test(comp)) {
+      softwareRendering = true;
+      reason = `GPU compositing ${comp}`;
+    } else if (/^(?:unavailable|disabled|software)/i.test(c2d) || /^(?:unavailable|disabled|software)/i.test(webgl)) {
+      softwareRendering = true;
+      reason = `2D/WebGL software fallback (${c2d || webgl})`;
+    }
+  }
+
+  const devices = Array.isArray(basicInfo?.gpuDevice) ? basicInfo.gpuDevice : null;
+  if (devices) {
+    const active = devices.find((d) => d && d.active) || devices[0] || null;
+    if (active) {
+      deviceDesc = [active.driverVendor, active.driverVersion, active.description, active.deviceString]
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+    }
+    const allBlob = devices.map((d) => JSON.stringify(d || {})).join(' ');
+    if (!softwareRendering && (swRe.test(allBlob) || (devices.length === 0 && process.platform !== 'darwin'))) {
+      softwareRendering = true;
+      reason = devices.length === 0 ? 'No hardware GPU device detected' : `Software GPU renderer (${deviceDesc || 'software'})`;
+    }
+  }
+
+  const summary = softwareRendering
+    ? (reason || 'Software / No GPU')
+    : (deviceDesc ? `Hardware GPU (${deviceDesc.slice(0, 64)})` : 'Hardware GPU');
+
+  return {
+    hardwareAccelerated: !softwareRendering,
+    softwareRendering,
+    reason,
+    summary,
+    disableHardwareAcceleration: disableHw,
+    forcedCliLowSpec: forcedCli
+  };
+}
+
+let gpuStatus = evaluateGpuStatus(null, null, {
+  disableHardwareAcceleration: EARLY_DISABLE_HW_ACCEL,
+  forcedCliLowSpec: CLI_LOW_SPEC
+});
 
 // Must be called BEFORE app.whenReady()
 protocol.registerSchemesAsPrivileged([
@@ -607,6 +679,7 @@ function loadSettings() {
     if (typeof parsed.preventSuspend === 'boolean') base.preventSuspend = parsed.preventSuspend;
     if (typeof parsed.notifyOnTrackChange === 'boolean') base.notifyOnTrackChange = parsed.notifyOnTrackChange;
     if (typeof parsed.globalShortcutsEnabled === 'boolean') base.globalShortcutsEnabled = parsed.globalShortcutsEnabled;
+    if (typeof parsed.disableHardwareAcceleration === 'boolean') base.disableHardwareAcceleration = parsed.disableHardwareAcceleration;
     if (typeof parsed.projectmBin === 'string') base.projectmBin = parsed.projectmBin.trim();
     else migrated = true;
     if (Array.isArray(parsed.projectmArgs)) {
@@ -4106,9 +4179,11 @@ function registerIpc() {
     store,
     settings,
     deckPrefs: windowState.deck,
+    gpuStatus,
     projectm: getProjectMStatus(),
     scriptVersion: resolveUserscriptInfo()?.version || '1.6.1'
   }));
+  ipcMain.handle('deck:get-gpu-status', () => gpuStatus);
 
   ipcMain.on('deck:minimize', () => {
     if (deckWindow && !deckWindow.isDestroyed()) deckWindow.minimize();
@@ -4675,6 +4750,9 @@ ipcMain.handle('deck:get-app-update', () => {
         settings.globalShortcutsEnabled = patch.globalShortcutsEnabled;
         registerGlobalShortcuts();
       }
+      if (typeof patch.disableHardwareAcceleration === 'boolean') {
+        settings.disableHardwareAcceleration = patch.disableHardwareAcceleration;
+      }
       if (patch.shortcuts && typeof patch.shortcuts === 'object') {
         settings.shortcuts = { ...(settings.shortcuts || {}) };
         for (const [act, acc] of Object.entries(patch.shortcuts)) {
@@ -4684,6 +4762,9 @@ ipcMain.handle('deck:get-app-update', () => {
       }
       saveSettings();
       updateTrayMenu();
+      if (deckWindow && !deckWindow.isDestroyed()) {
+        deckWindow.webContents.send('deck:settings-changed', settings);
+      }
     }
     return settings;
   });
@@ -4695,7 +4776,8 @@ ipcMain.handle('deck:get-app-update', () => {
     getDialogParent,
     getDeckWindow: () => deckWindow,
     isShaded: () => Boolean(windowState && windowState.deck && windowState.deck.shaded),
-    releaseLocalFileHandles
+    releaseLocalFileHandles,
+    getGpuStatus: () => gpuStatus
   });
   activeLibraryManager = libraryManager;
   libraryManager.registerIpc();
@@ -5509,6 +5591,26 @@ if (gotSingleLock) {
     loadLocalFileMaps();
     loadSettings();
     loadWindowState();
+    try {
+      const feat = typeof app.getGPUFeatureStatus === 'function' ? app.getGPUFeatureStatus() : null;
+      gpuStatus = evaluateGpuStatus(feat, null, {
+        disableHardwareAcceleration: EARLY_DISABLE_HW_ACCEL,
+        forcedCliLowSpec: CLI_LOW_SPEC
+      });
+      if (typeof app.getGPUInfo === 'function') {
+        app.getGPUInfo('basic').then((info) => {
+          const next = evaluateGpuStatus(feat, info, {
+            disableHardwareAcceleration: EARLY_DISABLE_HW_ACCEL,
+            forcedCliLowSpec: CLI_LOW_SPEC
+          });
+          const changed = next.softwareRendering !== gpuStatus.softwareRendering || next.summary !== gpuStatus.summary;
+          gpuStatus = next;
+          if (changed && deckWindow && !deckWindow.isDestroyed()) {
+            deckWindow.webContents.send('deck:gpu-status-changed', gpuStatus);
+          }
+        }).catch(() => {});
+      }
+    } catch {}
     registerLocalAudioProtocol();
     installBandcampCorsBypass();
     registerIpc();

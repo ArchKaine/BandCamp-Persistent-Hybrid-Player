@@ -64,6 +64,16 @@
     return maxAbs;
   }
 
+  function estimateSamplePeak(buf) {
+    let maxAbs = 0;
+    const n = buf.length;
+    for (let i = 0; i < n; i++) {
+      const a = Math.abs(buf[i]);
+      if (a > maxAbs) maxAbs = a;
+    }
+    return maxAbs;
+  }
+
   const linToDb = (x) => (x > 1e-6 ? 20 * Math.log10(x) : -96);
   const dbToPct = (db) => Math.max(0, Math.min(100, ((db + 48) / 48) * 100));
 
@@ -124,6 +134,8 @@
     let bufL = null;
     let bufR = null;
     let rafId = 0;
+    let timerId = 0;
+    let destroyed = false;
 
     function syncBypassBtn() {
       const byp = Boolean(window.OmniDeckDSP?.getMasterBypass?.());
@@ -175,14 +187,29 @@
     let prevFrameAt = 0;
     let lastTextAt = 0;
 
+    function scheduleNext() {
+      if (destroyed) return;
+      if (window.OmniDeckPerf?.isLowSpec?.()) {
+        timerId = setTimeout(() => {
+          timerId = 0;
+          if (!destroyed) rafId = requestAnimationFrame(tick);
+        }, 100);
+      } else {
+        rafId = requestAnimationFrame(tick);
+      }
+    }
+
     function tick(nowTs) {
-      rafId = requestAnimationFrame(tick);
-      if (document.hidden) {
+      rafId = 0;
+      if (destroyed) return;
+      if (document.hidden || !container.isConnected) {
         prevFrameAt = 0;
+        scheduleNext();
         return;
       }
+      const lowSpec = Boolean(window.OmniDeckPerf?.isLowSpec?.());
       const now = nowTs || performance.now();
-      const dt = prevFrameAt ? Math.min(50, Math.max(4, now - prevFrameAt)) : 16.667;
+      const dt = prevFrameAt ? Math.min(lowSpec ? 140 : 50, Math.max(4, now - prevFrameAt)) : 16.667;
       prevFrameAt = now;
       const holdDrop = dt * 0.0072;
 
@@ -197,8 +224,9 @@
         aL.getFloatTimeDomainData(bufL);
         aR.getFloatTimeDomainData(bufR);
 
-        const tpL = linToDb(estimateTruePeak(bufL));
-        const tpR = linToDb(estimateTruePeak(bufR));
+        const peakFn = lowSpec ? estimateSamplePeak : estimateTruePeak;
+        const tpL = linToDb(peakFn(bufL));
+        const tpR = linToDb(peakFn(bufR));
         const frameMax = Math.max(tpL, tpR);
 
         if (tpL > holdL) holdL = tpL;
@@ -223,7 +251,7 @@
         const grPct = Math.min(100, (Math.abs(gr) / 18) * 100);
         grFill.style.clipPath = `inset(0 0 0 ${100 - grPct}%)`;
 
-        if (now - lastTextAt >= 100) {
+        if (now - lastTextAt >= (lowSpec ? 200 : 100)) {
           lastTextAt = now;
           lVal.textContent = tpL <= -90 ? '-∞ dBTP' : `${tpL.toFixed(1)} dBTP`;
           rVal.textContent = tpR <= -90 ? '-∞ dBTP' : `${tpR.toFixed(1)} dBTP`;
@@ -235,12 +263,15 @@
           peakCard.classList.toggle('clip', maxTp > -0.1);
         }
       }
+      scheduleNext();
     }
 
     rafId = requestAnimationFrame(tick);
 
     container.__tpmCleanup = () => {
-      if (rafId) cancelAnimationFrame(rafId);
+      destroyed = true;
+      if (timerId) { clearTimeout(timerId); timerId = 0; }
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
       window.removeEventListener('omnideck:dsp-updated', onDspUpdate);
     };
   }

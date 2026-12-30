@@ -1,8 +1,18 @@
 (() => {
   'use strict';
 
+  if (typeof window.__odPlaybackMacrosReset === 'function') {
+    try { window.__odPlaybackMacrosReset(); } catch {}
+  }
+
   function getAudio() { return window.OmniDeckDSP?.getAudio?.() || document.querySelector('audio'); }
   function getVolSlider() { return document.getElementById('vol') || document.getElementById('shade-vol'); }
+  function getHostStopBtn() { return document.getElementById('dsp-stop-after-btn'); }
+
+  function getCurrentVol() {
+    const sl = getVolSlider();
+    return sl ? Number(sl.value) : (getAudio()?.volume ?? 0.85);
+  }
 
   function setDeckVolume(v) {
     const clamped = Math.max(0, Math.min(1, v));
@@ -16,6 +26,106 @@
     }
   }
 
+  function pauseDeckCleanly() {
+    const a = getAudio();
+    if (!a || a.paused) return;
+    const playBtn = document.getElementById('play-btn');
+    if (playBtn) {
+      playBtn.click();
+      if (!a.paused) {
+        try { a.pause(); } catch {}
+      }
+    } else {
+      try { a.pause(); } catch {}
+    }
+  }
+
+  // Persistent module-level sleep timer state so closing/switching panels preserves active countdowns
+  let sleepEndAt = 0;
+  let sleepFadeMs = 30000;
+  let origVol = null;
+  let sleepTimerId = 0;
+  let statusMessage = 'No active timer.';
+  let restoreTimerId = 0;
+  const uiListeners = new Set();
+
+  function notifyUi() {
+    for (const fn of uiListeners) {
+      try { fn(); } catch {}
+    }
+  }
+
+  function ensureSleepTick() {
+    if (sleepTimerId) return;
+    sleepTimerId = setInterval(() => {
+      if (sleepEndAt <= 0) {
+        clearInterval(sleepTimerId);
+        sleepTimerId = 0;
+        return;
+      }
+      const remMs = sleepEndAt - Date.now();
+      if (remMs <= 0) {
+        pauseDeckCleanly();
+        const saved = origVol;
+        sleepEndAt = 0;
+        origVol = null;
+        clearInterval(sleepTimerId);
+        sleepTimerId = 0;
+        statusMessage = 'Sleep timer finished — playback paused.';
+        if (saved !== null) {
+          clearTimeout(restoreTimerId);
+          restoreTimerId = setTimeout(() => {
+            restoreTimerId = 0;
+            setDeckVolume(saved);
+          }, 400);
+        }
+        notifyUi();
+      } else {
+        const secs = Math.ceil(remMs / 1000);
+        const m = Math.floor(secs / 60);
+        const s = String(secs % 60).padStart(2, '0');
+        const fading = remMs <= sleepFadeMs;
+        statusMessage = `Sleeping in ${m}:${s}${fading ? ' (fading…)' : ''}`;
+        if (fading && origVol !== null && sleepFadeMs > 0) {
+          setDeckVolume(origVol * (remMs / sleepFadeMs));
+        }
+        notifyUi();
+      }
+    }, 250);
+  }
+
+  function armSleep(durationMs, fadeMs = 30000, label = '') {
+    clearTimeout(restoreTimerId);
+    restoreTimerId = 0;
+    if (origVol === null) origVol = getCurrentVol();
+    sleepFadeMs = Math.max(1000, Math.min(fadeMs, durationMs));
+    sleepEndAt = Date.now() + durationMs;
+    const totalSecs = Math.ceil(durationMs / 1000);
+    const m = Math.floor(totalSecs / 60);
+    const s = String(totalSecs % 60).padStart(2, '0');
+    statusMessage = label || `Sleep timer armed: ${m}:${s} remaining`;
+    ensureSleepTick();
+    notifyUi();
+  }
+
+  function clearSleep(restoreVol) {
+    if (sleepTimerId) { clearInterval(sleepTimerId); sleepTimerId = 0; }
+    clearTimeout(restoreTimerId);
+    restoreTimerId = 0;
+    const saved = origVol;
+    const wasActive = sleepEndAt > 0;
+    sleepEndAt = 0;
+    origVol = null;
+    statusMessage = 'No active timer.';
+    if (restoreVol && wasActive && saved !== null) setDeckVolume(saved);
+    notifyUi();
+  }
+
+  window.__odPlaybackMacrosReset = () => {
+    clearSleep(true);
+    uiListeners.clear();
+  };
+
   function mount(container) {
     container.innerHTML = `
       <div class="pm-root">
@@ -24,10 +134,12 @@
         </div>
         <div class="pm-sec">Sleep Timer (30s smooth fade-out)</div>
         <div class="pm-row">
+          <button class="pm-btn" data-min="5">5m</button>
           <button class="pm-btn" data-min="15">15m</button>
           <button class="pm-btn" data-min="30">30m</button>
           <button class="pm-btn" data-min="45">45m</button>
           <button class="pm-btn" data-min="60">60m</button>
+          <button class="pm-btn" id="pm-fade-now" title="Smoothly fade out over 5 seconds and pause">Fade &amp; Pause (5s)</button>
           <button class="pm-btn" id="pm-cancel" disabled>Cancel</button>
         </div>
         <div class="pm-status" id="pm-status">No active timer.</div>
@@ -35,90 +147,101 @@
     `;
 
     const stopBtn = container.querySelector('#pm-stop-after');
+    const fadeNowBtn = container.querySelector('#pm-fade-now');
     const cancelBtn = container.querySelector('#pm-cancel');
     const statusEl = container.querySelector('#pm-status');
 
-    let stopAfter = false;
-    let sleepEndAt = 0;
-    let origVol = null;
-    let timerId = 0;
+    let fallbackStopAfter = false;
+    let fallbackTimerId = 0;
     let lastSrc = '';
 
+    function isHostStopActive() {
+      const hostBtn = getHostStopBtn();
+      return hostBtn ? hostBtn.classList.contains('active') : fallbackStopAfter;
+    }
+
     function updateStopUi() {
-      stopBtn.textContent = `⏹ Stop After Current Track: ${stopAfter ? 'ON' : 'OFF'}`;
-      stopBtn.classList.toggle('active', stopAfter);
+      const on = isHostStopActive();
+      stopBtn.textContent = `⏹ Stop After Current Track: ${on ? 'ON' : 'OFF'}`;
+      stopBtn.classList.toggle('active', on);
+    }
+
+    function syncUi() {
+      if (!container.isConnected) return;
+      updateStopUi();
+      cancelBtn.disabled = sleepEndAt <= 0;
+      statusEl.textContent = statusMessage;
     }
 
     stopBtn.addEventListener('click', () => {
-      stopAfter = !stopAfter;
-      const a = getAudio();
-      lastSrc = a?.currentSrc || a?.src || '';
-      updateStopUi();
+      const hostBtn = getHostStopBtn();
+      if (hostBtn) {
+        hostBtn.click();
+        updateStopUi();
+      } else {
+        fallbackStopAfter = !fallbackStopAfter;
+        const a = getAudio();
+        lastSrc = a?.currentSrc || a?.src || '';
+        updateStopUi();
+        if (fallbackStopAfter && !fallbackTimerId) {
+          fallbackTimerId = setInterval(() => {
+            if (!fallbackStopAfter) {
+              clearInterval(fallbackTimerId);
+              fallbackTimerId = 0;
+              return;
+            }
+            const aud = getAudio();
+            if (!aud) return;
+            const curSrc = aud.currentSrc || aud.src || '';
+            if ((lastSrc && curSrc && curSrc !== lastSrc) || aud.ended) {
+              pauseDeckCleanly();
+              fallbackStopAfter = false;
+              clearInterval(fallbackTimerId);
+              fallbackTimerId = 0;
+              statusMessage = 'Stopped at track boundary.';
+              syncUi();
+            }
+            lastSrc = curSrc;
+          }, 350);
+        }
+      }
     });
-
-    function clearSleep(restoreVol) {
-      sleepEndAt = 0;
-      cancelBtn.disabled = true;
-      statusEl.textContent = 'No active timer.';
-      if (restoreVol && origVol !== null) setDeckVolume(origVol);
-      origVol = null;
-    }
 
     container.querySelectorAll('[data-min]').forEach((b) => {
       b.addEventListener('click', () => {
         const mins = Number(b.dataset.min);
-        const sl = getVolSlider();
-        origVol = sl ? Number(sl.value) : (getAudio()?.volume ?? 0.85);
-        sleepEndAt = Date.now() + mins * 60 * 1000;
-        cancelBtn.disabled = false;
-        statusEl.textContent = `Sleep timer armed: ${mins}:00 remaining`;
+        armSleep(mins * 60 * 1000, 30000, `Sleep timer armed: ${mins}:00 remaining`);
       });
+    });
+
+    fadeNowBtn.addEventListener('click', () => {
+      armSleep(5000, 5000, 'Fading out (5s)…');
     });
 
     cancelBtn.addEventListener('click', () => clearSleep(true));
 
-    timerId = setInterval(() => {
-      const a = getAudio();
-      if (stopAfter && a) {
-        const curSrc = a.currentSrc || a.src || '';
-        if (lastSrc && curSrc && curSrc !== lastSrc) {
-          a.pause();
-          stopAfter = false;
-          updateStopUi();
-          statusEl.textContent = 'Stopped at track boundary.';
-        } else if (a.ended) {
-          a.pause();
-          stopAfter = false;
-          updateStopUi();
-        }
-        lastSrc = curSrc;
-      }
+    const hostStopBtn = getHostStopBtn();
+    let stopMo = null;
+    if (hostStopBtn && typeof MutationObserver === 'function') {
+      stopMo = new MutationObserver(() => updateStopUi());
+      stopMo.observe(hostStopBtn, { attributes: true, attributeFilter: ['class'] });
+    }
 
-      if (sleepEndAt > 0) {
-        const remMs = sleepEndAt - Date.now();
-        if (remMs <= 0) {
-          if (a) a.pause();
-          const saved = origVol;
-          clearSleep(false);
-          if (saved !== null) setTimeout(() => setDeckVolume(saved), 400);
-          statusEl.textContent = 'Sleep timer finished — playback paused.';
-        } else {
-          const secs = Math.ceil(remMs / 1000);
-          const m = Math.floor(secs / 60);
-          const s = String(secs % 60).padStart(2, '0');
-          statusEl.textContent = `Sleeping in ${m}:${s}${secs <= 30 ? ' (fading…)' : ''}`;
-          if (remMs <= 30000 && origVol !== null) {
-            setDeckVolume(origVol * (remMs / 30000));
-          }
-        }
-      }
-    }, 350);
+    uiListeners.add(syncUi);
+    syncUi();
 
-    container.__pmStop = () => clearInterval(timerId);
+    container.__pmStop = () => {
+      uiListeners.delete(syncUi);
+      if (stopMo) { try { stopMo.disconnect(); } catch {} stopMo = null; }
+      if (fallbackTimerId) { clearInterval(fallbackTimerId); fallbackTimerId = 0; }
+    };
   }
 
   function unmount(container) {
-    if (typeof container.__pmStop === 'function') container.__pmStop();
+    if (container && typeof container.__pmStop === 'function') {
+      container.__pmStop();
+      delete container.__pmStop;
+    }
   }
 
   window.OmniDeckPanels?.registerPanel?.({ id: 'playback-macros', label: 'Macros & Sleep', pref: 'compact', mount, unmount });

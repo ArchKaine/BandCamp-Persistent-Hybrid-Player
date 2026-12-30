@@ -243,16 +243,47 @@
     let bcFavOnly = false;
     let bcCycleTimer = null;
     let bcRafId = 0;
+    let bcTimerId = 0;
+    let bcAllowLowSpecOverride = false;
     let bcResizeObs = null;
+
+    function isLowSpecPaused() {
+      return Boolean(window.OmniDeckPerf?.isLowSpec?.() && !bcAllowLowSpecOverride);
+    }
+
+    function showLowSpecPauseOverlay() {
+      const msgEl = el('#mds-bc-msg');
+      if (!msgEl) return;
+      msgEl.hidden = false;
+      msgEl.style.pointerEvents = 'auto';
+      msgEl.innerHTML = `
+        <div style="display:flex;flex-direction:column;align-items:center;gap:8px;max-width:340px;">
+          <div><strong>Embedded WebGL2 MilkDrop paused</strong><br><span style="opacity:0.8;font-size:11px;">Low-Performance / No-GPU Mode is active to keep the UI responsive.</span></div>
+          <button class="mds-btn on" id="mds-bc-force" type="button">Run Anyway (Low-Res · 15 FPS)</button>
+        </div>
+      `;
+      msgEl.querySelector('#mds-bc-force')?.addEventListener('click', () => {
+        bcAllowLowSpecOverride = true;
+        msgEl.style.pointerEvents = 'none';
+        msgEl.hidden = true;
+        syncBcCanvasSize();
+        startBcLoop();
+      });
+    }
 
     function syncBcCanvasSize() {
       const stage = el('#mds-bc-stage');
       const canvas = el('#mds-bc-canvas');
       if (!stage || !canvas) return { w: 640, h: 360 };
       const r = stage.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-      const w = Math.max(160, Math.round(r.width * dpr));
-      const h = Math.max(120, Math.round(r.height * dpr));
+      const lowSpec = Boolean(window.OmniDeckPerf?.isLowSpec?.());
+      const dpr = lowSpec ? 0.75 : Math.min(window.devicePixelRatio || 1, 1.5);
+      let w = Math.max(160, Math.round(r.width * dpr));
+      let h = Math.max(120, Math.round(r.height * dpr));
+      if (lowSpec) {
+        w = Math.min(480, w);
+        h = Math.min(270, h);
+      }
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
@@ -293,10 +324,11 @@
         const msgEl = el('#mds-bc-msg');
         try {
           bcViz.loadPreset(bcPresetsMap[key], blendSec);
-          if (msgEl) msgEl.hidden = true;
+          if (msgEl) { msgEl.style.pointerEvents = 'none'; msgEl.hidden = true; }
         } catch (err) {
           console.warn('[MilkDrop] loadPreset failed:', key, err);
           if (msgEl) {
+            msgEl.style.pointerEvents = 'none';
             msgEl.hidden = false;
             msgEl.textContent = `Preset load error (${key}): ${err?.message || err}`;
           }
@@ -335,9 +367,9 @@
 
     function resetBcCycleTimer() {
       if (bcCycleTimer) { clearInterval(bcCycleTimer); bcCycleTimer = null; }
-      if (bcCycleSec > 0 && activeTab === 'embedded' && !destroyed) {
+      if (bcCycleSec > 0 && activeTab === 'embedded' && !destroyed && !isLowSpecPaused()) {
         bcCycleTimer = setInterval(() => {
-          if (!bcLocked && activeTab === 'embedded' && bcViz) nextBcPreset(2.8);
+          if (!bcLocked && activeTab === 'embedded' && bcViz && !isLowSpecPaused()) nextBcPreset(2.8);
         }, bcCycleSec * 1000);
       }
     }
@@ -362,35 +394,42 @@
 
     async function ensureBcVisualizer() {
       if (destroyed || activeTab !== 'embedded') return false;
+      if (isLowSpecPaused()) {
+        showLowSpecPauseOverlay();
+        return false;
+      }
       const ctx = window.OmniDeckDSP?.getAudioContext?.();
       const srcNode = window.OmniDeckDSP?.getPostDspNode?.() || window.OmniDeckDSP?.getAnalysers?.()?.mono;
       const msgEl = el('#mds-bc-msg');
       if (!ctx || !srcNode) {
         if (msgEl) {
+          msgEl.style.pointerEvents = 'none';
           msgEl.hidden = false;
           msgEl.textContent = 'Press Play to activate audio and start Embedded MilkDrop…';
         }
         return false;
       }
       if (bcViz && bcAudioCtxRef === ctx) {
-        if (msgEl) msgEl.hidden = true;
+        if (msgEl) { msgEl.style.pointerEvents = 'none'; msgEl.hidden = true; }
         return true;
       }
       if (msgEl) {
+        msgEl.style.pointerEvents = 'none';
         msgEl.hidden = false;
         msgEl.textContent = 'Loading WebGL2 MilkDrop engine…';
       }
       try {
         const { bc, presets, extraImages } = await ensureButterchurnLoaded();
-        if (destroyed) return false;
+        if (destroyed || isLowSpecPaused()) return false;
         bcPresetsMap = presets;
         bcPresetKeys = Object.keys(presets).sort((a, b) => a.localeCompare(b));
         const { w, h } = syncBcCanvasSize();
         const canvas = el('#mds-bc-canvas');
+        const lowSpec = Boolean(window.OmniDeckPerf?.isLowSpec?.());
         bcViz = bc.createVisualizer(ctx, canvas, {
           width: w,
           height: h,
-          pixelRatio: Math.min(window.devicePixelRatio || 1, 1.5),
+          pixelRatio: lowSpec ? 0.75 : Math.min(window.devicePixelRatio || 1, 1.5),
           textureRatio: 1
         });
         if (extraImages && typeof bcViz.loadExtraImages === 'function') {
@@ -398,13 +437,14 @@
         }
         bcViz.connectAudio(srcNode);
         bcAudioCtxRef = ctx;
-        if (msgEl) msgEl.hidden = true;
+        if (msgEl) { msgEl.style.pointerEvents = 'none'; msgEl.hidden = true; }
         if (!bcCurrentKey) nextBcPreset(0);
         else loadBcPreset(bcCurrentKey, 0, false);
         resetBcCycleTimer();
         return true;
       } catch (err) {
         if (msgEl) {
+          msgEl.style.pointerEvents = 'none';
           msgEl.hidden = false;
           msgEl.textContent = `Embedded MilkDrop unavailable: ${err?.message || err}`;
         }
@@ -413,9 +453,25 @@
     }
 
     let bcInitAttemptAt = 0;
+    function scheduleNextBcFrame() {
+      if (destroyed || activeTab !== 'embedded' || isLowSpecPaused()) return;
+      if (window.OmniDeckPerf?.isLowSpec?.()) {
+        bcTimerId = setTimeout(() => {
+          bcTimerId = 0;
+          if (!destroyed && activeTab === 'embedded' && !isLowSpecPaused()) {
+            bcRafId = requestAnimationFrame(bcRenderLoop);
+          }
+        }, 66);
+      } else {
+        bcRafId = requestAnimationFrame(bcRenderLoop);
+      }
+    }
+
     function bcRenderLoop() {
-      if (destroyed || activeTab !== 'embedded') {
-        bcRafId = 0;
+      bcRafId = 0;
+      if (destroyed || activeTab !== 'embedded') return;
+      if (isLowSpecPaused()) {
+        showLowSpecPauseOverlay();
         return;
       }
       if (!document.hidden) {
@@ -429,17 +485,24 @@
           }
         }
       }
-      bcRafId = requestAnimationFrame(bcRenderLoop);
+      scheduleNextBcFrame();
     }
 
     function startBcLoop() {
-      if (!bcRafId && activeTab === 'embedded' && !destroyed) {
+      if (destroyed || activeTab !== 'embedded') return;
+      if (isLowSpecPaused()) {
+        stopBcLoop();
+        showLowSpecPauseOverlay();
+        return;
+      }
+      if (!bcRafId && !bcTimerId) {
         bcRafId = requestAnimationFrame(bcRenderLoop);
       }
       resetBcCycleTimer();
     }
 
     function stopBcLoop() {
+      if (bcTimerId) { clearTimeout(bcTimerId); bcTimerId = 0; }
       if (bcRafId) { cancelAnimationFrame(bcRafId); bcRafId = 0; }
       if (bcCycleTimer) { clearInterval(bcCycleTimer); bcCycleTimer = null; }
     }
@@ -668,13 +731,35 @@
       });
     });
 
-    // Pre-populate MilkDrop preset list even before playback initializes AudioContext
-    ensureButterchurnLoaded().then(({ presets }) => {
+    const onPerfChanged = () => {
       if (destroyed) return;
-      bcPresetsMap = presets;
-      bcPresetKeys = Object.keys(presets).sort((a, b) => a.localeCompare(b));
-      if (!el('#mds-bc-drawer').hidden) renderBcList();
-    }).catch(() => {});
+      if (!window.OmniDeckPerf?.isLowSpec?.()) {
+        bcAllowLowSpecOverride = false;
+        const msgEl = el('#mds-bc-msg');
+        if (msgEl && bcViz) { msgEl.style.pointerEvents = 'none'; msgEl.hidden = true; }
+      }
+      if (activeTab === 'embedded') {
+        syncBcCanvasSize();
+        if (isLowSpecPaused()) {
+          stopBcLoop();
+          showLowSpecPauseOverlay();
+        } else {
+          stopBcLoop();
+          startBcLoop();
+        }
+      }
+    };
+    window.addEventListener('omnideck:perf-mode-changed', onPerfChanged);
+
+    // Pre-populate MilkDrop preset list even before playback initializes AudioContext
+    if (!isLowSpecPaused()) {
+      ensureButterchurnLoaded().then(({ presets }) => {
+        if (destroyed) return;
+        bcPresetsMap = presets;
+        bcPresetKeys = Object.keys(presets).sort((a, b) => a.localeCompare(b));
+        if (!el('#mds-bc-drawer').hidden) renderBcList();
+      }).catch(() => {});
+    }
 
     // Kick off default embedded mode
     updateBcControlsUi();
@@ -684,6 +769,7 @@
     container.__mdsCleanup = () => {
       destroyed = true;
       stopBcLoop();
+      window.removeEventListener('omnideck:perf-mode-changed', onPerfChanged);
       if (bcResizeObs) { try { bcResizeObs.disconnect(); } catch {} }
       if (typeof offPmStatus === 'function') offPmStatus();
       if (typeof offPmState === 'function') offPmState();

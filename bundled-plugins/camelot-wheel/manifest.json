@@ -1,8 +1,8 @@
 {
   "id": "camelot-wheel",
   "name": "Camelot Wheel",
-  "version": "1.0.0",
-  "description": "Click any Camelot key to find harmonically compatible tracks (\u00b11 step + relative major/minor).",
+  "version": "1.1.0",
+  "description": "Click any Camelot key to find harmonically compatible tracks (±1 step + relative major/minor).",
   "author": "OmniDeck Starter Pack",
   "main": "index.js",
   "style": "style.css",

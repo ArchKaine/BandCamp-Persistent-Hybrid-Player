@@ -1,8 +1,8 @@
 {
   "id": "rig-profiles",
   "name": "Rig Profile Switcher",
-  "version": "1.0.0",
-  "description": "1-click output rig presets (Speakers, Headphones, Flat Bypass, plus custom saved rigs) wired to OmniDeckDSP.",
+  "version": "1.1.0",
+  "description": "1-click output rig presets (De-Fizz, Crossfeed, Mono, Balance, Convolver, EQ Preset, and Master Bypass) wired to OmniDeckDSP.",
   "author": "OmniDeck Starter Pack",
   "main": "index.js",
   "style": "style.css",

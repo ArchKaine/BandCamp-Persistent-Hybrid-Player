@@ -64,7 +64,7 @@
       if (['off', 'auto', 'on'].includes(profile.deFizzMode)) {
         dsp.setModule?.('deFizzMode', profile.deFizzMode);
       }
-      if (typeof profile.convolverEnabled === 'boolean') {
+      if (typeof profile.convolverEnabled === 'boolean' && (profile.convolverEnabled === false || dsp.getState()?.convolver?.loaded)) {
         dsp.setModule?.('convolverEnabled', profile.convolverEnabled);
       }
       if (Number.isFinite(Number(profile.convolverMix))) {
@@ -138,8 +138,10 @@
     `;
 
     const el = (sel) => container.querySelector(sel);
+    let renderSeq = 0;
 
     async function render() {
+      const seq = ++renderSeq;
       const store = loadStore();
       const autoBtn = el('#ddsp-auto-btn');
       if (autoBtn) {
@@ -162,7 +164,9 @@
         }
       } catch {}
 
+      if (seq !== renderSeq || !container.isConnected) return;
       const listEl = el('#ddsp-list');
+      if (!listEl) return;
       listEl.innerHTML = devices.map((dev) => {
         const isActive = dev.deviceId === activeSink;
         const prof = store.profiles[dev.key] || null;
