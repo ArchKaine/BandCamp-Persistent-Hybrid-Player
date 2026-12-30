@@ -5908,7 +5908,8 @@
     $('pm-preset-label').title = projectmStatus.presetDir || '';
     const isLinux = (bridge?.platform || 'linux') === 'linux';
     const isMac = bridge?.platform === 'darwin';
-    const hasLoopbackUi = isLinux || isMac;
+    const isWin = bridge?.platform === 'win32';
+    const hasLoopbackUi = isLinux || isMac || isWin;
     $('pop-pm-toggle').textContent = running ? 'Close projectM' : 'Launch projectM';
     $('pop-pm-toggle').disabled = installing;
     $('pop-pm-presets').disabled = !projectmStatus.presetDir;

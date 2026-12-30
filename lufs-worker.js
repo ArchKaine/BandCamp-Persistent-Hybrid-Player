@@ -4,12 +4,55 @@ const { parentPort } = require('node:worker_threads');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
+const path = require('node:path');
+
+function findWinGetFfmpegBinaries(localAppData) {
+  const found = [];
+  if (!localAppData) return found;
+  const pkgsDir = path.join(localAppData, 'Microsoft', 'WinGet', 'Packages');
+  try {
+    if (!fs.existsSync(pkgsDir)) return found;
+    for (const pkg of fs.readdirSync(pkgsDir, { withFileTypes: true })) {
+      if (!pkg.isDirectory() || !/ffmpeg/i.test(pkg.name)) continue;
+      const pkgPath = path.join(pkgsDir, pkg.name);
+      const direct = path.join(pkgPath, 'bin', 'ffmpeg.exe');
+      if (fs.existsSync(direct)) {
+        found.push(direct);
+        continue;
+      }
+      for (const sub of fs.readdirSync(pkgPath, { withFileTypes: true })) {
+        if (!sub.isDirectory()) continue;
+        const nested = path.join(pkgPath, sub.name, 'bin', 'ffmpeg.exe');
+        if (fs.existsSync(nested)) found.push(nested);
+      }
+    }
+  } catch {}
+  return found;
+}
 
 function resolveWorkerFfmpeg(preferred) {
   if (typeof preferred === 'string' && preferred.trim()) return preferred.trim();
   if (process.platform === 'darwin') {
     for (const candidate of ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/opt/local/bin/ffmpeg']) {
       if (fs.existsSync(candidate)) return candidate;
+    }
+  } else if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || '';
+    const programFiles = process.env.ProgramFiles || process.env.PROGRAMFILES || 'C:\\Program Files';
+    const programFilesX86 = process.env['ProgramFiles(x86)'] || '';
+    const programData = process.env.ProgramData || 'C:\\ProgramData';
+    const userHome = process.env.USERPROFILE || os.homedir();
+    const candidates = [
+      ...(localAppData ? [path.join(localAppData, 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe')] : []),
+      'C:\\ffmpeg\\bin\\ffmpeg.exe',
+      path.join(programFiles, 'ffmpeg', 'bin', 'ffmpeg.exe'),
+      ...(programFilesX86 ? [path.join(programFilesX86, 'ffmpeg', 'bin', 'ffmpeg.exe')] : []),
+      path.join(userHome, 'scoop', 'shims', 'ffmpeg.exe'),
+      path.join(programData, 'chocolatey', 'bin', 'ffmpeg.exe'),
+      ...findWinGetFfmpegBinaries(localAppData)
+    ];
+    for (const candidate of candidates) {
+      if (candidate && fs.existsSync(candidate)) return candidate;
     }
   }
   return 'ffmpeg';

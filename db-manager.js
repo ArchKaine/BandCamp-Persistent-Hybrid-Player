@@ -15,6 +15,7 @@ class OmniDeckDB {
 
     this.db.exec(`
       PRAGMA journal_mode = WAL;
+      PRAGMA busy_timeout = 5000;
       PRAGMA synchronous = NORMAL;
       PRAGMA temp_store = MEMORY;
       PRAGMA foreign_keys = ON;
@@ -345,7 +346,7 @@ class OmniDeckDB {
       this.setMeta('lastScanAt', Number(data.lastScanAt || 0));
       this.db.exec('COMMIT');
     } catch (err) {
-      this.db.exec('ROLLBACK');
+      try { this.db.exec('ROLLBACK'); } catch {}
       console.warn('[DB] saveLibraryState failed:', err?.message || err);
     }
   }
@@ -383,9 +384,10 @@ class OmniDeckDB {
 }
 
 function getDbManager(configDir) {
-  const key = path.resolve(configDir);
+  const resolved = path.resolve(configDir);
+  const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
   if (!instances.has(key)) {
-    instances.set(key, new OmniDeckDB(key));
+    instances.set(key, new OmniDeckDB(resolved));
   }
   return instances.get(key);
 }

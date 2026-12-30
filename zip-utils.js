@@ -14,6 +14,17 @@ const DEFAULT_EXTRACT_EXTS = new Set([
   '.jpg', '.jpeg', '.png', '.webp', '.lrc', '.txt', '.pdf'
 ]);
 
+const WIN_RESERVED_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+
+function sanitizeWinPathSegment(seg) {
+  let cleaned = String(seg || '')
+    .replace(/[<>:"|?*\x00-\x1f]/g, '_')
+    .replace(/[\s.]+$/g, '');
+  if (!cleaned) return '_';
+  if (WIN_RESERVED_NAME_RE.test(cleaned)) cleaned = `_${cleaned}`;
+  return cleaned;
+}
+
 function resolveSafeEntryPath(destRoot, entryName) {
   if (!entryName || typeof entryName !== 'string') return null;
   const normalized = entryName.replace(/\\/g, '/');
@@ -23,7 +34,10 @@ function resolveSafeEntryPath(destRoot, entryName) {
 
   const resolvedRoot = path.resolve(destRoot);
   const resolvedTarget = path.resolve(resolvedRoot, ...cleanRel.split('/'));
-  if (resolvedTarget !== resolvedRoot && !resolvedTarget.startsWith(resolvedRoot + path.sep)) {
+  const cmpRoot = process.platform === 'win32' ? resolvedRoot.toLowerCase() : resolvedRoot;
+  const cmpTarget = process.platform === 'win32' ? resolvedTarget.toLowerCase() : resolvedTarget;
+  const rootPrefix = cmpRoot.endsWith(path.sep) ? cmpRoot : cmpRoot + path.sep;
+  if (cmpTarget !== cmpRoot && !cmpTarget.startsWith(rootPrefix)) {
     return null;
   }
   return resolvedTarget;
@@ -57,10 +71,11 @@ function inspectAudioZip(zipPath, audioExts = DEFAULT_AUDIO_EXTS) {
   }
 }
 
-function extractAudioZip(zipPath, destDir, allowedExts = DEFAULT_EXTRACT_EXTS) {
+function extractAudioZip(zipPath, destDir, allowedExts = DEFAULT_EXTRACT_EXTS, opts = {}) {
   if (!zipPath || !fs.existsSync(zipPath)) {
     return { ok: false, extracted: 0, destDir: destDir || '', error: 'Archive not found.' };
   }
+  const winSafe = opts?.winSafe ?? (process.platform === 'win32');
   try {
     const zip = new AdmZip(zipPath);
     fs.mkdirSync(destDir, { recursive: true });
@@ -69,8 +84,14 @@ function extractAudioZip(zipPath, destDir, allowedExts = DEFAULT_EXTRACT_EXTS) {
       if (entry.isDirectory || isMacOsMetadataEntry(entry.entryName)) continue;
       const ext = path.extname(entry.entryName).toLowerCase();
       if (!allowedExts.has(ext)) continue;
-      const outPath = resolveSafeEntryPath(destDir, entry.entryName);
+      let outPath = resolveSafeEntryPath(destDir, entry.entryName);
       if (!outPath) continue;
+      if (winSafe) {
+        const cleanRel = path.posix.normalize(String(entry.entryName).replace(/\\/g, '/'));
+        const sanitizedRel = cleanRel.split('/').filter(Boolean).map((seg) => sanitizeWinPathSegment(seg)).join('/');
+        outPath = resolveSafeEntryPath(destDir, sanitizedRel);
+        if (!outPath) continue;
+      }
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
       fs.writeFileSync(outPath, entry.getData());
       extracted++;
@@ -180,18 +201,19 @@ function extractPluginArchive(archivePath, destRoot) {
     fs.mkdirSync(destRoot, { recursive: true });
     const outDir = path.join(destRoot, pid);
     if (fs.existsSync(outDir)) {
-      fs.rmSync(outDir, { recursive: true, force: true });
+      fs.rmSync(outDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
     }
     fs.cpSync(manifestDir, outDir, { recursive: true });
     return { ok: true, id: pid };
   } catch (err) {
     return { ok: false, error: err && err.message ? err.message : String(err) };
   } finally {
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 }); } catch {}
   }
 }
 
 module.exports = {
+  sanitizeWinPathSegment,
   resolveSafeEntryPath,
   isMacOsMetadataEntry,
   inspectAudioZip,

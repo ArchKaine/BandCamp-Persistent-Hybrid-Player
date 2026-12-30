@@ -188,9 +188,10 @@
     const combo = eventToCombo(e);
     if (!combo) return;
 
-    // Allow Ctrl+P / Ctrl+L (Cmd on macOS) even while focused; never steal Alt+ accented typing in inputs
+    // Allow Ctrl+P / Ctrl+L (Cmd on macOS) even while focused; never steal Alt+ or Windows AltGr typing in inputs
+    const isAltGr = Boolean(e.getModifierState?.('AltGraph')) || (e.ctrlKey && e.altKey && !e.metaKey);
     const hasCmdOrCtrl = e.ctrlKey || e.metaKey;
-    if (typing && !hasCmdOrCtrl) return;
+    if (typing && (!hasCmdOrCtrl || isAltGr)) return;
 
     // 1. Check if this combo is bound to an action
     const matched = ACTIONS.find((a) => state.keys[a.id] === combo);

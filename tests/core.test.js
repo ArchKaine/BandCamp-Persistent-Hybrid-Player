@@ -305,7 +305,7 @@ test('plugin-manager: seeds bundled plugins once and respects user edits & unins
 
 test('auto-updater config: package.json publish block, version bump, and CI metadata', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '5.0.1');
+  assert.equal(pkg.version, '5.0.2');
   assert.ok(pkg.dependencies && pkg.dependencies['electron-updater'], 'electron-updater missing from dependencies');
   assert.ok(Array.isArray(pkg.build?.publish) && pkg.build.publish.length >= 1, 'build.publish missing');
   const ghPub = pkg.build.publish.find((p) => p.provider === 'github');
@@ -918,4 +918,171 @@ test('slider-controls.js: ignores horizontal trackpad swipes, accumulates fine d
   fakeNow += 300;
   sendWheel(0, -100);
   assert.equal(slider.value, '60');
+});
+
+test('windows invariants: AUMID, windowsHide, tray focus, frameless shade, atomic writes, UI/theme, and DB locking', () => {
+  const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  assert.ok(mainJs.includes("app.setAppUserModelId('io.github.archkaine.BandcampPlayer')"), 'main.js must set Windows AppUserModelId');
+  const execFileBlock = mainJs.match(/function execFileAsync[\s\S]*?\n\}/)?.[0] || '';
+  assert.ok(execFileBlock.includes('windowsHide: true'), 'execFileAsync must pass windowsHide: true');
+  const winLoopbackBlock = mainJs.match(/async function verifyWindowsProjectMLoopback[\s\S]*?\n\}/)?.[0] || '';
+  assert.ok(!winLoopbackBlock.includes('stopSystemVolumeWatcher'), 'verifyWindowsProjectMLoopback must not call stopSystemVolumeWatcher');
+  assert.ok(!mainJs.includes('frameData.slice(1)'), 'parseId3v2Tags TCON must use payload instead of undefined frameData');
+  assert.ok(mainJs.includes('win.removeMenu()'), 'main.js must remove hidden default menu bar on win32');
+  assert.ok(mainJs.includes('deckWindow.setMaximumSize(0, 0)'), 'applyDeckShadeBounds must clear max size with (0, 0) on win32/darwin');
+  assert.ok(mainJs.includes('b.x > -30000 && b.y > -30000'), 'recordDeckWindowPosition must ignore Win32 -32000 minimized sentinel coords');
+  assert.ok(mainJs.includes('process.env.PORTABLE_EXECUTABLE_FILE'), 'tray Restart must handle Windows portable executable path');
+  assert.ok(mainJs.includes("app.on('second-instance', (_event, commandLine, workingDirectory)"), 'second-instance must inspect commandLine for dropped/opened media paths');
+  assert.ok(mainJs.includes("if (process.platform === 'win32') {\n          mainWindow.minimize();\n          return;\n        }"), 'Windows browserStartMode=minimized must minimize directly without showInactive flash');
+  assert.ok(mainJs.includes('function writeTextAtomic(') && mainJs.includes("code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES'"), 'main.js must retry atomic writes on Windows lock errors');
+
+  const libMgr = fs.readFileSync(path.join(ROOT, 'library-manager.js'), 'utf8');
+  const spawnBlocks = [...libMgr.matchAll(/\bspawn\(([\s\S]*?)\);/g)];
+  assert.ok(spawnBlocks.length >= 5, 'expected ffmpeg spawn calls in library-manager.js');
+  for (const m of spawnBlocks) {
+    assert.ok(m[1].includes('windowsHide: true'), `every spawn() in library-manager.js must set windowsHide: true: ${m[0].slice(0, 120)}`);
+  }
+  const specHeadlessBlock = libMgr.match(/async function analyzeTrackSpectrumHeadless[\s\S]*?\n\}/)?.[0] || '';
+  assert.ok(specHeadlessBlock.includes('runFfmpegVolumedetect(ffmpegBin, filePath,'), 'analyzeTrackSpectrumHeadless must pass ffmpegBin as first arg');
+  const rgBlock = libMgr.match(/async function calculateReplayGain|  async calculateReplayGain[\s\S]*?\n  \}/)?.[0] || '';
+  assert.ok(rgBlock.includes('this._getTrackStore()') && !rgBlock.includes('this.index?.tracks'), 'calculateReplayGain must use _getTrackStore() instead of this.index');
+  const transcodeBlock = libMgr.match(/ipcMain\.handle\('lib:transcode-files'[\s\S]*?\n    \}\);/)?.[0] || '';
+  assert.ok(transcodeBlock.includes('this._getTrackStore()') && transcodeBlock.includes('resolvedOut.toLowerCase() === resolvedIn.toLowerCase()'), 'lib:transcode-files must use _getTrackStore() and case-insensitive overwrite guard');
+
+  const dbMgr = fs.readFileSync(path.join(ROOT, 'db-manager.js'), 'utf8');
+  assert.ok(dbMgr.includes('PRAGMA busy_timeout'), 'db-manager.js must set PRAGMA busy_timeout');
+
+  const lufsWorker = fs.readFileSync(path.join(ROOT, 'lufs-worker.js'), 'utf8');
+  assert.ok(lufsWorker.includes('WinGet') && lufsWorker.includes('C:\\\\ffmpeg\\\\bin'), 'lufs-worker.js must check Windows WinGet and C:\\ffmpeg\\bin fallback paths');
+
+  const deckJs = fs.readFileSync(path.join(ROOT, 'deck.js'), 'utf8');
+  assert.ok(deckJs.includes('const hasLoopbackUi = isLinux || isMac || isWin;'), 'renderProjectMStatus must enable loopback UI on win32');
+
+  const deckCss = fs.readFileSync(path.join(ROOT, 'deck.css'), 'utf8');
+  assert.ok(deckCss.includes('select option'), 'deck.css must explicitly style native select option elements for Windows dark themes');
+
+  const lyricsHtml = fs.readFileSync(path.join(ROOT, 'lyrics-window.html'), 'utf8');
+  assert.ok(lyricsHtml.includes('color-scheme: dark;'), 'lyrics-window.html must set color-scheme: dark');
+});
+
+test('windows runtime: drive-root/case-insensitive paths, reserved names, winSafe zip extraction, BOM M3U, headless spectrum, and AltGr', async () => {
+  const AdmZip = require('adm-zip');
+  const { spawnSync } = require('node:child_process');
+  const { sanitizeWinPathSegment, extractAudioZip } = require('../zip-utils');
+
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  let libMod;
+  Module._load = function (request) {
+    if (request === 'electron') {
+      return {
+        app: { getPath: (k) => `/fake/${k}` },
+        dialog: {},
+        shell: {},
+        screen: {},
+        BrowserWindow: { getAllWindows: () => [] },
+        ipcMain: { handle: () => {} }
+      };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  try {
+    delete require.cache[require.resolve('../library-manager')];
+    libMod = require('../library-manager');
+  } finally {
+    Module._load = origLoad;
+  }
+
+  // 1. Drive-root & case-insensitive path containment
+  assert.equal(libMod.isPathInsideDir('D:\\Music\\Track.flac', 'D:\\', true), true);
+  assert.equal(libMod.isPathInsideDir('C:\\music\\Album\\01.mp3', 'c:\\Music', true), true);
+  assert.equal(libMod.isPathInsideDir('C:\\Music2\\a.mp3', 'C:\\Music', true), false);
+
+  // 2. Windows reserved device names, trailing dots/spaces, illegal chars
+  assert.equal(libMod.sanitizePathSegment('CON'), '_CON');
+  assert.equal(libMod.sanitizePathSegment('nul'), '_nul');
+  assert.equal(libMod.sanitizePathSegment('AUX.flac'), '_AUX.flac');
+  assert.equal(libMod.sanitizePathSegment('COM1'), '_COM1');
+  assert.equal(libMod.sanitizePathSegment('LPT9'), '_LPT9');
+  assert.equal(libMod.sanitizePathSegment('R.E.M. '), 'R.E.M');
+  assert.equal(libMod.sanitizePathSegment('Album...'), 'Album');
+  assert.equal(libMod.sanitizePathSegment('A<B>C:D"E/F\\G|H?I*J'), 'A_B_C_D_E_F_G_H_I_J');
+
+  assert.equal(sanitizeWinPathSegment('01 - What?.flac'), '01 - What_.flac');
+  assert.equal(sanitizeWinPathSegment('CON.flac'), '_CON.flac');
+  assert.equal(sanitizeWinPathSegment('R.E.M.'), 'R.E.M');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnideck-win-test-'));
+  try {
+    // 3. winSafe audio zip extraction keeps blocking zip-slip while sanitizing Windows-illegal entries
+    const zipPath = path.join(tmpDir, 'win-album.zip');
+    const az = new AdmZip();
+    az.addFile('Artist: Live?/01 - What?.flac', Buffer.from('fakeflac1'));
+    az.addFile('CON.flac', Buffer.from('fakeflac2'));
+    az.addFile('escape.flac', Buffer.from('bad'));
+    az.getEntry('escape.flac').entryName = '../escape.flac';
+    az.writeZip(zipPath);
+
+    const outDir = path.join(tmpDir, 'extracted');
+    const extRes = extractAudioZip(zipPath, outDir, undefined, { winSafe: true });
+    assert.equal(extRes.ok, true);
+    assert.equal(extRes.extracted, 2);
+    assert.equal(fs.existsSync(path.join(outDir, 'Artist_ Live_', '01 - What_.flac')), true);
+    assert.equal(fs.existsSync(path.join(outDir, '_CON.flac')), true);
+    assert.equal(fs.existsSync(path.join(tmpDir, 'escape.flac')), false);
+
+    // 4. UTF-8 BOM M3U parsing
+    const trackPath = path.join(tmpDir, 'song.flac');
+    fs.writeFileSync(trackPath, 'fakeflac');
+    const m3uPath = path.join(tmpDir, 'bom.m3u8');
+    fs.writeFileSync(m3uPath, Buffer.from('\uFEFF#EXTM3U\r\n#EXTINF:123,Artist - Song\r\nsong.flac\r\n', 'utf8'));
+    assert.deepEqual(libMod.parseM3uPaths(m3uPath), [trackPath]);
+
+    // 5. Headless spectrum analysis passes ffmpegBin properly (not filePath as executable)
+    const specFlac = path.join(tmpDir, 'tone.flac');
+    const gen = spawnSync('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.3', '-c:a', 'flac', specFlac], { stdio: 'ignore' });
+    if (gen.status === 0 && fs.existsSync(specFlac)) {
+      const specRes = await libMod.analyzeTrackSpectrumHeadless(specFlac);
+      assert.equal(specRes.ok, true, `analyzeTrackSpectrumHeadless failed: ${specRes.error}`);
+      assert.ok(specRes.spectralStatus, 'analyzeTrackSpectrumHeadless must return spectralStatus');
+    }
+
+    // 6. Windows AltGr (Ctrl+Alt or AltGraph) inside an input must not be intercepted
+    const keybindsCode = fs.readFileSync(path.join(ROOT, 'keybinds.js'), 'utf8');
+    let keydownHandler = null;
+    const store = new Map();
+    const sandbox = {
+      window: {
+        deckBridge: { platform: 'win32' },
+        addEventListener: (type, fn) => { if (type === 'keydown') keydownHandler = fn; },
+        dispatchEvent: () => true
+      },
+      document: { dispatchEvent: () => true },
+      localStorage: {
+        getItem: (k) => store.get(k) || null,
+        setItem: (k, v) => store.set(k, String(v))
+      },
+      CustomEvent: class CustomEvent { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+      KeyboardEvent: class KeyboardEvent { constructor(t, o) { Object.assign(this, { type: t, ...o }); } }
+    };
+    vm.runInNewContext(keybindsCode, sandbox, { filename: 'keybinds.js' });
+    assert.ok(keydownHandler, 'keybinds keydown listener must be registered');
+    sandbox.window.OmniDeckControls.setKeybind('panel-eq', 'Ctrl+Alt+Q');
+    let prevented = false;
+    keydownHandler({
+      key: '@',
+      code: 'KeyQ',
+      ctrlKey: true,
+      altKey: true,
+      metaKey: false,
+      shiftKey: false,
+      target: { tagName: 'INPUT' },
+      getModifierState: (m) => m === 'AltGraph',
+      preventDefault: () => { prevented = true; },
+      stopImmediatePropagation: () => { prevented = true; }
+    });
+    assert.equal(prevented, false, 'AltGr typing inside an input must not trigger rebound shortcut');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

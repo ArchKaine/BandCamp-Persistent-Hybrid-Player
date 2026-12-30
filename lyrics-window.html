@@ -5,6 +5,7 @@
   <title>OmniDeck — Lyrics</title>
   <style>
     :root {
+      color-scheme: dark;
       --bg: #11141c;
       --bg-bar: #171c28;
       --border: rgba(255, 255, 255, 0.09);
@@ -22,6 +23,20 @@
       display: flex;
       flex-direction: column;
       overflow: hidden;
+    }
+    ::-webkit-scrollbar {
+      width: 7px;
+      height: 7px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.16);
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(255, 255, 255, 0.28);
     }
     .hdr {
       display: flex;

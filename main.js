@@ -137,6 +137,8 @@ protocol.registerSchemesAsPrivileged([
 // notification attribution, and org.freedesktop.portal.GlobalShortcuts.
 if (process.platform === 'linux' && typeof app.setDesktopName === 'function') {
   app.setDesktopName(DESKTOP_NAME);
+} else if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
+  app.setAppUserModelId('io.github.archkaine.BandcampPlayer');
 }
 
 // Allow smooth cross-navigation and Studio Deck playback without extra click prompts.
@@ -154,6 +156,8 @@ if (!gotSingleLock) {
 
 let mainWindow = null;
 let deckWindow = null;
+let lastDeckBlurAt = 0;
+let lastMainBlurAt = 0;
 let tray = null;
 let downloadsWatcher = null;
 let pendingMacOpenFiles = [];
@@ -488,12 +492,49 @@ function readJsonFile(filePath, fallback) {
   return fallback;
 }
 
+function normalizePathKey(p) {
+  const resolved = path.resolve(String(p || ''));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function writeTextAtomic(filePath, content) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+  fs.writeFileSync(tmp, content, 'utf8');
+  const delays = [15, 30, 60];
+  try {
+    let renamed = false;
+    let lastErr = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        fs.renameSync(tmp, filePath);
+        renamed = true;
+        break;
+      } catch (err) {
+        lastErr = err;
+        const code = err && err.code;
+        if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') throw err;
+        if (attempt < delays.length) {
+          try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delays[attempt]); } catch {}
+        }
+      }
+    }
+    if (!renamed) {
+      const code = lastErr && lastErr.code;
+      if (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
+        fs.writeFileSync(filePath, content, 'utf8');
+      } else if (lastErr) {
+        throw lastErr;
+      }
+    }
+  } finally {
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+  }
+}
+
 function writeJsonAtomic(filePath, data) {
   try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-    fs.renameSync(tmp, filePath);
+    writeTextAtomic(filePath, JSON.stringify(data, null, 2));
   } catch (err) {
     console.error(`[Config] Failed to write ${path.basename(filePath)}:`, err);
   }
@@ -528,7 +569,7 @@ function loadLocalFileMaps() {
       if (typeof filePath === 'string' && fs.existsSync(filePath)) {
         const resolved = path.resolve(filePath);
         localTrackMap.set(id, resolved);
-        localPathToId.set(resolved, id);
+        localPathToId.set(normalizePathKey(resolved), id);
       }
     }
   }
@@ -537,7 +578,7 @@ function loadLocalFileMaps() {
       if (typeof filePath === 'string' && fs.existsSync(filePath)) {
         const resolved = path.resolve(filePath);
         localArtMap.set(id, resolved);
-        artPathToId.set(resolved, id);
+        artPathToId.set(normalizePathKey(resolved), id);
       }
     }
   }
@@ -789,10 +830,7 @@ async function fetchAndSaveUpdate() {
     return { ok: false, reason: 'invalid-script' };
   }
 
-  fs.mkdirSync(path.dirname(EXTERNAL_SCRIPT_PATH), { recursive: true });
-  const tmp = `${EXTERNAL_SCRIPT_PATH}.tmp`;
-  fs.writeFileSync(tmp, code, 'utf8');
-  fs.renameSync(tmp, EXTERNAL_SCRIPT_PATH);
+  writeTextAtomic(EXTERNAL_SCRIPT_PATH, code);
   recordUpdateMeta(version, true);
   return { ok: true, version };
 }
@@ -857,7 +895,7 @@ function showMainWindow(url) {
 
 function toggleMainWindowVisibility() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused()) {
+  if (mainWindow.isVisible() && !mainWindow.isMinimized() && isWindowFocusedForTrayToggle(mainWindow, lastMainBlurAt)) {
     hideWindowSafely(mainWindow);
   } else {
     showMainWindow();
@@ -970,7 +1008,7 @@ function hasUnwantedTrapWord(candText, userText) {
 }
 
 async function fetchStrictOnlineCover(audioPath) {
-  const track = activeLibraryManager?.data?.tracks?.[audioPath];
+  const track = activeLibraryManager?.getTrackByPath?.(audioPath) || activeLibraryManager?.data?.tracks?.[audioPath];
   if (!track) return null;
 
   const rawArtist = String(track.albumArtist || track.artist || '').trim();
@@ -1097,7 +1135,7 @@ async function resolveTrackArtOnDemand(audioPath) {
     const cand = path.join(artDir, `${hash}${ext}`);
     if (fs.existsSync(cand)) {
       localArtMap.set(hash, cand);
-      artPathToId.set(cand, hash);
+      artPathToId.set(normalizePathKey(cand), hash);
       return cand;
     }
   }
@@ -1116,7 +1154,7 @@ async function resolveTrackArtOnDemand(audioPath) {
     const onlineArt = await fetchStrictOnlineCover(audioPath);
     if (onlineArt && fs.existsSync(onlineArt)) {
       localArtMap.set(hash, onlineArt);
-      artPathToId.set(onlineArt, hash);
+      artPathToId.set(normalizePathKey(onlineArt), hash);
       return onlineArt;
     }
     missingTrackArtCache.add(audioPath);
@@ -1157,7 +1195,7 @@ function registerLocalAudioProtocol() {
             if (fs.existsSync(cand)) {
               filePath = cand;
               localArtMap.set(id, cand);
-              artPathToId.set(cand, id);
+              artPathToId.set(normalizePathKey(cand), id);
               break;
             }
           }
@@ -1230,6 +1268,22 @@ function registerLocalAudioProtocol() {
       }
 
       const nodeStream = fs.createReadStream(filePath, { start, end });
+      const streamKey = normalizePathKey(filePath);
+      let streamSet = activeLocalStreams.get(streamKey);
+      if (!streamSet) {
+        streamSet = new Set();
+        activeLocalStreams.set(streamKey, streamSet);
+      }
+      streamSet.add(nodeStream);
+      const cleanupStream = () => {
+        const s = activeLocalStreams.get(streamKey);
+        if (s) {
+          s.delete(nodeStream);
+          if (s.size === 0) activeLocalStreams.delete(streamKey);
+        }
+      };
+      nodeStream.once('close', cleanupStream);
+      nodeStream.on('error', cleanupStream);
       if (request.signal) {
         request.signal.addEventListener('abort', () => {
           nodeStream.destroy();
@@ -1249,12 +1303,26 @@ function registerLocalAudioProtocol() {
   session.fromPartition(PARTITION).protocol.handle('bc-local', localProtocolHandler);
 }
 
+const activeLocalStreams = new Map();
+
+function releaseLocalFileHandles(filePath) {
+  if (!filePath || typeof filePath !== 'string') return;
+  const key = normalizePathKey(filePath);
+  const streams = activeLocalStreams.get(key);
+  if (!streams) return;
+  activeLocalStreams.delete(key);
+  for (const st of streams) {
+    try { st.destroy(); } catch {}
+  }
+}
+
 function getOrCreateLocalTrackId(absPath) {
-  const existing = localPathToId.get(absPath);
+  const key = normalizePathKey(absPath);
+  const existing = localPathToId.get(key);
   if (existing) return existing;
   const id = crypto.createHash('sha1').update(absPath).digest('hex').slice(0, 16);
   localTrackMap.set(id, absPath);
-  localPathToId.set(absPath, id);
+  localPathToId.set(key, id);
   return id;
 }
 
@@ -1315,11 +1383,12 @@ function findBestImageInDir(dirPath) {
 
 function registerArtFile(filePath) {
   const resolved = path.resolve(filePath);
-  let id = artPathToId.get(resolved);
+  const key = normalizePathKey(resolved);
+  let id = artPathToId.get(key);
   if (!id) {
     id = crypto.createHash('sha1').update(resolved).digest('hex').slice(0, 16);
     localArtMap.set(id, resolved);
-    artPathToId.set(resolved, id);
+    artPathToId.set(key, id);
   }
   return `bc-local://art/${id}`;
 }
@@ -1327,7 +1396,8 @@ function registerArtFile(filePath) {
 function getOrCreateArtUrlForDir(dirPath) {
   if (!dirPath) return '';
   const resolvedDir = path.resolve(dirPath);
-  const cached = dirArtCache.get(resolvedDir);
+  const cacheKey = normalizePathKey(resolvedDir);
+  const cached = dirArtCache.get(cacheKey);
   if (cached && (!cached.filePath || fs.existsSync(cached.filePath))) {
     return cached.url;
   }
@@ -1358,11 +1428,11 @@ function getOrCreateArtUrlForDir(dirPath) {
 
   if (best) {
     const url = registerArtFile(best.full);
-    dirArtCache.set(resolvedDir, { url, filePath: best.full });
+    dirArtCache.set(cacheKey, { url, filePath: best.full });
     return url;
   }
 
-  dirArtCache.set(resolvedDir, { url: '', filePath: '' });
+  dirArtCache.set(cacheKey, { url: '', filePath: '' });
   return '';
 }
 
@@ -1426,7 +1496,7 @@ function saveEmbeddedArtBuffer(absAudioPath, mime, imgBuf) {
     }
     const resolved = path.resolve(outPath);
     localArtMap.set(hash, resolved);
-    artPathToId.set(resolved, hash);
+    artPathToId.set(normalizePathKey(resolved), hash);
     return `bc-local://art/${hash}`;
   } catch {
     return '';
@@ -1519,7 +1589,7 @@ function parseId3v2Tags(absPath) {
       } else if (frameId === 'TALB' || frameId === 'TAL') {
         result.album = decodeId3Text(payload.slice(1), payload[0]);
       } else if (frameId === 'TCON' && !result.genre) {
-        result.genre = normalizeGenreTag(decodeId3Text(frameData.slice(1), frameData[0]));
+        result.genre = normalizeGenreTag(decodeId3Text(payload.slice(1), payload[0]));
       } else if (frameId === 'TRCK' || frameId === 'TRK') {
         const rawTrk = decodeId3Text(payload.slice(1), payload[0]);
         const n = parseInt(rawTrk.split('/')[0], 10);
@@ -1789,7 +1859,7 @@ function buildLocalTracksFromPaths(rawPaths, overrideMap = new Map()) {
     }
 
     const id = getOrCreateLocalTrackId(resolved);
-    const metaOverride = overrideMap.get(resolved) || {};
+    const metaOverride = overrideMap.get(normalizePathKey(resolved)) || overrideMap.get(resolved) || {};
     const meta = parseLocalFilenameMetadata(resolved, metaOverride.title, metaOverride.duration);
     dirty = true;
 
@@ -1821,7 +1891,13 @@ function buildLocalTracksFromPaths(rawPaths, overrideMap = new Map()) {
 
 function parseM3uPlaylist(m3uPath) {
   const baseDir = path.dirname(path.resolve(m3uPath));
-  const raw = fs.readFileSync(m3uPath, 'utf8');
+  const rawBuf = fs.readFileSync(m3uPath);
+  let raw = '';
+  if (rawBuf.length >= 2 && rawBuf[0] === 0xff && rawBuf[1] === 0xfe) {
+    raw = rawBuf.subarray(2).toString('utf16le');
+  } else {
+    raw = rawBuf.toString('utf8').replace(/^\uFEFF/, '');
+  }
   const lines = raw.split(/\r?\n/);
   const localPaths = [];
   const overrides = new Map();
@@ -1872,9 +1948,22 @@ function parseM3uPlaylist(m3uPath) {
       continue;
     }
 
-    const abs = path.isAbsolute(line) ? path.resolve(line) : path.resolve(baseDir, line);
+    let candidate = line;
+    if (/^file:\/\//i.test(candidate)) {
+      try {
+        const { fileURLToPath } = require('node:url');
+        candidate = fileURLToPath(candidate);
+      } catch {
+        try {
+          candidate = decodeURIComponent(new URL(candidate).pathname).replace(/^\/([A-Za-z]:)/, '$1');
+        } catch {
+          candidate = candidate.replace(/^file:\/\/\/([A-Za-z]:)/i, '$1').replace(/^file:\/\//i, '');
+        }
+      }
+    }
+    const abs = path.isAbsolute(candidate) ? path.resolve(candidate) : path.resolve(baseDir, candidate);
     if (pendingMeta) {
-      overrides.set(abs, pendingMeta);
+      overrides.set(normalizePathKey(abs), pendingMeta);
       pendingMeta = null;
     }
     localPaths.push(abs);
@@ -1982,6 +2071,30 @@ function resolveMacAppBundleExecutable(bundlePath) {
   return '';
 }
 
+function findWinGetFfmpegDirs(localAppData) {
+  const dirs = [];
+  if (!localAppData) return dirs;
+  const pkgsDir = path.join(localAppData, 'Microsoft', 'WinGet', 'Packages');
+  try {
+    if (!fs.existsSync(pkgsDir)) return dirs;
+    for (const pkg of fs.readdirSync(pkgsDir, { withFileTypes: true })) {
+      if (!pkg.isDirectory() || !/ffmpeg/i.test(pkg.name)) continue;
+      const pkgPath = path.join(pkgsDir, pkg.name);
+      const directBin = path.join(pkgPath, 'bin');
+      if (isExecutableFile(path.join(directBin, 'ffmpeg.exe'))) {
+        dirs.push(directBin);
+        continue;
+      }
+      for (const sub of fs.readdirSync(pkgPath, { withFileTypes: true })) {
+        if (!sub.isDirectory()) continue;
+        const nestedBin = path.join(pkgPath, sub.name, 'bin');
+        if (isExecutableFile(path.join(nestedBin, 'ffmpeg.exe'))) dirs.push(nestedBin);
+      }
+    }
+  } catch {}
+  return dirs;
+}
+
 function findExecutable(names) {
   const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
   const home = app.getPath('home');
@@ -1989,14 +2102,17 @@ function findExecutable(names) {
   if (process.platform === 'win32') {
     const localAppData = process.env.LOCALAPPDATA || '';
     const programFiles = process.env.ProgramFiles || process.env.PROGRAMFILES || 'C:\\Program Files';
+    const programFilesX86 = process.env['ProgramFiles(x86)'] || '';
     const programData = process.env.ProgramData || 'C:\\ProgramData';
     extraDirs = [
       ...(localAppData ? [path.join(localAppData, 'Microsoft', 'WinGet', 'Links')] : []),
       'C:\\ffmpeg\\bin',
       path.join(programFiles, 'ffmpeg', 'bin'),
+      ...(programFilesX86 ? [path.join(programFilesX86, 'ffmpeg', 'bin')] : []),
       path.join(home, 'scoop', 'shims'),
       path.join(programData, 'chocolatey', 'bin'),
-      ...(localAppData ? [path.join(localAppData, 'Programs', 'projectM')] : [])
+      ...(localAppData ? [path.join(localAppData, 'Programs', 'projectM')] : []),
+      ...findWinGetFfmpegDirs(localAppData)
     ];
   } else if (process.platform === 'darwin') {
     extraDirs = ['/opt/homebrew/bin', '/usr/local/bin', '/opt/local/bin', '/usr/bin', path.join(home, '.local/bin')];
@@ -2004,7 +2120,6 @@ function findExecutable(names) {
     extraDirs = ['/usr/local/bin', '/usr/bin', path.join(home, '.local/bin')];
   }
   const allDirs = [...new Set([...pathDirs, ...extraDirs])];
-  const suffixes = process.platform === 'win32' ? ['', '.exe', '.cmd', '.bat'] : [''];
 
   for (const name of names) {
     if (!name) continue;
@@ -2015,12 +2130,15 @@ function findExecutable(names) {
         if (appExec) return appExec;
       }
       if (process.platform === 'win32') {
-        for (const ext of suffixes.slice(1)) {
+        for (const ext of ['.exe', '.cmd', '.bat']) {
           if (isExecutableFile(name + ext)) return name + ext;
         }
       }
       continue;
     }
+    const suffixes = process.platform === 'win32'
+      ? (/\.(exe|cmd|bat|com)$/i.test(name) ? [''] : ['.exe', '.cmd', '.bat'])
+      : [''];
     for (const dir of allDirs) {
       for (const ext of suffixes) {
         const candidate = path.join(dir, name + ext);
@@ -2063,26 +2181,44 @@ function findPresetDir() {
 
 function findSteamProjectM() {
   const home = app.getPath('home');
-  const steamRoots = [
-    path.join(home, '.local/share/Steam/steamapps/common'),
-    path.join(home, '.steam/steam/steamapps/common'),
-    path.join(home, '.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common')
-  ];
-  for (const root of steamRoots) {
+  const steamRoots = [];
+  if (process.platform === 'win32') {
+    const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+    const pf = process.env.ProgramFiles || process.env.PROGRAMFILES || 'C:\\Program Files';
+    const baseDirs = [path.join(pf86, 'Steam'), path.join(pf, 'Steam')];
+    for (const base of baseDirs) {
+      steamRoots.push(path.join(base, 'steamapps', 'common'));
+      const vdfPath = path.join(base, 'steamapps', 'libraryfolders.vdf');
+      try {
+        if (fs.existsSync(vdfPath)) {
+          const vdf = fs.readFileSync(vdfPath, 'utf8');
+          for (const m of vdf.matchAll(/"path"\s+"([^"]+)"/g)) {
+            const libRoot = m[1].replace(/\\\\/g, '\\');
+            steamRoots.push(path.join(libRoot, 'steamapps', 'common'));
+          }
+        }
+      } catch {}
+    }
+  } else {
+    steamRoots.push(
+      path.join(home, '.local/share/Steam/steamapps/common'),
+      path.join(home, '.steam/steam/steamapps/common'),
+      path.join(home, '.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common')
+    );
+  }
+  const binNames = process.platform === 'win32'
+    ? ['projectMSDL.exe', 'projectM-SDL.exe', 'projectM.exe', path.join('bin', 'projectMSDL.exe')]
+    : ['projectMSDL', 'projectM-SDL', 'projectM', 'bin/projectMSDL'];
+  for (const root of [...new Set(steamRoots)]) {
     try {
       if (!fs.existsSync(root)) continue;
       const entries = fs.readdirSync(root);
       for (const name of entries) {
         if (!/^projectm/i.test(name)) continue;
         const dir = path.join(root, name);
-        for (const binName of ['projectMSDL', 'projectM-SDL', 'projectM', 'bin/projectMSDL']) {
+        for (const binName of binNames) {
           const cand = path.join(dir, binName);
-          try {
-            fs.accessSync(cand, fs.constants.X_OK);
-            return cand;
-          } catch {
-            // keep looking
-          }
+          if (isExecutableFile(cand)) return cand;
         }
       }
     } catch {
@@ -2115,7 +2251,7 @@ function detectProjectMTarget() {
     path.join(home, '.local/bin/omnideck-projectm-host'),
     path.join(home, '.local/opt/projectm/bin/omnideck-projectm-host')
   ]);
-  const isDefaultOrProjectMSDL = !settings.projectmBin || /projectMSDL$|omnideck-projectm-host$/.test(settings.projectmBin);
+  const isDefaultOrProjectMSDL = !settings.projectmBin || /(?:^|[\\/])(?:projectMSDL|omnideck-projectm-host)(?:\.exe)?$/i.test(settings.projectmBin);
   if (controlledHost && isDefaultOrProjectMSDL) {
     return {
       kind: 'binary',
@@ -2136,8 +2272,8 @@ function detectProjectMTarget() {
     } else {
       const custom = findExecutable([settings.projectmBin]);
       if (custom) {
-        const isControlled = custom.endsWith('/omnideck-projectm-host');
-        const isBuild4 = custom.includes('.local/opt/projectm') || custom.endsWith('/projectMSDL') || isControlled;
+        const isControlled = /(?:^|[\\/])omnideck-projectm-host(?:\.exe)?$/i.test(custom);
+        const isBuild4 = custom.includes('.local/opt/projectm') || /(?:^|[\\/])projectMSDL(?:\.exe)?$/i.test(custom) || isControlled;
         return { kind: 'binary', bin: custom, label: custom, source: isControlled ? '4.x Controlled Host' : (isBuild4 ? '4.x Local' : 'Custom'), controlled: isControlled };
       }
     }
@@ -2216,7 +2352,7 @@ function execFileAsync(bin, args = [], timeout = 2500) {
   return new Promise((resolve) => {
     const { execFile } = require('node:child_process');
     try {
-      execFile(bin, args, { encoding: 'utf8', timeout, maxBuffer: 2 * 1024 * 1024 }, (err, stdout) => {
+      execFile(bin, args, { encoding: 'utf8', timeout, maxBuffer: 2 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
         if (err) return resolve({ ok: false, stdout: '', error: err.message });
         resolve({ ok: true, stdout: String(stdout || '') });
       });
@@ -2390,7 +2526,6 @@ async function verifyWindowsProjectMLoopback(forceRestart = false) {
     projectmWinDeviceSig = sig;
     if (forceRestart && projectmProc && projectmProc.exitCode === null) {
       stopProjectM();
-  stopSystemVolumeWatcher();
       setTimeout(() => { toggleProjectM(); }, 350);
       return { state: 'rebound', target: 'WASAPI Loopback', actual: sig.split('|')[0], message: 'Relaunched projectM for new output', rebound: true };
     }
@@ -3072,10 +3207,7 @@ async function checkForUpdatesFromTray() {
         cancelId: 1
       });
       if (choice.response === 0) {
-        fs.mkdirSync(path.dirname(EXTERNAL_SCRIPT_PATH), { recursive: true });
-        const tmp = `${EXTERNAL_SCRIPT_PATH}.tmp`;
-        fs.writeFileSync(tmp, code, 'utf8');
-        fs.renameSync(tmp, EXTERNAL_SCRIPT_PATH);
+        writeTextAtomic(EXTERNAL_SCRIPT_PATH, code);
         recordUpdateMeta(remoteVer, true);
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.reload();
@@ -3122,6 +3254,35 @@ function sendPlayerCommand(cmd) {
 // -----------------------------------------------------------------------------
 // Studio Deck Window
 // -----------------------------------------------------------------------------
+function isWindowFocusedForTrayToggle(win, lastBlurAt) {
+  return Boolean(
+    win &&
+    !win.isDestroyed() &&
+    (win.isFocused() || (process.platform === 'win32' && Date.now() - lastBlurAt < 400))
+  );
+}
+
+function setupWindowsWindowChrome(win) {
+  if (process.platform !== 'win32' || !win || win.isDestroyed()) return;
+  // Remove Electron's hidden default File/Edit/View menu bar so Alt never steals focus or hijacks Alt+V
+  win.removeMenu();
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    const key = String(input.key || '');
+    const keyLow = key.toLowerCase();
+    if (key === 'F11' && !input.control && !input.alt && !input.meta && !input.shift) {
+      event.preventDefault();
+      if (!win.isDestroyed()) win.setFullScreen(!win.isFullScreen());
+    } else if (
+      (key === 'F12' && !input.control && !input.alt && !input.meta) ||
+      (input.control && input.shift && !input.alt && !input.meta && keyLow === 'i')
+    ) {
+      event.preventDefault();
+      if (!win.isDestroyed()) win.webContents.toggleDevTools();
+    }
+  });
+}
+
 function applyDeckShadeBounds(shaded) {
   if (!deckWindow || deckWindow.isDestroyed()) return;
   if (shaded && deckWindow.isFullScreen()) {
@@ -3129,16 +3290,31 @@ function applyDeckShadeBounds(shaded) {
     deckWindow.setFullScreen(false);
     return;
   }
-  const currentW = deckWindow.getSize()[0];
   windowState.deck.shaded = Boolean(shaded);
 
   if (shaded) {
     if (deckWindow.isMaximized()) deckWindow.unmaximize();
+    const currentW = deckWindow.getSize()[0];
+    const targetW = Math.max(DECK_MIN_WIDTH, currentW);
     deckWindow.setMinimumSize(DECK_MIN_WIDTH, SHADE_HEIGHT);
-    deckWindow.setMaximumSize(4096, SHADE_HEIGHT);
-    deckWindow.setSize(Math.max(DECK_MIN_WIDTH, currentW), SHADE_HEIGHT);
+    deckWindow.setMaximumSize(process.platform === 'linux' ? 4096 : 0, SHADE_HEIGHT);
+    deckWindow.setSize(targetW, SHADE_HEIGHT);
+    try {
+      const b = deckWindow.getBounds();
+      const wa = screen.getDisplayMatching(b).workArea;
+      const clampedX = Math.max(wa.x, Math.min(b.x, wa.x + wa.width - b.width));
+      const clampedY = Math.max(wa.y, Math.min(b.y, wa.y + wa.height - SHADE_HEIGHT));
+      if (clampedX !== b.x || clampedY !== b.y) {
+        deckWindow.setPosition(clampedX, clampedY);
+      }
+    } catch {}
   } else {
-    deckWindow.setMaximumSize(4096, 4096);
+    const currentW = deckWindow.getSize()[0];
+    if (process.platform === 'win32' || process.platform === 'darwin') {
+      deckWindow.setMaximumSize(0, 0);
+    } else {
+      deckWindow.setMaximumSize(4096, 4096);
+    }
     deckWindow.setMinimumSize(DECK_MIN_WIDTH, DECK_MIN_EXPANDED_HEIGHT);
     const targetH = Math.max(DECK_MIN_EXPANDED_HEIGHT, windowState.deck.height || 560);
     deckWindow.setSize(Math.max(DECK_MIN_WIDTH, currentW), targetH);
@@ -3228,7 +3404,7 @@ function recordDeckWindowPosition() {
   windowState.deck.isMaximized = isMax;
   if (!isMax) {
     const b = deckWindow.getBounds();
-    if (Number.isFinite(b.x) && Number.isFinite(b.y)) {
+    if (Number.isFinite(b.x) && Number.isFinite(b.y) && b.x > -30000 && b.y > -30000) {
       windowState.deck.x = b.x;
       windowState.deck.y = b.y;
     }
@@ -3270,6 +3446,8 @@ function createDeckWindow() {
       backgroundThrottling: false
     }
   });
+  setupWindowsWindowChrome(deckWindow);
+  deckWindow.on('blur', () => { lastDeckBlurAt = Date.now(); });
 
   attachDiagnostics(deckWindow, 'StudioDeck');
 
@@ -3326,7 +3504,7 @@ function showDeckWindow() {
 }
 
 function toggleDeckWindow() {
-  if (deckWindow && !deckWindow.isDestroyed() && deckWindow.isVisible() && deckWindow.isFocused()) {
+  if (deckWindow && !deckWindow.isDestroyed() && deckWindow.isVisible() && isWindowFocusedForTrayToggle(deckWindow, lastDeckBlurAt)) {
     hideWindowSafely(deckWindow, updateTrayMenu);
   } else {
     showDeckWindow();
@@ -3580,7 +3758,9 @@ function updateTrayMenu() {
         isQuitting = true;
         const opts = process.env.APPIMAGE
           ? { execPath: process.env.APPIMAGE, args: process.argv.slice(1) }
-          : undefined;
+          : (process.platform === 'win32' && process.env.PORTABLE_EXECUTABLE_FILE
+            ? { execPath: process.env.PORTABLE_EXECUTABLE_FILE, args: process.argv.slice(1) }
+            : undefined);
         app.relaunch(opts);
         app.quit();
       }
@@ -3738,6 +3918,7 @@ function wireWindow(win, isMain = false) {
   });
 
   webContents.on('did-create-window', (childWin) => {
+    setupWindowsWindowChrome(childWin);
     wireWindow(childWin, false);
   });
 
@@ -4156,7 +4337,7 @@ ipcMain.handle('deck:save-album-art', async (_e, opts = {}) => {
         const { fileURLToPath } = require('url');
         fsTrackPath = fileURLToPath(fsTrackPath);
       } catch {
-        fsTrackPath = decodeURIComponent(fsTrackPath.replace(/^file:\/\//, ''));
+        fsTrackPath = decodeURIComponent(fsTrackPath.replace(/^file:\/\/\/([A-Za-z]:)/, '$1').replace(/^file:\/\//, ''));
       }
     }
     let savedPath = '';
@@ -4198,6 +4379,7 @@ function createOrShowLyricsWindow() {
       sandbox: false
     }
   });
+  if (process.platform === 'win32') lyricsWindow.removeMenu();
   lyricsWindow.loadFile(path.join(__dirname, 'lyrics-window.html'));
   lyricsWindow.on('closed', () => {
     lyricsWindow = null;
@@ -4512,7 +4694,8 @@ ipcMain.handle('deck:get-app-update', () => {
     buildLocalTracksFromPaths,
     getDialogParent,
     getDeckWindow: () => deckWindow,
-    isShaded: () => Boolean(windowState && windowState.deck && windowState.deck.shaded)
+    isShaded: () => Boolean(windowState && windowState.deck && windowState.deck.shaded),
+    releaseLocalFileHandles
   });
   activeLibraryManager = libraryManager;
   libraryManager.registerIpc();
@@ -4617,7 +4800,13 @@ ipcMain.handle('deck:get-app-update', () => {
       const ext = path.extname(filePath);
       const lrcPath = ext ? filePath.slice(0, -ext.length) + '.lrc' : `${filePath}.lrc`;
       if (fs.existsSync(lrcPath)) {
-        const raw = fs.readFileSync(lrcPath, 'utf8');
+        const rawBuf = fs.readFileSync(lrcPath);
+        let raw = '';
+        if (rawBuf.length >= 2 && rawBuf[0] === 0xff && rawBuf[1] === 0xfe) {
+          raw = rawBuf.subarray(2).toString('utf16le');
+        } else {
+          raw = rawBuf.toString('utf8').replace(/^\uFEFF/, '');
+        }
         const synced = parseLrcLines(raw);
         if (raw.trim()) {
           return { ok: true, source: 'lrc', text: raw.trim(), synced };
@@ -4946,17 +5135,28 @@ ipcMain.handle('deck:get-app-update', () => {
       const downloadsDir = app.getPath('downloads');
       if (downloadsDir && fs.existsSync(downloadsDir)) {
         const seenZips = new Map();
-        const checkZipCandidate = (zipPath) => {
+        const zipTimers = new Map();
+        const checkZipCandidate = (zipPath, retried = false) => {
           if (!zipPath || !/\.zip$/i.test(zipPath) || !fs.existsSync(zipPath)) return;
           let st;
           try { st = fs.statSync(zipPath); } catch { return; }
           if (!st.isFile() || st.size < 1024) return;
           const sig = `${st.size}:${Math.floor(st.mtimeMs)}`;
           if (seenZips.get(zipPath) === sig) return;
-          seenZips.set(zipPath, sig);
 
           const info = inspectAudioZip(zipPath);
-          if (info.ok && info.audioCount > 0 && mainWindow && !mainWindow.isDestroyed()) {
+          if (!info.ok) {
+            if (!retried) {
+              clearTimeout(zipTimers.get(zipPath));
+              zipTimers.set(zipPath, setTimeout(() => {
+                zipTimers.delete(zipPath);
+                checkZipCandidate(zipPath, true);
+              }, 1500));
+            }
+            return;
+          }
+          seenZips.set(zipPath, sig);
+          if (info.audioCount > 0 && mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('bc:download-zip-detected', {
               zipPath,
               fileName: path.basename(zipPath),
@@ -4965,14 +5165,13 @@ ipcMain.handle('deck:get-app-update', () => {
           }
         };
 
-        const zipTimers = new Map();
         downloadsWatcher = fs.watch(downloadsDir, (_evt, filename) => {
           if (!filename || !/\.zip$/i.test(String(filename))) return;
           const full = path.join(downloadsDir, String(filename));
           clearTimeout(zipTimers.get(full));
           zipTimers.set(full, setTimeout(() => {
             zipTimers.delete(full);
-            checkZipCandidate(full);
+            checkZipCandidate(full, false);
           }, 1800));
         });
         downloadsWatcher.on('error', () => {
@@ -5102,6 +5301,18 @@ function createTray() {
         if (!img.isEmpty()) trayIcon = img;
       }
     } catch {}
+  } else if (process.platform === 'win32') {
+    try {
+      const base = nativeImage.createFromPath(ICON_PATH);
+      if (base && !base.isEmpty()) {
+        const img = nativeImage.createEmpty();
+        const r1 = base.resize({ width: 16, height: 16, quality: 'best' });
+        const r2 = base.resize({ width: 32, height: 32, quality: 'best' });
+        img.addRepresentation({ scaleFactor: 1.0, buffer: r1.toPNG() });
+        img.addRepresentation({ scaleFactor: 2.0, buffer: r2.toPNG() });
+        if (!img.isEmpty()) trayIcon = img;
+      }
+    } catch {}
   }
 
   tray = new Tray(trayIcon);
@@ -5146,13 +5357,31 @@ function installBandcampCorsBypass() {
   );
 }
 
-app.on('second-instance', () => {
-  focusPreferredWindow();
-});
+function extractLaunchMediaPaths(argv, cwd) {
+  if (!Array.isArray(argv)) return [];
+  const startIdx = app.isPackaged ? 1 : 2;
+  const out = [];
+  for (const rawArg of argv.slice(startIdx)) {
+    if (!rawArg || typeof rawArg !== 'string' || rawArg.startsWith('-')) continue;
+    try {
+      const resolved = path.isAbsolute(rawArg) ? path.resolve(rawArg) : path.resolve(cwd || process.cwd(), rawArg);
+      if (!fs.existsSync(resolved)) continue;
+      const st = fs.statSync(resolved);
+      if (st.isDirectory()) {
+        out.push(resolved);
+      } else if (st.isFile()) {
+        const ext = path.extname(resolved).toLowerCase();
+        if (AUDIO_EXTENSIONS.has(ext) || ext === '.m3u' || ext === '.m3u8') {
+          out.push(resolved);
+        }
+      }
+    } catch {}
+  }
+  return out;
+}
 
-function dispatchMacOpenFiles() {
-  if (!pendingMacOpenFiles.length) return;
-  const paths = pendingMacOpenFiles.splice(0, pendingMacOpenFiles.length);
+function dispatchOpenFiles(paths) {
+  if (!Array.isArray(paths) || !paths.length) return;
   const win = createDeckWindow();
   if (!win || win.isDestroyed()) return;
   if (win.isMinimized()) win.restore();
@@ -5169,6 +5398,21 @@ function dispatchMacOpenFiles() {
   };
   if (win.webContents.isLoading()) win.webContents.once('did-finish-load', sendCmd);
   else sendCmd();
+}
+
+app.on('second-instance', (_event, commandLine, workingDirectory) => {
+  const mediaPaths = extractLaunchMediaPaths(commandLine, workingDirectory);
+  if (mediaPaths.length) {
+    dispatchOpenFiles(mediaPaths);
+  } else {
+    focusPreferredWindow();
+  }
+});
+
+function dispatchMacOpenFiles() {
+  if (!pendingMacOpenFiles.length) return;
+  const paths = pendingMacOpenFiles.splice(0, pendingMacOpenFiles.length);
+  dispatchOpenFiles(paths);
 }
 
 app.on('open-file', (event, filePath) => {
@@ -5290,6 +5534,8 @@ if (gotSingleLock) {
         backgroundThrottling: false
       }
     });
+    setupWindowsWindowChrome(mainWindow);
+    mainWindow.on('blur', () => { lastMainBlurAt = Date.now(); });
 
     mainWindow.on('restore', () => {
       if (pendingMainMaximize && mainWindow && !mainWindow.isDestroyed()) {
@@ -5318,6 +5564,10 @@ if (gotSingleLock) {
           // Leave hidden on macOS launch when Studio Deck opens to avoid a flash and rogue Dock minimized tile
           return;
         }
+        if (process.platform === 'win32') {
+          mainWindow.minimize();
+          return;
+        }
         // Map without stealing focus, then minimize so KWin/Wayland keeps it selectable in the taskbar & Alt+Tab
         mainWindow.once('show', () => {
           setTimeout(() => {
@@ -5343,6 +5593,10 @@ if (gotSingleLock) {
       createDeckWindow();
       activeOwnerId = deckWindow.webContents.id;
       updateTrayMenu();
+    }
+    const cliMediaPaths = extractLaunchMediaPaths(process.argv, process.cwd());
+    if (cliMediaPaths.length) {
+      pendingMacOpenFiles.push(...cliMediaPaths);
     }
     if (pendingMacOpenFiles.length) {
       dispatchMacOpenFiles();
@@ -5481,6 +5735,9 @@ app.on('will-quit', () => {
   if (downloadsWatcher) {
     try { downloadsWatcher.close(); } catch {}
     downloadsWatcher = null;
+  }
+  if (activeLibraryManager?.closeWatchers) {
+    try { activeLibraryManager.closeWatchers(); } catch {}
   }
   if (activeLibraryManager && activeLibraryManager._lufsWorker) {
     try { activeLibraryManager._lufsWorker.terminate(); } catch {}

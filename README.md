@@ -4,7 +4,7 @@
 
 **OmniDeck Studio** *(formerly Bandcamp Persistent Hybrid Player / BCH Player)* keeps your music playing uninterrupted while you browse Bandcamp—either embedded right inside a workspace tab or popped out on a second monitor—while doubling as a full local music player, real-time mastering EQ/DSP rack, Audio Lab, Smart Auto-DJ workstation, and extensible plugin host.
 
-* **OmniDeck Studio (Desktop):** `v5.0.1` (Linux, Windows, macOS)
+* **OmniDeck Studio (Desktop):** `v5.0.2` (Linux, Windows, macOS)
 * **Bundled Browser Userscript:** `BCH_Player.js` `v1.9.0`
 * **Documentation:** **[User Manual (`MANUAL.md`)](MANUAL.md)** · **[Developer & Plugin API (`API.md`)](API.md)**
 
