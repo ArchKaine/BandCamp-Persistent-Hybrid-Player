@@ -1229,6 +1229,26 @@
         const labels = { autoeq: 'AutoEQ', defizz: 'Sensory De-Fizz', convolver: 'IR Convolver' };
         const chainStr = st.order.map((k) => labels[k] || k).join(' → ');
         const conv = st.convolver;
+        const ctxApi = window.OmniDeckContextDSP;
+        const activeCtx = (ctxApi?.getContext?.() || 'music').toUpperCase();
+        const presetListRaw = dspApi.getEqState?.()?.presets;
+        const presetList = Array.isArray(presetListRaw) && presetListRaw.length
+          ? presetListRaw
+          : ['Flat', 'Podcast / Speech', 'Vocal Clarity', 'Late Night', 'Headphones (Harman)'];
+        const musicPresetVal = String(dPrefs.contextMusicEqPreset || '');
+        const videoPresetVal = String(dPrefs.contextVideoEqPreset ?? 'Podcast / Speech');
+        const buildPresetOpts = (selectedVal, includeKeepCurrent) => {
+          const items = includeKeepCurrent
+            ? [`<option value="" ${selectedVal === '' ? 'selected' : ''}>Keep current / restored</option>`]
+            : [`<option value="" ${selectedVal === '' ? 'selected' : ''}>Keep current EQ curve</option>`];
+          for (const name of presetList) {
+            items.push(`<option value="${esc(name)}" ${selectedVal === name ? 'selected' : ''}>${esc(name)}</option>`);
+          }
+          if (selectedVal && !presetList.includes(selectedVal)) {
+            items.push(`<option value="${esc(selectedVal)}" selected>${esc(selectedVal)}</option>`);
+          }
+          return items.join('');
+        };
 
         pane.innerHTML = `
           <div class="prefs-section">
@@ -1259,6 +1279,25 @@
               <span id="p-dsp-bal-val" style="min-width:36px;">${st.balance === 0 ? 'C' : st.balance < 0 ? 'L' + Math.abs(Math.round(st.balance * 100)) : 'R' + Math.round(st.balance * 100)}</span>
               <button class="lib-btn" id="p-dsp-bal-reset">Center</button>
             </div>
+          </div>
+
+          <div class="prefs-section">
+            <h4 style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <span>Context-Aware Media DSP (Music vs. Video / Speech)</span>
+              <span id="p-ctx-dsp-badge" style="font-size:10px;font-weight:700;letter-spacing:0.06em;padding:2px 7px;border-radius:999px;border:1px solid var(--border);background:${activeCtx === 'VIDEO' ? 'rgba(255,176,32,0.18)' : 'rgba(64,200,140,0.15)'};color:${activeCtx === 'VIDEO' ? '#ffbe4a' : '#58d69a'};">${esc(activeCtx)}</span>
+            </h4>
+            <p class="prefs-hint" style="margin-bottom:8px;">Automatically switch EQ and output processing when moving between music tracks and video/speech streams. Off by default.</p>
+            <label class="prefs-check"><input type="checkbox" id="p-ctx-dsp-auto" ${dPrefs.contextDspAutoSwitch ? 'checked' : ''} /> Enable automatic Music / Video DSP profile switching</label>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0;">
+              <span style="min-width:150px;">Music EQ Preset:</span>
+              <select id="p-ctx-music-preset" class="lib-select">${buildPresetOpts(musicPresetVal, true)}</select>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0;">
+              <span style="min-width:150px;">Video / Speech EQ Preset:</span>
+              <select id="p-ctx-video-preset" class="lib-select">${buildPresetOpts(videoPresetVal, false)}</select>
+            </div>
+            <label class="prefs-check"><input type="checkbox" id="p-ctx-vid-nocrossfeed" ${dPrefs.contextVideoBypassCrossfeed !== false ? 'checked' : ''} /> Bypass headphone crossfeed during video</label>
+            <label class="prefs-check"><input type="checkbox" id="p-ctx-vid-noglue" ${dPrefs.contextVideoDisableGlue !== false ? 'checked' : ''} /> Disable Tape/Tube Glue saturation during video</label>
           </div>
 
           <div class="prefs-section">
@@ -1343,6 +1382,41 @@
           balVal.textContent = 'C';
           dspApi.setModule('balance', 0);
           setStatus('Balance centered.');
+        });
+        const syncCtxBadge = () => {
+          const badge = pane.querySelector('#p-ctx-dsp-badge');
+          if (badge) {
+            const ctx = (window.OmniDeckContextDSP?.getContext?.() || 'music').toUpperCase();
+            badge.textContent = ctx;
+            badge.style.background = ctx === 'VIDEO' ? 'rgba(255,176,32,0.18)' : 'rgba(64,200,140,0.15)';
+            badge.style.color = ctx === 'VIDEO' ? '#ffbe4a' : '#58d69a';
+          }
+          const cf = pane.querySelector('#p-dsp-cf');
+          if (cf) cf.checked = Boolean(dspApi.getState?.()?.crossfeed);
+        };
+        pane.querySelector('#p-ctx-dsp-auto')?.addEventListener('change', (e) => {
+          if (hooks.updatePrefs) hooks.updatePrefs({ contextDspAutoSwitch: e.target.checked });
+          syncCtxBadge();
+          setStatus(e.target.checked ? 'Context-aware Music/Video DSP enabled.' : 'Context-aware DSP disabled (restored Music profile).');
+        });
+        pane.querySelector('#p-ctx-music-preset')?.addEventListener('change', (e) => {
+          if (hooks.updatePrefs) hooks.updatePrefs({ contextMusicEqPreset: e.target.value });
+          syncCtxBadge();
+          setStatus(e.target.value ? `Music EQ preset set to "${e.target.value}".` : 'Music EQ will keep/restore your active preset.');
+        });
+        pane.querySelector('#p-ctx-video-preset')?.addEventListener('change', (e) => {
+          if (hooks.updatePrefs) hooks.updatePrefs({ contextVideoEqPreset: e.target.value });
+          syncCtxBadge();
+          setStatus(e.target.value ? `Video/Speech EQ preset set to "${e.target.value}".` : 'Video playback will keep your current EQ curve.');
+        });
+        pane.querySelector('#p-ctx-vid-nocrossfeed')?.addEventListener('change', (e) => {
+          if (hooks.updatePrefs) hooks.updatePrefs({ contextVideoBypassCrossfeed: e.target.checked });
+          syncCtxBadge();
+          setStatus(e.target.checked ? 'Headphone crossfeed will bypass during video.' : 'Headphone crossfeed will remain active during video.');
+        });
+        pane.querySelector('#p-ctx-vid-noglue')?.addEventListener('change', (e) => {
+          if (hooks.updatePrefs) hooks.updatePrefs({ contextVideoDisableGlue: e.target.checked });
+          setStatus(e.target.checked ? 'Tape/Tube Glue will disable during video.' : 'Tape/Tube Glue will remain active during video.');
         });
         const fileIn = pane.querySelector('#p-conv-file');
         pane.querySelector('#p-conv-load').addEventListener('click', () => fileIn.click());

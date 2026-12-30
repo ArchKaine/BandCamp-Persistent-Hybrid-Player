@@ -1963,6 +1963,52 @@ test('Phase 3B Universal Ctrl+K Omnibar: v1.1.0 plugin, workspaces, queue, strea
   assert.ok(deckJs.includes("window.addEventListener('omnideck:search-youtube'"), 'deck.js must handle omnideck:search-youtube');
 });
 
+test('Phase 3C Context-Aware DSP: schema defaults/sanitization, deck switcher & prefs UI', () => {
+  const { DEFAULT_DECK_PREFS, applyDeckPrefsPatch } = require('../deck-prefs-schema');
+
+  assert.equal(DEFAULT_DECK_PREFS.contextDspAutoSwitch, false);
+  assert.equal(DEFAULT_DECK_PREFS.contextMusicEqPreset, '');
+  assert.equal(DEFAULT_DECK_PREFS.contextVideoEqPreset, 'Podcast / Speech');
+  assert.equal(DEFAULT_DECK_PREFS.contextVideoBypassCrossfeed, true);
+  assert.equal(DEFAULT_DECK_PREFS.contextVideoDisableGlue, true);
+
+  const target = { ...DEFAULT_DECK_PREFS };
+  applyDeckPrefsPatch(target, {
+    contextDspAutoSwitch: true,
+    contextMusicEqPreset: '  Rock  ',
+    contextVideoEqPreset: 'Vocal Clarity' + 'x'.repeat(200),
+    contextVideoBypassCrossfeed: false,
+    contextVideoDisableGlue: 'nope'
+  });
+  assert.equal(target.contextDspAutoSwitch, true);
+  assert.equal(target.contextMusicEqPreset, 'Rock');
+  assert.equal(target.contextVideoEqPreset.length, 120);
+  assert.equal(target.contextVideoBypassCrossfeed, false);
+  assert.equal(target.contextVideoDisableGlue, true);
+
+  const deckJs = fs.readFileSync(path.join(ROOT, 'deck.js'), 'utf8');
+  for (const token of [
+    'function applyContextDspForTrack(',
+    'savedMusicDspSnapshot',
+    'window.OmniDeckContextDSP = {',
+    'applyContextDspForTrack(track);'
+  ]) {
+    assert.ok(deckJs.includes(token), `deck.js must include ${token}`);
+  }
+
+  const prefsJs = fs.readFileSync(path.join(ROOT, 'prefs-ui.js'), 'utf8');
+  for (const id of [
+    'p-ctx-dsp-badge',
+    'p-ctx-dsp-auto',
+    'p-ctx-music-preset',
+    'p-ctx-video-preset',
+    'p-ctx-vid-nocrossfeed',
+    'p-ctx-vid-noglue'
+  ]) {
+    assert.ok(prefsJs.includes(id), `prefs-ui.js must include #${id}`);
+  }
+});
+
 
 
 

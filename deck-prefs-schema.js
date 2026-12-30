@@ -15,6 +15,11 @@ const DEFAULT_DECK_PREFS = {
   sponsorBlockCategories: ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic'],
   adBlockEnabled: true,
   videoAudioDelayMs: 0,
+  contextDspAutoSwitch: false,
+  contextMusicEqPreset: '',
+  contextVideoEqPreset: 'Podcast / Speech',
+  contextVideoBypassCrossfeed: true,
+  contextVideoDisableGlue: true,
   gapless: true,
   crossfadeSec: 0,
   crossfadeBpmSync: false,
@@ -143,6 +148,11 @@ function applyDeckPrefsPatch(target, patch) {
     const v = clampNum(patch.videoAudioDelayMs, 0, 500, true);
     if (v !== null) target.videoAudioDelayMs = v;
   }
+  if (typeof patch.contextDspAutoSwitch === 'boolean') target.contextDspAutoSwitch = patch.contextDspAutoSwitch;
+  if (typeof patch.contextMusicEqPreset === 'string') target.contextMusicEqPreset = patch.contextMusicEqPreset.trim().slice(0, 120);
+  if (typeof patch.contextVideoEqPreset === 'string') target.contextVideoEqPreset = patch.contextVideoEqPreset.trim().slice(0, 120);
+  if (typeof patch.contextVideoBypassCrossfeed === 'boolean') target.contextVideoBypassCrossfeed = patch.contextVideoBypassCrossfeed;
+  if (typeof patch.contextVideoDisableGlue === 'boolean') target.contextVideoDisableGlue = patch.contextVideoDisableGlue;
   if (typeof patch.gapless === 'boolean') target.gapless = patch.gapless;
   if (typeof patch.crossfadeSec === 'number' && Number.isFinite(patch.crossfadeSec)) {
     target.crossfadeSec = Math.round(Math.max(0, Math.min(10, patch.crossfadeSec)) * 2) / 2;
