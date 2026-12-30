@@ -1938,6 +1938,32 @@ test('Phase 3A Unified Media Library: SQLite v3 saved_streams, media_progress, r
   assert.ok(deckJs.includes('function syncVideoSaveBtn('), 'deck.js must sync #video-save-btn');
 });
 
+test('Phase 3B Universal Ctrl+K Omnibar: v1.1.0 plugin, workspaces, queue, streams, continue & YouTube search', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'bundled-plugins', 'command-palette', 'manifest.json'), 'utf8'));
+  assert.equal(manifest.version, '1.1.0');
+
+  const cmdJs = fs.readFileSync(path.join(ROOT, 'bundled-plugins', 'command-palette', 'index.js'), 'utf8');
+  for (const token of [
+    'listWorkspaces',
+    'OmniDeckQueue',
+    'continueItems',
+    'savedStreams',
+    'omnideck:search-youtube',
+    'omnideck:send-web-url',
+    'Stream URL',
+    'body.low-spec .od-cmdp-backdrop'
+  ]) {
+    assert.ok(cmdJs.includes(token), `command-palette v1.1.0 must include ${token}`);
+  }
+
+  const wsJs = fs.readFileSync(path.join(ROOT, 'workspace-layout.js'), 'utf8');
+  assert.ok(wsJs.includes('listWorkspaces()'), 'workspace-layout.js must expose listWorkspaces()');
+  const deckJs = fs.readFileSync(path.join(ROOT, 'deck.js'), 'utf8');
+  assert.ok(deckJs.includes('window.OmniDeckQueue ='), 'deck.js must expose window.OmniDeckQueue');
+  assert.ok(deckJs.includes("window.addEventListener('omnideck:search-youtube'"), 'deck.js must handle omnideck:search-youtube');
+});
+
+
 
 
 

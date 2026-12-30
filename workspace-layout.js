@@ -43,6 +43,9 @@
     activateWorkspace(id) {
       return panelApiBridge ? panelApiBridge.activateWorkspace(id) : false;
     },
+    listWorkspaces() {
+      return panelApiBridge ? panelApiBridge.listWorkspaces() : [];
+    },
     listPanels() {
       return VIEWS.map((v) => ({
         id: v.id,
@@ -1436,7 +1439,12 @@
       unregisterPanel: unregisterPanelImpl,
       openPanel: openPanelImpl,
       closePanel: closePanelImpl,
-      activateWorkspace: activateWorkspaceImpl
+      activateWorkspace: activateWorkspaceImpl,
+      listWorkspaces: () => (state?.workspaces || []).map((w) => ({
+        id: w.id,
+        name: w.name || w.id,
+        active: w.id === state?.activeId
+      }))
     };
 
     while (pendingPanels.length) {

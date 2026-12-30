@@ -1,9 +1,9 @@
 {
   "id": "command-palette",
-  "name": "Command Palette (Ctrl+K)",
-  "version": "1.0.3",
+  "name": "Universal Omnibar (Ctrl+K)",
+  "version": "1.1.0",
   "author": "OmniDeck Studio",
-  "description": "Fast fuzzy Command Palette (Ctrl+K / Cmd+K) for panels, EQ presets, DSP toggles, Auto-DJ steering, artist exemptions, and preferences.",
+  "description": "Universal Ctrl+K / Cmd+K Omnibar searching Local Library, Saved Streams, Continue items, Queue, YouTube Search, Workspaces, Panels, EQ presets, DSP toggles, Auto-DJ & Preferences.",
   "main": "index.js",
   "panels": []
 }
