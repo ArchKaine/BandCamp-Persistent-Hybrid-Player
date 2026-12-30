@@ -115,12 +115,12 @@
   // --- Custom Columns, Row Density, Auto-Organize & MusicBrainz Auto-Tagger ---
   const LIB_VIEW_KEY = 'bch_lib_view_prefs_v1';
   const LIB_COL_DEFS = [
-    { id: 'artist', label: 'Artist', width: '125px', def: true },
-    { id: 'genre', label: 'Genre', width: '105px', def: true },
+    { id: 'artist', label: 'Artist', width: '118px', def: true },
+    { id: 'genre', label: 'Genre', width: '94px', def: true },
     { id: 'year', label: 'Year', width: '46px', def: false },
     { id: 'bitrate', label: 'Bitrate (kbps)', width: '56px', def: false },
     { id: 'duration', label: 'Duration', width: '44px', def: true },
-    { id: 'codec', label: 'Format', width: '44px', def: true },
+    { id: 'codec', label: 'Format', width: '42px', def: true },
     { id: 'plays', label: 'Plays', width: '38px', def: true },
     { id: 'rg', label: 'ReplayGain dB', width: '58px', def: false },
     { id: 'dr', label: 'DR', width: '46px', def: false },
@@ -152,16 +152,26 @@
   function applyLibViewLayout() {
     panel.classList.toggle('lib-density-compact', libViewPrefs.density === 'compact');
     panel.classList.toggle('lib-density-comfortable', libViewPrefs.density === 'comfortable');
-    const widths = ['1fr'];
+    const widths = ['minmax(140px, 1fr)'];
+    let minW = 140 + 16; // Title min width + horizontal row padding
+    let colCount = 1;
     const head = panel.querySelector('#lib-track-head');
     for (const c of LIB_COL_DEFS) {
       const on = Boolean(libViewPrefs.cols[c.id]);
-      if (on) widths.push(c.width);
+      if (on) {
+        widths.push(c.width);
+        minW += parseInt(c.width, 10) || 48;
+        colCount++;
+      }
       const hEl = head?.querySelector(`[data-col="${c.id}"]`);
       if (hEl) hEl.hidden = !on;
     }
-    widths.push('108px');
+    widths.push('96px');
+    minW += 96;
+    colCount++;
+    minW += Math.max(0, colCount - 1) * 6; // 6px grid column gaps
     panel.style.setProperty('--lib-track-cols', widths.join(' '));
+    panel.style.setProperty('--lib-track-min-w', `${minW}px`);
   }
 
   function fmtBitrate(t) {
@@ -493,21 +503,24 @@
         </div>
         <div class="lib-pane">
           <div class="lib-pane-head"><span id="lib-tracks-head">Tracks</span><span class="dim">Right-click for options · Ctrl/Shift-click to multi-select</span></div>
-          <div class="lib-track-row lib-track-head" id="lib-track-head">
-            <span class="lib-sort-col" data-sort="title" data-col="title">Title</span>
-            <span class="lib-sort-col" data-sort="artist" data-col="artist">Artist</span>
-            <span class="lib-sort-col" data-sort="genre" data-col="genre">Genre</span>
-            <span class="lib-sort-col" data-sort="year" data-col="year">Year</span>
-            <span class="lib-sort-col" data-sort="bitrate" data-col="bitrate">kbps</span>
-            <span class="lib-sort-col" data-sort="duration" data-col="duration">Time</span>
-            <span class="lib-sort-col" data-sort="codec" data-col="codec">Fmt</span>
-            <span class="lib-sort-col" data-sort="plays" data-col="plays">Plays</span>
-            <span class="lib-sort-col" data-sort="rg" data-col="rg">RG dB</span>
-            <span data-col="dr" data-sort="drScore" title="Dynamic Range (TT-DR)">DR</span>
-            <span data-col="bpm" data-sort="bpm" title="Tempo (BPM)">BPM</span>
-            <span data-col="key" data-sort="musicalKey" title="Musical Key / Camelot">Key</span>
-            <span data-col="spec" data-sort="spectralStatus" title="Spectral / Fake-FLAC Status">Spec</span>
-            <span data-col="actions"></span>
+          <div class="lib-track-head-wrap" id="lib-track-head-wrap">
+            <div class="lib-track-row lib-track-head" id="lib-track-head">
+              <span class="lib-sort-col" data-sort="title" data-col="title">Title</span>
+              <span class="lib-sort-col" data-sort="artist" data-col="artist">Artist</span>
+              <span class="lib-sort-col" data-sort="genre" data-col="genre">Genre</span>
+              <span class="lib-sort-col" data-sort="year" data-col="year">Year</span>
+              <span class="lib-sort-col" data-sort="bitrate" data-col="bitrate">kbps</span>
+              <span class="lib-sort-col" data-sort="duration" data-col="duration">Time</span>
+              <span class="lib-sort-col" data-sort="codec" data-col="codec">Fmt</span>
+              <span class="lib-sort-col" data-sort="plays" data-col="plays">Plays</span>
+              <span class="lib-sort-col" data-sort="rg" data-col="rg">RG dB</span>
+              <span data-col="dr" data-sort="drScore" title="Dynamic Range (TT-DR)">DR</span>
+              <span data-col="bpm" data-sort="bpm" title="Tempo (BPM)">BPM</span>
+              <span data-col="key" data-sort="musicalKey" title="Musical Key / Camelot">Key</span>
+              <span data-col="spec" data-sort="spectralStatus" title="Spectral / Fake-FLAC Status">Spec</span>
+              <span data-col="actions"></span>
+            </div>
+            <div class="lib-track-row lib-track-head" id="lib-track-head-alt" hidden></div>
           </div>
           <div class="lib-list" id="lib-tracks" tabindex="0"></div>
         </div>
@@ -1013,6 +1026,44 @@
     window.dispatchEvent(new CustomEvent('omnideck:track-selected', { detail }));
   }
 
+  const ALT_TRACK_HEADERS = {
+    streams: {
+      cls: 'lib-row-streams',
+      cols: ['Title', 'Artist / Source', 'Source', 'Time', 'Type', 'Plays', '']
+    },
+    continue: {
+      cls: 'lib-row-continue',
+      cols: ['Title', 'Artist / Source', 'Source', 'Progress', '%', '']
+    },
+    playlists: {
+      cls: 'lib-row-playlists',
+      cols: ['Playlist', 'Folder', 'Type', 'Tracks', 'Fmt', '']
+    },
+    duplicates: {
+      cls: 'lib-row-duplicates',
+      cols: ['Title / File', 'Artist', 'Time', 'Fmt', 'Size', '']
+    }
+  };
+
+  function setTrackHeaderMode(mode) {
+    const mainHead = panel.querySelector('#lib-track-head');
+    const altHead = panel.querySelector('#lib-track-head-alt');
+    const headWrap = panel.querySelector('#lib-track-head-wrap');
+    if (headWrap) headWrap.scrollLeft = 0;
+    const spec = ALT_TRACK_HEADERS[mode];
+    if (!spec) {
+      if (mainHead) mainHead.hidden = false;
+      if (altHead) { altHead.hidden = true; altHead.innerHTML = ''; }
+      return;
+    }
+    if (mainHead) mainHead.hidden = true;
+    if (altHead) {
+      altHead.className = `lib-track-row lib-track-head ${spec.cls}`;
+      altHead.innerHTML = spec.cols.map((lbl) => `<span>${esc(lbl)}</span>`).join('');
+      altHead.hidden = false;
+    }
+  }
+
   function render() {
     renderEnvBanner();
     renderStatus();
@@ -1022,8 +1073,16 @@
     const albumsEl = panel.querySelector('#lib-albums');
     const tracksEl = panel.querySelector('#lib-tracks');
     const countsEl = panel.querySelector('#lib-counts');
+    if (tracksEl && !tracksEl.__horizScrollWired) {
+      tracksEl.__horizScrollWired = true;
+      tracksEl.addEventListener('scroll', () => {
+        const hw = panel.querySelector('#lib-track-head-wrap');
+        if (hw && hw.scrollLeft !== tracksEl.scrollLeft) hw.scrollLeft = tracksEl.scrollLeft;
+      }, { passive: true });
+    }
 
     if (smartView === 'streams') {
+      setTrackHeaderMode('streams');
       const allStreams = Array.isArray(snapshot.savedStreams) ? snapshot.savedStreams : [];
       const srcFilter = selectedArtist === '__ALL__' ? '' : selectedArtist.toLowerCase();
       const filtered = allStreams.filter((st) => {
@@ -1051,7 +1110,7 @@
       });
       tracksEl.innerHTML = filtered.length
         ? filtered.map((st) => `
-            <div class="lib-track-row" data-stream-id="${esc(st.id)}">
+            <div class="lib-track-row lib-row-streams" data-stream-id="${esc(st.id)}">
               <span class="ell" title="${esc(st.url)}">🌐 ${esc(st.title || st.url)}</span>
               <span class="ell dim">${esc(st.artist || st.source || 'Web')}</span>
               <span class="dim">${esc((st.source || 'WEB').toUpperCase())}</span>
@@ -1097,6 +1156,7 @@
     }
 
     if (smartView === 'continue') {
+      setTrackHeaderMode('continue');
       const allCont = Array.isArray(snapshot.continueItems) ? snapshot.continueItems : [];
       const filtered = allCont.filter((it) =>
         !searchQuery || `${it.title || ''} ${it.artist || ''} ${it.url || ''}`.toLowerCase().includes(searchQuery)
@@ -1109,13 +1169,12 @@
             const pct = it.durationSec > 0 ? Math.min(100, Math.round((it.positionSec / it.durationSec) * 100)) : 0;
             const posLabel = `${fmtTime(it.positionSec)}${it.durationSec > 0 ? ' / ' + fmtTime(it.durationSec) : ''}`;
             return `
-              <div class="lib-track-row" data-cont-key="${esc(it.mediaKey)}">
+              <div class="lib-track-row lib-row-continue" data-cont-key="${esc(it.mediaKey)}">
                 <span class="ell" title="${esc(it.url || it.mediaKey)}">⏯ ${esc(it.title || it.mediaKey)}</span>
                 <span class="ell dim">${esc(it.artist || it.source || '')}</span>
                 <span class="dim">${esc((it.source || 'local').toUpperCase())}</span>
                 <span class="dim mono">${esc(posLabel)}</span>
                 <span class="dim">${pct > 0 ? pct + '%' : '—'}</span>
-                <span></span>
                 <span class="lib-row-actions">
                   <button data-ct-act="resume" title="Resume playback">▶</button>
                   <button data-ct-act="clear" title="Remove from Continue">✕</button>
@@ -1157,6 +1216,7 @@
     }
 
     if (smartView === 'playlists') {
+      setTrackHeaderMode('playlists');
       const pls = (snapshot.playlists || []).filter((pl) =>
         !searchQuery || pl.name.toLowerCase().includes(searchQuery) || pl.path.toLowerCase().includes(searchQuery)
       );
@@ -1164,13 +1224,12 @@
       albumsEl.innerHTML = `<div class="lib-item active">${pls.length} playlist(s)</div>`;
       tracksEl.innerHTML = pls.length
         ? pls.map((pl) => `
-            <div class="lib-track-row" data-m3u="${esc(pl.path)}">
+            <div class="lib-track-row lib-row-playlists" data-m3u="${esc(pl.path)}">
               <span class="ell" title="${esc(pl.path)}">🎵 ${esc(pl.name)}</span>
               <span class="ell dim">${esc(pl.path.split(/[/\\]/).slice(-2, -1)[0] || '')}</span>
               <span class="dim">Playlist</span>
               <span class="dim">${pl.trackCount} trk</span>
               <span class="dim">M3U</span>
-              <span></span>
               <span class="lib-row-actions">
                 <button data-m3u-act="play" title="Play Playlist">▶</button>
                 <button data-m3u-act="next" title="Play Next">⏭</button>
@@ -1203,6 +1262,7 @@
     }
 
     if (smartView === 'duplicates') {
+      setTrackHeaderMode('duplicates');
       artistsEl.innerHTML = `<div class="lib-item active">Duplicate Scan</div>`;
       albumsEl.innerHTML = `<div class="lib-item active">${duplicateGroups.length} group(s)</div>`;
       tracksEl.innerHTML = duplicateGroups.length
@@ -1210,10 +1270,10 @@
             <div class="lib-dupe-group">
               <div class="lib-dupe-head">${esc(g.reason)} (${g.tracks.length} files)</div>
               ${g.tracks.map((t) => `
-                <div class="lib-track-row" data-path="${esc(t.path)}">
+                <div class="lib-track-row lib-row-duplicates" data-path="${esc(t.path)}">
                   <span class="ell" title="${esc(t.path)}">${esc(t.title)} — <span class="dim">${esc(t.path)}</span></span>
                   <span class="ell dim">${esc(t.artist)}</span>
-<span class="dim">${fmtTime(t.duration)}</span>
+                  <span class="dim">${fmtTime(t.duration)}</span>
                   <span class="dim">${esc(t.codec)}</span>
                   <span class="dim">${Math.round((t.size || 0) / 1048576 * 10) / 10}MB</span>
                   <span class="lib-row-actions">
@@ -1231,6 +1291,8 @@
       updateSelectionUi();
       return;
     }
+
+    setTrackHeaderMode('tracks');
 
     const base = getBaseTracks();
 
@@ -1358,6 +1420,7 @@
             </span>
           </div>
         `;
+    tracksEl.__renderTrackRow = renderTrackRowHtml;
 
     const initCap = Math.max(200, Number(perfProfileCfg.initialRows || 800));
     renderedTrackCount = Math.min(visibleTracksCache.length, initCap);
@@ -1402,41 +1465,16 @@
     if (!tracksEl.__progScrollWired) {
       tracksEl.__progScrollWired = true;
       tracksEl.addEventListener('scroll', () => {
+        if (['streams', 'continue', 'playlists', 'duplicates'].includes(smartView)) return;
         if (renderedTrackCount >= visibleTracksCache.length) return;
         if (tracksEl.scrollTop + tracksEl.clientHeight < tracksEl.scrollHeight - 320) return;
         const step = Math.max(200, Number(perfProfileCfg.chunkRows || 500));
         const start = renderedTrackCount;
         const end = Math.min(visibleTracksCache.length, start + step);
         if (end <= start) return;
-        const vcNow = libViewPrefs.cols;
+        const rowFn = tracksEl.__renderTrackRow || renderTrackRowHtml;
         const tmp = document.createElement('div');
-        tmp.innerHTML = visibleTracksCache.slice(start, end).map((t, i) => {
-          const idx = start + i;
-          const vc = vcNow;
-          return `
-          <div class="lib-track-row ${selectedPaths.has(t.path) ? 'selected' : ''}" data-path="${esc(t.path)}" data-idx="${idx}">
-            <span class="ell" title="${esc(t.title)} — ${esc(t.album)}">${esc(t.title)}</span>
-            ${vc.artist ? `<span class="ell dim">${esc(t.artist)}</span>` : ''}
-            ${vc.genre ? `<span class="ell dim" title="${esc(t.genre || '')}">${esc(t.genre || '—')}</span>` : ''}
-            ${vc.year ? `<span class="dim">${esc(t.year || '—')}</span>` : ''}
-            ${vc.bitrate ? `<span class="dim">${fmtBitrate(t)}</span>` : ''}
-            ${vc.duration ? `<span class="dim">${fmtTime(t.duration)}</span>` : ''}
-            ${vc.codec ? `<span class="dim">${esc(t.codec)}</span>` : ''}
-            ${vc.plays ? `<span class="dim" title="Play count">▶${t.playCount || 0}</span>` : ''}
-            ${vc.rg ? `<span class="dim" title="ReplayGain Track Gain">${esc(fmtRgDb(t))}</span>` : ''}
-            ${vc.dr ? `<span class="dim" style="${t.drScore != null ? (t.drScore >= 10 ? 'color:#4ade80;' : t.drScore >= 7 ? 'color:#fbbf24;' : 'color:#f87171;') : ''}" title="${t.drScore != null ? `Dynamic Range: DR${Math.round(t.drScore)} (${t.drScore})${t.clippedSamples ? ` · ${t.clippedSamples} clipped runs` : ''}` : 'Not scanned yet'}">${t.drScore != null ? `DR${Math.round(t.drScore)}${t.clippedSamples ? '!' : ''}` : '—'}</span>` : ''}
-            ${vc.bpm ? `<span class="dim" title="Detected Tempo (BPM)">${t.bpm ? `${t.bpm}` : '—'}</span>` : ''}
-            ${vc.key ? `<span class="dim" title="${t.musicalKey ? `${t.musicalKey} (Camelot ${t.camelot || ''})` : 'Not analyzed yet'}">${t.musicalKey ? `${esc(t.musicalKey)}` : '—'}</span>` : ''}
-            ${vc.spec ? `<span class="dim" style="${t.spectralStatus === 'clean' ? 'color:#4ade80;' : t.spectralStatus === 'shelf-19k' ? 'color:#fbbf24;' : t.spectralStatus === 'shelf-16k' ? 'color:#f87171;' : ''}" title="${t.spectralStatus === 'clean' ? 'Full-spectrum lossless (20kHz+)' : t.spectralStatus === 'shelf-19k' ? 'Possible 19kHz shelf (320k / vocoder)' : t.spectralStatus === 'shelf-16k' ? 'Likely Fake-FLAC / 16kHz shelf' : 'Not scanned / lossy source'}">${t.spectralStatus === 'clean' ? 'OK' : t.spectralStatus === 'shelf-19k' ? '~19k' : t.spectralStatus === 'shelf-16k' ? '16k!' : '—'}</span>` : ''}
-            <span class="lib-row-actions">
-              <button data-act="play" title="Play Now">▶</button>
-              <button data-act="next" title="Play Next">⏭</button>
-              <button data-act="queue" title="Add to Queue">+</button>
-              <button data-act="tags" title="Edit Tags & Art">🏷</button>
-            </span>
-          </div>
-        `;
-        }).join('');
+        tmp.innerHTML = visibleTracksCache.slice(start, end).map((t, i) => rowFn(t, start + i)).join('');
         wireTrackActions(tmp);
         const frag = document.createDocumentFragment();
         while (tmp.firstChild) frag.appendChild(tmp.firstChild);
@@ -2624,8 +2662,9 @@
       const st = document.createElement('style');
       st.id = 'lib-sort-nav-css';
       st.textContent = `
-        .lib-track-head { font-size: 11px; font-weight: 600; opacity: 0.85; border-bottom: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.22); user-select: none; }
-        .lib-sort-col { cursor: pointer; white-space: nowrap; }
+        .lib-track-head { font-size: 11px; font-weight: 600; opacity: 0.85; user-select: none; }
+        .lib-track-head > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .lib-sort-col { cursor: pointer; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
         .lib-sort-col:hover, .lib-sort-col.active { color: var(--accent, #6ee7b7); opacity: 1; }
         #lib-tracks:focus { outline: 1px solid rgba(110,231,183,0.35); outline-offset: -1px; }
       `;

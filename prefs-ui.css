@@ -60,7 +60,7 @@ body.theme-sync-browser .prefs-nav-btn.active {
 
 .prefs-body {
   display: grid;
-  grid-template-columns: 180px 1fr;
+  grid-template-columns: minmax(145px, 180px) minmax(0, 1fr);
   flex: 1;
   min-height: 0;
 }
@@ -98,6 +98,8 @@ body.theme-sync-browser .prefs-nav-btn.active {
 .prefs-pane {
   padding: 14px 16px;
   overflow-y: auto;
+  overflow-x: hidden;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -146,6 +148,7 @@ body.theme-sync-browser .prefs-nav-btn.active {
   font-size: 11px;
   color: var(--text-muted, #a8b2c4);
   line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .prefs-folder-list {

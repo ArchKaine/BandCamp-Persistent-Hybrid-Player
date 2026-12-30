@@ -2225,6 +2225,28 @@ test('video-stage-ui.js: SponsorBlock markers/matching, chapters, speed labels, 
   assert.ok(pkg.build.files.includes('video-stage-ui.js'));
 });
 
+test('UI layout & overlap fixes: library columns min-width, header scroll sync, smart-view grids & prefs overflow', () => {
+  const libCss = fs.readFileSync(path.join(ROOT, 'library-ui.css'), 'utf8');
+  assert.ok(libCss.includes('minmax(105px, 165px) minmax(110px, 175px) minmax(0, 1fr)'), 'lib-panes must shrink responsively at 820px default width');
+  assert.ok(libCss.includes('min-width: var(--lib-track-min-w, 0);'), 'lib-track-row must enforce --lib-track-min-w floor');
+  assert.ok(libCss.includes('#lib-tracks {\n  overflow-x: auto;'), '#lib-tracks must allow horizontal scrolling instead of crushing columns');
+  for (const cls of ['.lib-row-streams', '.lib-row-continue', '.lib-row-playlists', '.lib-row-duplicates']) {
+    assert.ok(libCss.includes(cls), `library-ui.css must define ${cls}`);
+  }
+
+  const libJs = fs.readFileSync(path.join(ROOT, 'library-ui.js'), 'utf8');
+  assert.ok(libJs.includes("const widths = ['minmax(140px, 1fr)'];"), 'Title column must enforce minimum 140px floor');
+  assert.ok(libJs.includes('--lib-track-min-w'), 'applyLibViewLayout must compute --lib-track-min-w');
+  assert.ok(libJs.includes('function setTrackHeaderMode('), 'library-ui.js must switch headers per smart view');
+  assert.ok(libJs.includes('hw.scrollLeft = tracksEl.scrollLeft'), 'header wrapper must sync horizontal scroll with #lib-tracks');
+  assert.ok(libJs.includes('tracksEl.__renderTrackRow = renderTrackRowHtml;'), 'progressive scroll must use fresh track row renderer');
+  assert.ok(libJs.includes('overflow: hidden; text-overflow: ellipsis;'), '.lib-sort-col must truncate cleanly');
+
+  const prefsCss = fs.readFileSync(path.join(ROOT, 'prefs-ui.css'), 'utf8');
+  assert.ok(prefsCss.includes('minmax(145px, 180px) minmax(0, 1fr)'), 'prefs-body must allow pane shrinking');
+  assert.ok(prefsCss.includes('overflow-wrap: anywhere;'), '.prefs-hint must wrap long paths');
+});
+
 
 
 
