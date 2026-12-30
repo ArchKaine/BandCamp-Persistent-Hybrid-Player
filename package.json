@@ -2,7 +2,7 @@
   "name": "bandcamp-hybrid-desktop",
   "version": "5.0.3",
   "desktopName": "io.github.archkaine.BandcampPlayer.desktop",
-  "description": "OmniDeck Studio — cross-platform (Linux, Windows, macOS) frameless music player with 10-band EQ & DSP, Multi-Tab Queues, Winamp .wsz/.eqf import, Lyrics Drawer, Waveform Scrubber, Theater Mode, Media Library with ffmpeg transcoder, Regex tag cleanup, MusicBrainz auto-tagging, Offline Stats, projectM visualizer, and Bandcamp bridge",
+  "description": "OmniDeck Studio — cross-platform (Linux, Windows, macOS) media studio with BSP tiling workspaces, local & web video (SponsorBlock, AdBlock, Chrome extensions, A-B clip export), mastering 10-band EQ & Context-Aware DSP, Unified SQLite Library v3, portable .zip backups, omnideck:// control, 13 bundled plugins, and persistent Bandcamp bridge",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -74,16 +74,24 @@
       "video-stage-ui.js",
       "bundled-plugins/**/*"
     ],
+    "protocols": [
+      {
+        "name": "OmniDeck Studio",
+        "schemes": [
+          "omnideck"
+        ]
+      }
+    ],
     "linux": {
       "target": [
         "AppImage",
         "rpm"
       ],
-      "category": "AudioVideo;Audio;Player;",
+      "category": "AudioVideo;Audio;Music;Video;Player;",
       "icon": "icon.png",
       "desktop": {
         "entry": {
-          "StartupWMClass": "bandcamp-hybrid-desktop"
+          "StartupWMClass": "io.github.archkaine.BandcampPlayer"
         }
       }
     },

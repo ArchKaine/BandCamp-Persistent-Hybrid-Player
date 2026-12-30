@@ -36,20 +36,25 @@ cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Type=Application
 Name=OmniDeck Studio
-Comment=Cross-platform desktop music player with 10-band EQ & DSP, Multi-Tab Queues, Media Library, ffmpeg transcoder, Theater Mode, projectM, and Bandcamp bridge
-Exec="${ELECTRON_BIN}" "${APP_DIR}"
+Comment=Cross-platform media studio with EQ & DSP, local/web video, SponsorBlock, Unified Library v3, backups, MilkDrop/projectM, and Bandcamp bridge
+Exec="${ELECTRON_BIN}" "${APP_DIR}" %U
 Path=${APP_DIR}
 ${ICON_LINE}
 Terminal=false
-Categories=AudioVideo;Audio;Music;Player;
+Categories=AudioVideo;Audio;Music;Video;Player;
 StartupWMClass=${APP_ID}
 StartupNotify=true
-Keywords=bandcamp;music;player;audio;projectm;equalizer;
-Actions=ForceX11;
+Keywords=bandcamp;music;video;player;audio;projectm;equalizer;omnideck;
+MimeType=audio/mpeg;audio/flac;audio/ogg;audio/opus;audio/wav;audio/x-wav;audio/mp4;audio/aac;audio/x-aiff;audio/x-mpegurl;application/vnd.apple.mpegurl;video/mp4;video/webm;video/x-matroska;video/quicktime;video/x-msvideo;x-scheme-handler/omnideck;
+Actions=ForceX11;LowSpec;
 
 [Desktop Action ForceX11]
 Name=Launch in X11 Mode
-Exec="${ELECTRON_BIN}" "${APP_DIR}" --ozone-platform=x11
+Exec="${ELECTRON_BIN}" "${APP_DIR}" --ozone-platform=x11 %U
+
+[Desktop Action LowSpec]
+Name=Launch in Low-Spec / No-GPU Mode
+Exec="${ELECTRON_BIN}" "${APP_DIR}" --low-spec %U
 EOF
 
 chmod 644 "$DESKTOP_FILE"
@@ -68,4 +73,4 @@ echo "Installed launcher: $DESKTOP_FILE"
 if [ -n "$ICON_LINE" ]; then
   echo "Installed icon:     $ICON_DIR/${APP_ID}.png"
 fi
-echo "You can now launch 'Bandcamp Studio Deck' from your KDE app menu."
+echo "You can now launch 'OmniDeck Studio' from your app menu."
