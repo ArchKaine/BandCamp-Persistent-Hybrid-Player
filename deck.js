@@ -176,7 +176,11 @@
     analysisSmoothing: 0.72,
     videoOpen: false,
     videoAutoPauseViz: true,
-    webVideoQuality: 'auto'
+    webVideoQuality: 'auto',
+    sponsorBlockEnabled: true,
+    sponsorBlockCategories: ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic'],
+    adBlockEnabled: true,
+    videoAudioDelayMs: 0
   };
   let desktopSettings = {
     openDeckOnStart: true,
@@ -404,8 +408,10 @@
     const q = opts.quality || track?.webQuality || deckPrefs.webVideoQuality || 'auto';
     const low = lowSpecActive ? '1' : '0';
     const startSec = Math.max(0, Number(opts.startSec) || 0);
+    const lang = opts.lang || track?.webAudioLang || '';
     const webUrl = track?.webUrl || track?.pageUrl || track?.releaseUrl || '';
     let url = `bc-local://web-stream/${encodeURIComponent(webId)}?q=${encodeURIComponent(q)}&low=${low}`;
+    if (lang && lang !== 'auto') url += `&lang=${encodeURIComponent(lang)}`;
     if (startSec > 0.05) url += `&t=${startSec.toFixed(2)}`;
     if (webUrl) url += `&u=${encodeURIComponent(webUrl)}`;
     return url;
@@ -453,8 +459,15 @@
   function mountVideoDecks() {
     const inner = $('video-stage-inner');
     if (!inner) return;
-    if (deckA.parentElement !== inner) inner.appendChild(deckA);
-    if (deckB.parentElement !== inner) inner.appendChild(deckB);
+    const osd = $('video-osd');
+    if (deckA.parentElement !== inner) {
+      if (osd && osd.parentElement === inner) inner.insertBefore(deckA, osd);
+      else inner.appendChild(deckA);
+    }
+    if (deckB.parentElement !== inner) {
+      if (osd && osd.parentElement === inner) inner.insertBefore(deckB, osd);
+      else inner.appendChild(deckB);
+    }
   }
 
   function syncTheaterVideoMount() {
@@ -614,7 +627,280 @@
       if (typeof kickVisualizer === 'function') kickVisualizer();
       if (typeof ensureEqRtaLoop === 'function') ensureEqRtaLoop();
     }
+    applyVideoAudioDelay();
+    syncVideoOsdState();
   }
+
+  // === SponsorBlock, Chapters, A/V Sync Delay & Pro Video OSD Helpers ===
+  const SB_CAT_META = {
+    sponsor: { label: 'Sponsor', color: '#00d400' },
+    selfpromo: { label: 'Self-Promo', color: '#ffff00' },
+    interaction: { label: 'Interaction', color: '#cc00ff' },
+    intro: { label: 'Intro', color: '#00ffff' },
+    outro: { label: 'Outro', color: '#0202ed' },
+    preview: { label: 'Preview', color: '#008fd6' },
+    music_offtopic: { label: 'Non-Music', color: '#ff9900' },
+    filler: { label: 'Filler', color: '#7300ff' }
+  };
+  const VIDEO_SYNC_STEPS_MS = [0, 50, 100, 150, 200, 300, 400];
+  let activeSponsorSegments = [];
+  let activeSponsorTrackKey = '';
+  let sbSkippedUuids = new Set();
+  let sbUndoSegment = null;
+  let sbPillTimer = null;
+  let vidOsdHideTimer = null;
+  let vidOsdFlashTimer = null;
+  let vidOsdHoveringBar = false;
+  let vidOsdScrubbing = false;
+
+  function applyVideoAudioDelay() {
+    if (!videoAudioDelayNode || !audioCtx) return;
+    const ms = isActiveVideoElement()
+      ? Math.max(0, Math.min(500, Number(deckPrefs.videoAudioDelayMs) || 0))
+      : 0;
+    try {
+      videoAudioDelayNode.delayTime.setTargetAtTime(ms / 1000, audioCtx.currentTime, 0.015);
+    } catch {
+      videoAudioDelayNode.delayTime.value = ms / 1000;
+    }
+  }
+
+  function flashVideoOsd(text) {
+    const el = $('vid-osd-flash');
+    if (!el || !isActiveVideoElement()) return;
+    el.textContent = String(text || '');
+    el.hidden = false;
+    if (vidOsdFlashTimer) clearTimeout(vidOsdFlashTimer);
+    vidOsdFlashTimer = setTimeout(() => {
+      vidOsdFlashTimer = null;
+      el.hidden = true;
+    }, 750);
+  }
+
+  function revealVideoOsd() {
+    const inner = $('video-stage-inner');
+    if (!inner) return;
+    inner.classList.remove('osd-hidden');
+    if (vidOsdHideTimer) {
+      clearTimeout(vidOsdHideTimer);
+      vidOsdHideTimer = null;
+    }
+    if (isActiveVideoPlaying() && !vidOsdHoveringBar && !vidOsdScrubbing) {
+      vidOsdHideTimer = setTimeout(() => {
+        vidOsdHideTimer = null;
+        if (isActiveVideoPlaying() && !vidOsdHoveringBar && !vidOsdScrubbing) {
+          inner.classList.add('osd-hidden');
+        }
+      }, 2500);
+    }
+  }
+
+  function hideSponsorPill() {
+    const pill = $('vid-sb-pill');
+    if (pill) pill.hidden = true;
+    sbUndoSegment = null;
+    if (sbPillTimer) {
+      clearTimeout(sbPillTimer);
+      sbPillTimer = null;
+    }
+  }
+
+  function showSponsorUndoPill(seg) {
+    const pill = $('vid-sb-pill');
+    const txt = $('vid-sb-pill-text');
+    const btn = $('vid-sb-pill-btn');
+    if (!pill || !txt || !btn || !seg) return;
+    const meta = SB_CAT_META[seg.category] || { label: seg.category || 'Segment', color: '#00d400' };
+    sbUndoSegment = seg;
+    pill.style.borderColor = meta.color;
+    txt.textContent = `⏭ Skipped ${meta.label}`;
+    btn.textContent = 'Undo';
+    pill.hidden = false;
+    if (sbPillTimer) clearTimeout(sbPillTimer);
+    sbPillTimer = setTimeout(() => {
+      sbPillTimer = null;
+      pill.hidden = true;
+      sbUndoSegment = null;
+    }, 6500);
+  }
+
+  function renderSponsorBlockMarkers() {
+    const targets = [$('vid-sb-markers'), $('seek-sb-markers')].filter(Boolean);
+    if (!targets.length) return;
+    const { dur } = getPlaybackTiming();
+    const enabled = deckPrefs.sponsorBlockEnabled !== false;
+    if (!enabled || !activeSponsorSegments.length || !(dur > 0)) {
+      for (const el of targets) el.innerHTML = '';
+      return;
+    }
+    const html = activeSponsorSegments.map((seg) => {
+      const startPct = Math.max(0, Math.min(100, (seg.start / dur) * 100));
+      const endPct = Math.max(startPct, Math.min(100, (seg.end / dur) * 100));
+      const widthPct = Math.max(0.4, endPct - startPct);
+      const meta = SB_CAT_META[seg.category] || { color: '#00d400' };
+      return `<div class="sb-seg" style="left:${startPct.toFixed(2)}%;width:${widthPct.toFixed(2)}%;background:${meta.color}"></div>`;
+    }).join('');
+    for (const el of targets) el.innerHTML = html;
+  }
+
+  async function loadSponsorSegmentsForTrack(track) {
+    const trackKey = track ? `${track.id || ''}|${track.webUrl || ''}` : '';
+    activeSponsorTrackKey = trackKey;
+    activeSponsorSegments = [];
+    sbSkippedUuids.clear();
+    hideSponsorPill();
+    renderSponsorBlockMarkers();
+    if (!track || !isWebVideoTrack(track) || !bridge?.webVideo?.getSponsorSegments) {
+      syncVideoOsdState();
+      return;
+    }
+    const url = track.webUrl || track.pageUrl || track.releaseUrl || '';
+    if (!url) {
+      syncVideoOsdState();
+      return;
+    }
+    try {
+      const res = await bridge.webVideo.getSponsorSegments({
+        url,
+        categories: Array.isArray(deckPrefs.sponsorBlockCategories) ? deckPrefs.sponsorBlockCategories : undefined
+      });
+      if (activeSponsorTrackKey !== trackKey) return;
+      if (res?.ok && Array.isArray(res.segments)) {
+        activeSponsorSegments = res.segments;
+      }
+    } catch {}
+    renderSponsorBlockMarkers();
+    syncVideoOsdState();
+  }
+
+  function checkSponsorBlockSkip(curTime) {
+    if (deckPrefs.sponsorBlockEnabled === false) return;
+    if (!activeSponsorSegments.length || !audio || audio.paused) return;
+    for (const seg of activeSponsorSegments) {
+      if (!seg || sbSkippedUuids.has(seg.uuid)) continue;
+      if (curTime >= seg.start && curTime < seg.end - 0.5) {
+        sbSkippedUuids.add(seg.uuid);
+        seekActiveDeck(seg.end);
+        showSponsorUndoPill(seg);
+        return;
+      }
+    }
+  }
+
+  function updateVideoChapterReadout(curTime) {
+    const el = $('vid-osd-chapter');
+    if (!el) return;
+    const track = state?.tracks?.[state.currentIndex];
+    const chapters = Array.isArray(track?.chapters) ? track.chapters : [];
+    if (!chapters.length) {
+      if (el.textContent) el.textContent = '';
+      return;
+    }
+    const active = chapters.find((ch) => curTime >= ch.start && (ch.end <= ch.start || curTime < ch.end))
+      || chapters[chapters.length - 1];
+    const nextText = active?.title ? `📑 ${active.title}` : '';
+    if (el.textContent !== nextText) el.textContent = nextText;
+  }
+
+  function syncVideoOsdState() {
+    const hasVideo = isActiveVideoElement();
+    const playing = isPlayingGlobal();
+    const curTrack = state?.tracks?.[state.currentIndex] || null;
+    const osd = $('video-osd');
+    if (osd) osd.hidden = !hasVideo;
+
+    const playBtn = $('vid-osd-play');
+    if (playBtn) playBtn.textContent = playing ? '⏸' : '▶';
+
+    const v = prefs.muted ? 0 : Number(prefs.volume ?? 0.85);
+    const muteBtn = $('vid-osd-mute');
+    if (muteBtn) muteBtn.textContent = v === 0 ? '🔇' : v < 0.5 ? '🔉' : '🔊';
+    const volEl = $('vid-osd-vol');
+    if (volEl && document.activeElement !== volEl) volEl.value = String(v);
+
+    const speedBtn = $('vid-osd-speed');
+    if (speedBtn) {
+      const r = Number(prefs.playbackRate || 1.0);
+      speedBtn.textContent = `${r.toFixed(2).replace(/\.00$/, '.0')}×`;
+      speedBtn.classList.toggle('active', Math.abs(r - 1.0) > 0.01);
+    }
+
+    const syncMs = Math.max(0, Math.min(500, Number(deckPrefs.videoAudioDelayMs) || 0));
+    const syncBtn = $('vid-osd-sync');
+    if (syncBtn) {
+      syncBtn.textContent = `Sync ${syncMs}ms`;
+      syncBtn.classList.toggle('active', syncMs > 0);
+    }
+
+    const eqBtn = $('vid-osd-eq');
+    if (eqBtn) eqBtn.classList.toggle('active', Boolean(deckPrefs.eqOpen || eqEnabled));
+
+    const sbOn = deckPrefs.sponsorBlockEnabled !== false;
+    const sbCount = activeSponsorSegments.length;
+    const sbLabel = sbOn ? (sbCount > 0 ? `SB (${sbCount})` : 'SB') : 'SB OFF';
+    for (const id of ['vid-osd-sb', 'video-sb-btn']) {
+      const b = $(id);
+      if (!b) continue;
+      b.textContent = sbLabel;
+      b.classList.toggle('active', sbOn);
+      b.title = sbOn
+        ? `SponsorBlock ON${sbCount ? ` · ${sbCount} segment${sbCount === 1 ? '' : 's'} detected` : ''} (click to toggle)`
+        : 'SponsorBlock OFF (click to enable)';
+    }
+
+    const hasSub = Boolean(activeSubRawVtt);
+    const osdCc = $('vid-osd-cc');
+    if (osdCc) {
+      osdCc.disabled = !hasSub;
+      osdCc.classList.toggle('active', hasSub && subtitlesEnabled);
+    }
+
+    const osdPip = $('vid-osd-pip');
+    if (osdPip) {
+      const canPip = Boolean(hasVideo && document.pictureInPictureEnabled);
+      osdPip.disabled = !canPip;
+      osdPip.classList.toggle('active', Boolean(document.pictureInPictureElement === audio));
+    }
+
+    const osdFs = $('vid-osd-fs');
+    if (osdFs) {
+      const isFs = Boolean(document.fullscreenElement && document.fullscreenElement === $('video-stage-inner'));
+      osdFs.classList.toggle('active', isFs);
+      osdFs.textContent = isFs ? '🗗' : '⛶';
+    }
+
+    const langSel = $('vid-osd-lang');
+    if (langSel) {
+      const langs = Array.isArray(curTrack?.webAudioLangs) ? curTrack.webAudioLangs : [];
+      if (isWebVideoTrack(curTrack) && langs.length > 1) {
+        const sig = langs.map((l) => l.code).join(',');
+        if (langSel.dataset.langsSig !== sig) {
+          langSel.dataset.langsSig = sig;
+          langSel.innerHTML = `<option value="auto">🌐 Auto</option>` +
+            langs.map((l) => `<option value="${escapeHtml(l.code)}">🌐 ${escapeHtml(l.label || l.code.toUpperCase())}</option>`).join('');
+        }
+        langSel.value = curTrack.webAudioLang || 'auto';
+        langSel.hidden = false;
+      } else {
+        langSel.hidden = true;
+      }
+    }
+
+    if (!playing || !hasVideo) {
+      const inner = $('video-stage-inner');
+      if (inner) inner.classList.remove('osd-hidden');
+      if (vidOsdHideTimer) { clearTimeout(vidOsdHideTimer); vidOsdHideTimer = null; }
+    }
+  }
+
+  window.__onSponsorBlockPrefsChanged = () => {
+    renderSponsorBlockMarkers();
+    syncVideoOsdState();
+    const curTrack = state?.tracks?.[state.currentIndex];
+    if (curTrack && isWebVideoTrack(curTrack)) {
+      loadSponsorSegmentsForTrack(curTrack);
+    }
+  };
 
   function applySubtitlesToDeck(targetEl = audio) {
     for (const el of [deckA, deckB]) {
@@ -920,6 +1206,7 @@
   let analyserL = null;
   let analyserR = null;
   let masterGain = null;
+  let videoAudioDelayNode = null;
   let freqData = null;
   let timeData = null;
   let timeL = null;
@@ -2078,7 +2365,9 @@
     postDspSumNode.connect(splitter);
     splitter.connect(analyserL, 0);
     splitter.connect(analyserR, 1);
-    analyser.connect(masterGain);
+    videoAudioDelayNode = audioCtx.createDelay(0.6);
+    analyser.connect(videoAudioDelayNode);
+    videoAudioDelayNode.connect(masterGain);
     masterGain.connect(audioCtx.destination);
 
     // Let masterGain handle volume while keeping both deck elements at unity
@@ -2087,6 +2376,7 @@
     deckB.volume = 1.0;
     deckB.muted = false;
     applyVolumeNodes();
+    applyVideoAudioDelay();
     applyReplayGainNode();
     applyEqNodes();
     applyGlueNodes();
@@ -4099,6 +4389,7 @@
       if (typeof window.__refreshLyricsForTrack === 'function') window.__refreshLyricsForTrack(track);
       if (typeof window.__loadWaveformForTrack === 'function') window.__loadWaveformForTrack(track);
       loadSubtitlesForTrack(track);
+      loadSponsorSegmentsForTrack(track);
       syncVideoStageUi();
       if (deckPrefs.autoAnalyzeOnPlay !== false && !isTrackVideoCandidate(track) && bridge?.library?.analyzeSingleIfMissing) {
         const _fp = track?.localPath || track?.filePath || track?.path || '';
@@ -4533,7 +4824,10 @@
     prefs.playbackRate = next;
     audio.playbackRate = next;
     savePrefs();
-    $('speed-btn').textContent = `${next.toFixed(2).replace(/\.00$/, '.0')}x`;
+    const label = `${next.toFixed(2).replace(/\.00$/, '.0')}x`;
+    $('speed-btn').textContent = label;
+    syncVideoOsdState();
+    flashVideoOsd(`Speed ${label}`);
   }
 
   function toggleShuffle() {
@@ -5893,10 +6187,18 @@
 
   // Media events (bound via onActiveAudio so fading-out standby deck never fires UI/ended/timeupdate events)
   onActiveAudio('play', () => {
+    ensureAudioGraph();
     if (audioCtx && audioCtx.state === 'suspended') {
       audioCtx.resume().catch(() => {});
     }
+    if (audio) {
+      audio.volume = 1.0;
+      audio.muted = false;
+    }
+    applyVideoAudioDelay();
+    bridge?.bandcampView?.pauseMedia?.().catch(() => {});
     syncVideoStageUi();
+    revealVideoOsd();
     kickVisualizer();
     if (typeof ensureEqRtaLoop === 'function') ensureEqRtaLoop();
     if (typeof window.__syncAnalysisLoop === 'function') window.__syncAnalysisLoop();
@@ -5906,9 +6208,19 @@
   });
 
   onActiveAudio('playing', () => {
+    ensureAudioGraph();
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+    if (audio) {
+      audio.volume = 1.0;
+      audio.muted = false;
+    }
+    applyVideoAudioDelay();
     const track = state?.tracks?.[state.currentIndex];
     if (track?.id) streamRefreshTried.delete(track.id);
     syncVideoStageUi();
+    revealVideoOsd();
   });
 
   onActiveAudio('pause', () => {
@@ -5932,6 +6244,7 @@
     updateMediaSessionPosition(false);
     const track = state?.tracks?.[state.currentIndex];
     const { cur: curTime, dur } = getPlaybackTiming();
+    checkSponsorBlockSkip(curTime);
     if (track && !track.isLocal && track.trackId && curTime >= 12) {
       const key = String(track.trackId);
       if (!pingedTrackIds.has(key)) {
@@ -6160,6 +6473,23 @@
     $('shade-time').textContent = `${formatTime(cur)} / ${formatTime(dur)}`;
     $('shade-seek').max = String(Math.max(dur, 1));
     $('shade-seek').value = String(Math.min(cur, Math.max(dur, 1)));
+
+    if (!vidOsdScrubbing) {
+      const osdSeek = $('vid-osd-seek');
+      const osdFill = $('vid-osd-fill');
+      const osdTime = $('vid-osd-time');
+      if (osdSeek) {
+        osdSeek.max = String(Math.max(dur, 1));
+        osdSeek.value = String(Math.min(cur, Math.max(dur, 1)));
+      }
+      if (osdFill) osdFill.style.width = `${pct}%`;
+      if (osdTime) osdTime.textContent = `${formatTime(cur)} / ${formatTime(dur)}`;
+    }
+    updateVideoChapterReadout(cur);
+    if (dur > 0 && activeSponsorSegments.length && deckPrefs.sponsorBlockEnabled !== false) {
+      const mEl = $('vid-sb-markers');
+      if (mEl && !mEl.childElementCount) renderSponsorBlockMarkers();
+    }
     if (typeof window.__syncTheaterTime === 'function') window.__syncTheaterTime();
   }
 
@@ -6169,6 +6499,10 @@
     $('shade-vol').value = String(v);
     $('vol-pct').textContent = `${Math.round(v * 100)}%`;
     $('shade-mute').textContent = v === 0 ? '🔇' : v < 0.5 ? '🔉' : '🔊';
+    const osdMute = $('vid-osd-mute');
+    if (osdMute) osdMute.textContent = v === 0 ? '🔇' : v < 0.5 ? '🔉' : '🔊';
+    const osdVol = $('vid-osd-vol');
+    if (osdVol && document.activeElement !== osdVol) osdVol.value = String(v);
     $('vol-icon').innerHTML = v === 0
       ? '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>'
       : '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>';
@@ -7027,22 +7361,221 @@
     $('video-theater-btn')?.addEventListener('click', () => {
       $('theater-toggle-btn')?.click();
     });
-    $('video-stage-inner')?.addEventListener('click', (e) => {
-      if (e.target && (e.target === deckA || e.target === deckB || e.target === $('video-stage-inner'))) {
-        if (isActiveVideoElement()) togglePlayPause();
+
+    const toggleVideoFullscreen = () => {
+      const inner = $('video-stage-inner');
+      if (!inner || !isActiveVideoElement()) return;
+      if (document.fullscreenElement === inner) {
+        document.exitFullscreen?.().catch(() => {});
+      } else {
+        inner.requestFullscreen?.().catch(() => {
+          $('theater-toggle-btn')?.click();
+        });
       }
+    };
+    document.addEventListener('fullscreenchange', () => {
+      syncVideoOsdState();
+      revealVideoOsd();
     });
-    $('video-stage-inner')?.addEventListener('dblclick', () => {
-      if (!isActiveVideoElement()) return;
-      if (theaterModeOpen) $('th-fs-btn')?.click();
-      else $('theater-toggle-btn')?.click();
+
+    const toggleSponsorBlock = () => {
+      deckPrefs.sponsorBlockEnabled = deckPrefs.sponsorBlockEnabled === false;
+      bridge.saveDeckPrefs({ sponsorBlockEnabled: deckPrefs.sponsorBlockEnabled });
+      renderSponsorBlockMarkers();
+      syncVideoOsdState();
+      flashVideoOsd(deckPrefs.sponsorBlockEnabled ? 'SponsorBlock ON' : 'SponsorBlock OFF');
+      showToast(deckPrefs.sponsorBlockEnabled ? 'SponsorBlock auto-skip enabled' : 'SponsorBlock auto-skip disabled');
+    };
+    $('video-sb-btn')?.addEventListener('click', toggleSponsorBlock);
+    $('vid-osd-sb')?.addEventListener('click', toggleSponsorBlock);
+
+    $('vid-sb-pill-btn')?.addEventListener('click', () => {
+      if (!sbUndoSegment) return;
+      const target = Math.max(0, Number(sbUndoSegment.start) || 0);
+      hideSponsorPill();
+      seekActiveDeck(target);
+      flashVideoOsd('↩ Rewound segment');
     });
+
+    $('vid-osd-play')?.addEventListener('click', () => {
+      togglePlayPause();
+      flashVideoOsd(audio.paused ? '⏸ Paused' : '▶ Playing');
+    });
+    $('vid-osd-prev')?.addEventListener('click', () => playPreviousTrack());
+    $('vid-osd-next')?.addEventListener('click', () => playNextTrack());
+    $('vid-osd-back10')?.addEventListener('click', () => {
+      seekBy(-10);
+      flashVideoOsd('⏪ -10s');
+      revealVideoOsd();
+    });
+    $('vid-osd-fwd10')?.addEventListener('click', () => {
+      seekBy(10);
+      flashVideoOsd('⏩ +10s');
+      revealVideoOsd();
+    });
+    $('vid-osd-mute')?.addEventListener('click', () => {
+      toggleMute();
+      flashVideoOsd(prefs.muted ? '🔇 Muted' : `🔊 ${Math.round((prefs.volume ?? 0.85) * 100)}%`);
+    });
+    $('vid-osd-vol')?.addEventListener('input', (e) => {
+      setVolume(Number(e.target.value));
+      revealVideoOsd();
+    });
+    $('vid-osd-speed')?.addEventListener('click', () => {
+      cycleSpeed();
+      revealVideoOsd();
+    });
+    $('vid-osd-sync')?.addEventListener('click', () => {
+      const curMs = Math.max(0, Math.min(500, Number(deckPrefs.videoAudioDelayMs) || 0));
+      const idx = VIDEO_SYNC_STEPS_MS.findIndex((s) => s > curMs);
+      const nextMs = idx >= 0 ? VIDEO_SYNC_STEPS_MS[idx] : VIDEO_SYNC_STEPS_MS[0];
+      deckPrefs.videoAudioDelayMs = nextMs;
+      bridge.saveDeckPrefs({ videoAudioDelayMs: nextMs });
+      applyVideoAudioDelay();
+      syncVideoOsdState();
+      flashVideoOsd(`Audio Sync +${nextMs}ms`);
+    });
+    $('vid-osd-eq')?.addEventListener('click', () => {
+      if (document.fullscreenElement === $('video-stage-inner')) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+      $('eq-toggle-btn')?.click();
+      syncVideoOsdState();
+    });
+    $('vid-osd-cc')?.addEventListener('click', () => {
+      if (!activeSubRawVtt) return;
+      setSubtitleMode(!subtitlesEnabled);
+      flashVideoOsd(subtitlesEnabled ? 'CC ON' : 'CC OFF');
+    });
+    $('vid-osd-pip')?.addEventListener('click', () => toggleVideoPiP());
+    $('vid-osd-fs')?.addEventListener('click', () => toggleVideoFullscreen());
+
+    $('vid-osd-lang')?.addEventListener('change', (e) => {
+      const nextLang = String(e.target.value || 'auto');
+      const curTrack = state?.tracks?.[state.currentIndex];
+      if (!curTrack || !isWebVideoTrack(curTrack)) return;
+      const pos = getPlaybackTiming().cur || 0;
+      const wasPlaying = !audio.paused;
+      curTrack.webAudioLang = nextLang;
+      curTrack.streamUrl = buildWebStreamUrl(curTrack, {
+        quality: curTrack.webQuality || deckPrefs.webVideoQuality || 'auto',
+        startSec: pos,
+        lang: nextLang
+      });
+      loadTrack(state.currentIndex, wasPlaying, pos, true);
+      flashVideoOsd(`Audio: ${nextLang.toUpperCase()}`);
+      showToast(`Switched audio track to ${nextLang === 'auto' ? 'Auto (Preferred)' : nextLang.toUpperCase()}`);
+    });
+
+    const osdSeekEl = $('vid-osd-seek');
+    const osdTooltip = $('vid-osd-tooltip');
+    if (osdSeekEl) {
+      osdSeekEl.addEventListener('pointerdown', () => { vidOsdScrubbing = true; });
+      osdSeekEl.addEventListener('input', () => {
+        const val = Number(osdSeekEl.value) || 0;
+        const { dur } = getPlaybackTiming();
+        const pct = dur > 0 ? Math.min(100, (val / dur) * 100) : 0;
+        const osdFill = $('vid-osd-fill');
+        const osdTime = $('vid-osd-time');
+        if (osdFill) osdFill.style.width = `${pct}%`;
+        if (osdTime) osdTime.textContent = `${formatTime(val)} / ${formatTime(dur)}`;
+        const tc = getDeckTranscode(audio);
+        if (!tc || !tc.active) {
+          seekActiveDeck(val);
+        }
+        revealVideoOsd();
+      });
+      osdSeekEl.addEventListener('change', () => {
+        const val = Number(osdSeekEl.value) || 0;
+        vidOsdScrubbing = false;
+        seekActiveDeck(val);
+        revealVideoOsd();
+      });
+      osdSeekEl.addEventListener('pointerup', () => { vidOsdScrubbing = false; });
+      osdSeekEl.addEventListener('mousemove', (e) => {
+        if (!osdTooltip) return;
+        const rect = osdSeekEl.getBoundingClientRect();
+        const { dur } = getPlaybackTiming();
+        if (!(dur > 0) || !(rect.width > 0)) { osdTooltip.hidden = true; return; }
+        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        const sec = ratio * dur;
+        const seg = deckPrefs.sponsorBlockEnabled !== false
+          ? activeSponsorSegments.find((s) => sec >= s.start && sec <= s.end)
+          : null;
+        const segLabel = seg ? ` · ${(SB_CAT_META[seg.category]?.label || seg.category)}` : '';
+        osdTooltip.textContent = `${formatTime(sec)}${segLabel}`;
+        osdTooltip.style.left = `${(ratio * 100).toFixed(2)}%`;
+        osdTooltip.hidden = false;
+      });
+      osdSeekEl.addEventListener('mouseleave', () => {
+        if (osdTooltip) osdTooltip.hidden = true;
+      });
+    }
+
+    const osdBarEl = $('vid-osd-bar');
+    if (osdBarEl) {
+      osdBarEl.addEventListener('mouseenter', () => { vidOsdHoveringBar = true; revealVideoOsd(); });
+      osdBarEl.addEventListener('mouseleave', () => { vidOsdHoveringBar = false; revealVideoOsd(); });
+    }
+
+    const vidStageInner = $('video-stage-inner');
+    if (vidStageInner) {
+      vidStageInner.addEventListener('mousemove', () => revealVideoOsd());
+      vidStageInner.addEventListener('mouseleave', () => {
+        if (isActiveVideoPlaying() && !vidOsdScrubbing) {
+          vidOsdHoveringBar = false;
+          vidStageInner.classList.add('osd-hidden');
+        }
+      });
+      vidStageInner.addEventListener('click', (e) => {
+        if (e.target && (e.target === deckA || e.target === deckB || e.target === vidStageInner)) {
+          if (isActiveVideoElement()) {
+            togglePlayPause();
+            flashVideoOsd(audio.paused ? '⏸ Paused' : '▶ Playing');
+            revealVideoOsd();
+          }
+        }
+      });
+      vidStageInner.addEventListener('dblclick', (e) => {
+        if (!isActiveVideoElement()) return;
+        if (e.target && e.target.closest && e.target.closest('.vid-osd-bar, .vid-sb-pill')) return;
+        toggleVideoFullscreen();
+      });
+    }
+
     document.addEventListener('keydown', (e) => {
       const tag = (e.target && e.target.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
-      if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'v') {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (e.shiftKey && k === 'v') {
         e.preventDefault();
         $('video-toggle-btn')?.click();
+        return;
+      }
+      if (e.shiftKey) return;
+      if (k === 'k') {
+        e.preventDefault();
+        togglePlayPause();
+        flashVideoOsd(audio.paused ? '⏸ Paused' : '▶ Playing');
+      } else if (k === 'c' && isActiveVideoElement() && activeSubRawVtt) {
+        e.preventDefault();
+        setSubtitleMode(!subtitlesEnabled);
+        flashVideoOsd(subtitlesEnabled ? 'CC ON' : 'CC OFF');
+      } else if (k === 'f' && isActiveVideoElement()) {
+        e.preventDefault();
+        toggleVideoFullscreen();
+      } else if (isActiveVideoElement() && /^[0-9]$/.test(e.key)) {
+        const { dur } = getPlaybackTiming();
+        if (dur > 0) {
+          e.preventDefault();
+          const pct = Number(e.key) * 10;
+          seekActiveDeck((dur * pct) / 100);
+          flashVideoOsd(`${pct}%`);
+        }
+      } else if (isActiveVideoElement() && audio.paused && (e.key === ',' || e.key === '.')) {
+        e.preventDefault();
+        seekBy(e.key === '.' ? 0.042 : -0.042);
       }
     });
 
