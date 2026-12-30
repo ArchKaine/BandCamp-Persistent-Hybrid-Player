@@ -2009,6 +2009,112 @@ test('Phase 3C Context-Aware DSP: schema defaults/sanitization, deck switcher & 
   }
 });
 
+test('Profile Backup & Restore: round-trip zip, SQLite snapshot, cache exclusion, zip-slip guard & rollback copy', () => {
+  const AdmZip = require('adm-zip');
+  const { getDbManager, closeAllDbs } = require('../db-manager');
+  const {
+    BACKUP_FORMAT,
+    BACKUP_VERSION,
+    exportProfileBackup,
+    inspectProfileBackup,
+    restoreProfileBackup
+  } = require('../main/profile-backup');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'omnideck-backup-test-'));
+  const srcDir = path.join(tmpRoot, 'src');
+  const dstDir = path.join(tmpRoot, 'dst');
+  const zipPath = path.join(tmpRoot, 'backup.zip');
+  const evilZipPath = path.join(tmpRoot, 'evil.zip');
+  const noPluginZipPath = path.join(tmpRoot, 'no-plugins.zip');
+
+  try {
+    fs.mkdirSync(path.join(srcDir, 'playlists'), { recursive: true });
+    fs.mkdirSync(path.join(srcDir, 'plugins', 'my-plugin'), { recursive: true });
+    fs.mkdirSync(path.join(srcDir, 'cover-cache'), { recursive: true });
+    fs.writeFileSync(path.join(srcDir, 'gm-store.json'), JSON.stringify({ hello: 'world' }));
+    fs.writeFileSync(path.join(srcDir, 'desktop-settings.json'), JSON.stringify({ theme: 'dark' }));
+    fs.writeFileSync(path.join(srcDir, 'playlists', 'favs.m3u'), '#EXTM3U\n/a.flac\n');
+    fs.writeFileSync(path.join(srcDir, 'plugins', 'my-plugin', 'manifest.json'), JSON.stringify({ id: 'my-plugin' }));
+    fs.writeFileSync(path.join(srcDir, 'cover-cache', 'skip.jpg'), 'cache');
+    fs.writeFileSync(path.join(srcDir, 'waveform-cache.json'), '{}');
+
+    const dbMgr = getDbManager(srcDir);
+    dbMgr.saveStream({ streamKey: 'yt:bak1', title: 'Backup Stream', url: 'https://youtu.be/bak1', sourceType: 'youtube' });
+
+    const exp = exportProfileBackup({
+      userDataDir: srcDir,
+      outPath: zipPath,
+      appVersion: '5.0.2',
+      includePlugins: true,
+      dbManager: dbMgr
+    });
+    assert.equal(exp.ok, true);
+    assert.equal(exp.manifest.format, BACKUP_FORMAT);
+    assert.equal(exp.manifest.version, BACKUP_VERSION);
+    assert.ok(!exp.manifest.items.some((i) => i.includes('cover-cache') || i.includes('waveform-cache')));
+
+    const expNoPl = exportProfileBackup({
+      userDataDir: srcDir,
+      outPath: noPluginZipPath,
+      appVersion: '5.0.2',
+      includePlugins: false,
+      dbManager: dbMgr
+    });
+    assert.equal(expNoPl.ok, true);
+    assert.ok(!expNoPl.manifest.items.some((i) => i.startsWith('plugins/')));
+
+    const insp = inspectProfileBackup(zipPath);
+    assert.equal(insp.ok, true);
+    assert.equal(insp.hasStore, true);
+    assert.equal(insp.hasDb, true);
+    assert.equal(insp.hasPlaylists, true);
+    assert.equal(insp.hasPlugins, true);
+
+    // Reject zip-slip archives
+    const evilZip = new AdmZip();
+    evilZip.addFile('manifest.json', Buffer.from(JSON.stringify({ format: BACKUP_FORMAT, version: BACKUP_VERSION })));
+    evilZip.addFile('escaped.json', Buffer.from('{}'));
+    evilZip.getEntry('escaped.json').entryName = '../escaped.json';
+    evilZip.writeZip(evilZipPath);
+    const evilInsp = inspectProfileBackup(evilZipPath);
+    assert.equal(evilInsp.ok, false);
+    assert.match(evilInsp.error, /Unsafe path/i);
+
+    // Restore into dstDir that already has a file so rollback copy is created
+    fs.mkdirSync(dstDir, { recursive: true });
+    fs.writeFileSync(path.join(dstDir, 'gm-store.json'), JSON.stringify({ old: true }));
+    let closedCalled = false;
+    const res = restoreProfileBackup({
+      zipPath,
+      userDataDir: dstDir,
+      closeDbs: () => { closedCalled = true; closeAllDbs(); }
+    });
+    assert.equal(res.ok, true);
+    assert.equal(closedCalled, true);
+    assert.equal(fs.existsSync(res.safetyBackupDir), true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(res.safetyBackupDir, 'gm-store.json'), 'utf8')).old, true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dstDir, 'gm-store.json'), 'utf8')).hello, 'world');
+    assert.ok(fs.existsSync(path.join(dstDir, 'playlists', 'favs.m3u')));
+    assert.ok(fs.existsSync(path.join(dstDir, 'plugins', 'my-plugin', 'manifest.json')));
+
+    const restoredDb = getDbManager(dstDir);
+    assert.equal(restoredDb.listSavedStreams().some((s) => s.streamKey === 'yt:bak1'), true);
+  } finally {
+    closeAllDbs();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  assert.ok(mainJs.includes("require('./main/profile-backup')"));
+  assert.ok(mainJs.includes('profileBackupManager.registerIpc(ipcMain)'));
+  const preloadJs = fs.readFileSync(path.join(ROOT, 'deck-preload.js'), 'utf8');
+  assert.ok(preloadJs.includes('exportProfile:'));
+  assert.ok(preloadJs.includes('restoreProfile:'));
+  const prefsJs = fs.readFileSync(path.join(ROOT, 'prefs-ui.js'), 'utf8');
+  assert.ok(prefsJs.includes('p-backup-export'));
+  assert.ok(prefsJs.includes('p-backup-restore'));
+});
+
 
 
 

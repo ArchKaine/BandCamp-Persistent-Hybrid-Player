@@ -276,6 +276,13 @@ contextBridge.exposeInMainWorld('deckBridge', {
     dismissPrompt: () => ipcRenderer.invoke('deck:launcher-dismiss-prompt')
   },
 
+  // Unified Profile Backup & Restore (.zip)
+  backup: {
+    exportProfile: (opts) => ipcRenderer.invoke('deck:backup-export', opts || {}),
+    inspectProfile: (opts) => ipcRenderer.invoke('deck:backup-inspect', opts || {}),
+    restoreProfile: (opts) => ipcRenderer.invoke('deck:backup-restore', opts || {})
+  },
+
   // Plugin Manager
   plugins: {
     list: () => ipcRenderer.invoke('plugins:list'),

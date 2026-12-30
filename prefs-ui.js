@@ -934,6 +934,21 @@
           </label>
         </div>
         <div class="prefs-section">
+          <div class="prefs-section-title">Profile Backup &amp; Restore (.zip)</div>
+          <div class="prefs-hint" style="margin-bottom:6px;">
+            Exports your settings, EQ presets, workspaces, SQLite library/streams/resume database, playlists, and optionally installed plugins into one portable archive. Caches are excluded.
+          </div>
+          <label class="prefs-check" style="margin-bottom:6px;">
+            <input type="checkbox" id="p-backup-plugins" checked />
+            <span>Include installed plugins in backup</span>
+          </label>
+          <div class="prefs-row" style="gap:6px;flex-wrap:wrap;">
+            <button class="lib-btn" id="p-backup-export">Export Profile (.zip)…</button>
+            <button class="lib-btn" id="p-backup-restore">Restore Profile (.zip)…</button>
+          </div>
+          <div class="prefs-hint" id="p-backup-status" style="margin-top:6px;"></div>
+        </div>
+        <div class="prefs-section">
           <div class="prefs-section-title">Application Updates</div>
           <div class="prefs-hint" id="p-app-upd-meta">
             Current version: <b>v${esc(appUpdateInfo.currentVersion || '—')}</b> · Mode: <b>${appUpdateInfo.canAutoUpdate ? 'Auto-update ready' : 'Direct download'}</b>
@@ -1196,6 +1211,56 @@
         setStatus(res?.ok
           ? (res.openAtLogin ? 'OmniDeck Studio will launch at login.' : 'Launch at login disabled.')
           : `Login item failed: ${res?.error || 'unsupported'}`);
+      });
+      const bStatus = pane.querySelector('#p-backup-status');
+      const setBStatus = (txt) => { if (bStatus) bStatus.textContent = txt; };
+      pane.querySelector('#p-backup-export')?.addEventListener('click', async () => {
+        const includePlugins = Boolean(pane.querySelector('#p-backup-plugins')?.checked ?? true);
+        setBStatus('Creating backup archive…');
+        const res = await bridge.backup?.exportProfile?.({ includePlugins });
+        if (res?.canceled) { setBStatus('Export canceled.'); return; }
+        if (!res?.ok) {
+          const msg = `Backup export failed: ${res?.error || 'unknown error'}`;
+          setBStatus(msg);
+          setStatus(msg);
+          return;
+        }
+        const kb = Math.max(1, Math.round(Number(res.sizeBytes || 0) / 1024));
+        const msg = `Exported ${res.manifest?.itemCount || 0} item(s) (${kb} KB) to ${res.outPath}`;
+        setBStatus(msg);
+        setStatus('Profile backup exported.');
+      });
+      pane.querySelector('#p-backup-restore')?.addEventListener('click', async () => {
+        const insp = await bridge.backup?.inspectProfile?.({});
+        if (insp?.canceled) return;
+        if (!insp?.ok) {
+          const msg = `Invalid backup: ${insp?.error || 'unknown error'}`;
+          setBStatus(msg);
+          setStatus(msg);
+          return;
+        }
+        const parts = [];
+        if (insp.hasStore) parts.push('settings/EQ/workspaces');
+        if (insp.hasDb) parts.push('SQLite library');
+        if (insp.hasPlaylists) parts.push('playlists');
+        if (insp.hasPlugins) parts.push('plugins');
+        const when = insp.manifest?.createdAt ? new Date(insp.manifest.createdAt).toLocaleString() : 'unknown date';
+        const ok = confirm(
+          `Restore OmniDeck profile backup from ${when} (v${insp.manifest?.appVersion || '?'})?\n\n` +
+          `Contents: ${parts.join(', ') || `${insp.entryCount} file(s)`}\n\n` +
+          `A safety rollback copy of your current profile will be saved first, then the app will relaunch.`
+        );
+        if (!ok) { setBStatus('Restore canceled.'); return; }
+        setBStatus('Restoring backup and preparing relaunch…');
+        const res = await bridge.backup?.restoreProfile?.({ zipPath: insp.zipPath, relaunch: true });
+        if (!res?.ok) {
+          const msg = `Restore failed: ${res?.error || 'unknown error'}`;
+          setBStatus(msg);
+          setStatus(msg);
+          return;
+        }
+        setBStatus(`Restored ${res.restoredCount} file(s). Safety backup saved at ${res.safetyBackupDir}. Relaunching…`);
+        setStatus('Profile restored — relaunching…');
       });
       pane.querySelector('#p-check-app-upd')?.addEventListener('click', async () => {
         setStatus('Checking GitHub Releases for app updates…');
