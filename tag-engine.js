@@ -462,7 +462,25 @@ function applyTagsToFile(filePath, tags = {}, artAction = 'keep', imgBytes = nul
   }
 }
 
-function writeTagsInternal(paths, tags = {}, artAction = 'keep', artPath = '', allowClearBlank = true) {
+async function retryOnWinLock(fn, attempts = 3) {
+  let lastErr;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const code = err && err.code;
+      if (i < attempts - 1 && (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES')) {
+        await new Promise((r) => setTimeout(r, 80 * (i + 1)));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
+async function writeTagsInternal(paths, tags = {}, artAction = 'keep', artPath = '', allowClearBlank = true) {
   let imgBytes = null;
   let mime = 'image/jpeg';
   if (artAction === 'set' && artPath && fs.existsSync(artPath)) {
@@ -476,7 +494,7 @@ function writeTagsInternal(paths, tags = {}, artAction = 'keep', artPath = '', a
   for (const p of paths) {
     if (!p) continue;
     try {
-      applyTagsToFile(p, tags, artAction, imgBytes, mime, allowClearBlank);
+      await retryOnWinLock(() => applyTagsToFile(p, tags, artAction, imgBytes, mime, allowClearBlank));
       updated.push(p);
     } catch (err) {
       errors.push({ path: p, error: err && err.message ? err.message : String(err) });
@@ -503,30 +521,34 @@ async function writeReplayGainTags(items) {
   for (const item of list) {
     const p = item?.path;
     if (!p) continue;
-    let file = null;
     try {
-      file = TagLibFile.createFromPath(p);
-      const tag = file.tag;
-      if (item.rgTrackGain !== null && item.rgTrackGain !== undefined && Number.isFinite(Number(item.rgTrackGain))) {
-        tag.replayGainTrackGain = Math.round(Number(item.rgTrackGain) * 100) / 100;
-      }
-      if (item.rgTrackPeak !== null && item.rgTrackPeak !== undefined && Number.isFinite(Number(item.rgTrackPeak))) {
-        tag.replayGainTrackPeak = Math.round(Number(item.rgTrackPeak) * 1000000) / 1000000;
-      }
-      if (item.rgAlbumGain !== null && item.rgAlbumGain !== undefined && Number.isFinite(Number(item.rgAlbumGain))) {
-        tag.replayGainAlbumGain = Math.round(Number(item.rgAlbumGain) * 100) / 100;
-      }
-      if (item.rgAlbumPeak !== null && item.rgAlbumPeak !== undefined && Number.isFinite(Number(item.rgAlbumPeak))) {
-        tag.replayGainAlbumPeak = Math.round(Number(item.rgAlbumPeak) * 1000000) / 1000000;
-      }
-      file.save();
+      await retryOnWinLock(() => {
+        let file = null;
+        try {
+          file = TagLibFile.createFromPath(p);
+          const tag = file.tag;
+          if (item.rgTrackGain !== null && item.rgTrackGain !== undefined && Number.isFinite(Number(item.rgTrackGain))) {
+            tag.replayGainTrackGain = Math.round(Number(item.rgTrackGain) * 100) / 100;
+          }
+          if (item.rgTrackPeak !== null && item.rgTrackPeak !== undefined && Number.isFinite(Number(item.rgTrackPeak))) {
+            tag.replayGainTrackPeak = Math.round(Number(item.rgTrackPeak) * 1000000) / 1000000;
+          }
+          if (item.rgAlbumGain !== null && item.rgAlbumGain !== undefined && Number.isFinite(Number(item.rgAlbumGain))) {
+            tag.replayGainAlbumGain = Math.round(Number(item.rgAlbumGain) * 100) / 100;
+          }
+          if (item.rgAlbumPeak !== null && item.rgAlbumPeak !== undefined && Number.isFinite(Number(item.rgAlbumPeak))) {
+            tag.replayGainAlbumPeak = Math.round(Number(item.rgAlbumPeak) * 1000000) / 1000000;
+          }
+          file.save();
+        } finally {
+          if (file) {
+            try { file.dispose(); } catch {}
+          }
+        }
+      });
       results[p] = { ok: true };
     } catch (err) {
       results[p] = { ok: false, error: err && err.message ? err.message : String(err) };
-    } finally {
-      if (file) {
-        try { file.dispose(); } catch {}
-      }
     }
   }
   return results;

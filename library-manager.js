@@ -55,6 +55,59 @@ function partialFileHash(filePath, size) {
 }
 
 const WIN_SKIP_DIRS = new Set(['$recycle.bin', 'system volume information']);
+const WIN_RESERVED_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+
+function normalizePathKey(p, isWin = process.platform === 'win32') {
+  const resolved = (isWin ? path.win32 : path).resolve(String(p || ''));
+  return isWin ? resolved.toLowerCase() : resolved;
+}
+
+function isPathInsideDir(targetPath, dirPath, isWin = process.platform === 'win32') {
+  const pMod = isWin ? path.win32 : path;
+  let t = pMod.resolve(String(targetPath || ''));
+  let d = pMod.resolve(String(dirPath || ''));
+  if (isWin) {
+    t = t.toLowerCase();
+    d = d.toLowerCase();
+  }
+  const prefix = d.endsWith(pMod.sep) ? d : d + pMod.sep;
+  return t === d || t.startsWith(prefix);
+}
+
+function sanitizePathSegment(val, fallback = 'Unknown') {
+  let cleaned = String(val || '')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s.]+|[\s.]+$/g, '')
+    .trim();
+  if (!cleaned) cleaned = fallback;
+  if (WIN_RESERVED_NAME_RE.test(cleaned)) cleaned = `_${cleaned}`;
+  return cleaned;
+}
+
+function findWinGetFfmpegCandidates(localAppData) {
+  const found = [];
+  if (!localAppData) return found;
+  const pkgsDir = path.join(localAppData, 'Microsoft', 'WinGet', 'Packages');
+  try {
+    if (!fs.existsSync(pkgsDir)) return found;
+    for (const pkg of fs.readdirSync(pkgsDir, { withFileTypes: true })) {
+      if (!pkg.isDirectory() || !/ffmpeg/i.test(pkg.name)) continue;
+      const pkgPath = path.join(pkgsDir, pkg.name);
+      const direct = path.join(pkgPath, 'bin', 'ffmpeg.exe');
+      if (fs.existsSync(direct)) {
+        found.push(direct);
+        continue;
+      }
+      for (const sub of fs.readdirSync(pkgPath, { withFileTypes: true })) {
+        if (!sub.isDirectory()) continue;
+        const nested = path.join(pkgPath, sub.name, 'bin', 'ffmpeg.exe');
+        if (fs.existsSync(nested)) found.push(nested);
+      }
+    }
+  } catch {}
+  return found;
+}
 
 function walkLibraryFiles(dir, audioOut = [], playlistOut = [], visitedDirs = new Set(), errors = null) {
   let realDir = dir;
@@ -168,14 +221,23 @@ function parseWindowsLibraryMsUrls(buf, appRef = app) {
 function parseM3uPaths(m3uPath) {
   if (!m3uPath || !fs.existsSync(m3uPath)) return [];
   const baseDir = path.dirname(m3uPath);
-  const lines = fs.readFileSync(m3uPath, 'utf8').split(/\r?\n/);
+  const rawText = decodeXmlBuffer(fs.readFileSync(m3uPath)).replace(/^\uFEFF/, '');
+  const lines = rawText.split(/\r?\n/);
   const resolved = [];
   for (const raw of lines) {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
     let candidate = line;
     if (/^file:\/\//i.test(candidate)) {
-      try { candidate = fileURLToPath(candidate); } catch { try { candidate = decodeURIComponent(new URL(candidate).pathname); } catch {} }
+      try {
+        candidate = fileURLToPath(candidate);
+      } catch {
+        try {
+          candidate = decodeURIComponent(new URL(candidate).pathname).replace(/^\/([A-Za-z]:)/, '$1');
+        } catch {
+          candidate = candidate.replace(/^file:\/\/\/([A-Za-z]:)/i, '$1').replace(/^file:\/\//i, '');
+        }
+      }
     } else if (!path.isAbsolute(candidate)) {
       candidate = path.resolve(baseDir, candidate);
     }
@@ -194,14 +256,17 @@ function resolveFfmpegCommand() {
   } else if (process.platform === 'win32') {
     const localAppData = process.env.LOCALAPPDATA || '';
     const programFiles = process.env.ProgramFiles || process.env.PROGRAMFILES || 'C:\\Program Files';
+    const programFilesX86 = process.env['ProgramFiles(x86)'] || '';
     const programData = process.env.ProgramData || 'C:\\ProgramData';
     const userHome = process.env.USERPROFILE || require('os').homedir();
     candidates.push('ffmpeg');
     if (localAppData) candidates.push(path.join(localAppData, 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe'));
     candidates.push('C:\\ffmpeg\\bin\\ffmpeg.exe');
     candidates.push(path.join(programFiles, 'ffmpeg', 'bin', 'ffmpeg.exe'));
+    if (programFilesX86) candidates.push(path.join(programFilesX86, 'ffmpeg', 'bin', 'ffmpeg.exe'));
     candidates.push(path.join(userHome, 'scoop', 'shims', 'ffmpeg.exe'));
     candidates.push(path.join(programData, 'chocolatey', 'bin', 'ffmpeg.exe'));
+    candidates.push(...findWinGetFfmpegCandidates(localAppData));
   } else {
     candidates.push('ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg');
   }
@@ -277,10 +342,11 @@ async function analyzeTrackSpectrumHeadless(filePath) {
   if (!LOSSLESS_EXTS.has(ext)) {
     return { ok: true, skipped: true, spectralStatus: 'lossy-src', spectralCutoffKhz: null };
   }
-  const full = await runFfmpegVolumedetect(filePath, '');
+  const ffmpegBin = _resolveAnalysisFfmpeg();
+  const full = await runFfmpegVolumedetect(ffmpegBin, filePath, null);
   if (!full.ok) return { ok: false, error: full.error || 'volumedetect failed' };
-  const hi16 = await runFfmpegVolumedetect(filePath, 'highpass=f=16000,highpass=f=16000');
-  const hi19 = await runFfmpegVolumedetect(filePath, 'highpass=f=19000,highpass=f=19000');
+  const hi16 = await runFfmpegVolumedetect(ffmpegBin, filePath, 'highpass=f=16000,highpass=f=16000');
+  const hi19 = await runFfmpegVolumedetect(ffmpegBin, filePath, 'highpass=f=19000,highpass=f=19000');
   const drop16 = (full.meanDb ?? -91) - (hi16.meanDb ?? -91);
   const drop19 = (full.meanDb ?? -91) - (hi19.meanDb ?? -91);
 
@@ -307,7 +373,7 @@ async function inspectTrackSpectrum(filePath) {
         '-y', '-v', 'error', '-nostdin', '-i', filePath,
         '-lavfi', 'showspectrumpic=s=920x340:mode=combined:color=magma:scale=log:fscale=lin:legend=1',
         tmpPng
-      ], { stdio: ['ignore', 'ignore', 'pipe'] });
+      ], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
       let stderr = '';
       proc.stderr.on('data', (d) => { stderr += d.toString(); });
       proc.on('error', reject);
@@ -389,7 +455,7 @@ function analyzeTrackBpmKey(filePath) {
     const proc = spawn(ffmpegBin, [
       '-v', 'error', '-nostdin', '-i', filePath,
       '-t', '75', '-ac', '1', '-ar', String(sr), '-f', 'f32le', 'pipe:1'
-    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
 
     const chunks = [];
     let stderr = '';
@@ -481,7 +547,7 @@ function analyzeTrackDR(filePath) {
     const proc = spawn(ffmpegBin, [
       '-v', 'error', '-nostdin', '-i', filePath,
       '-f', 'f32le', '-ac', '2', '-ar', String(sr), 'pipe:1'
-    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
 
     const rmsBlocksL = [], rmsBlocksR = [];
     const peakBlocksL = [], peakBlocksR = [];
@@ -585,7 +651,7 @@ function analyzeTrackReplayGain(filePath, registerProc) {
 }
 
 class LibraryManager {
-  constructor({ configDir, buildLocalTracksFromPaths, getDialogParent, getDeckWindow, isShaded }) {
+  constructor({ configDir, buildLocalTracksFromPaths, getDialogParent, getDeckWindow, isShaded, releaseLocalFileHandles }) {
     this.configDir = configDir || app.getPath('userData');
     this.indexPath = path.join(this.configDir, 'library-index.json');
     this.db = getDbManager(this.configDir);
@@ -593,6 +659,7 @@ class LibraryManager {
     this.getDialogParent = getDialogParent;
     this.getDeckWindow = getDeckWindow || (() => null);
     this.isShaded = isShaded || (() => false);
+    this.releaseLocalFileHandles = typeof releaseLocalFileHandles === 'function' ? releaseLocalFileHandles : () => {};
     this.watchers = new Map();
     this.scanTimer = null;
     this.scanning = false;
@@ -604,6 +671,33 @@ class LibraryManager {
     this.libraryExpanded = false;
     this.data = this._load();
     this._syncWatchers();
+  }
+
+  closeWatchers() {
+    if (this.scanTimer) {
+      clearTimeout(this.scanTimer);
+      this.scanTimer = null;
+    }
+    for (const watcher of this.watchers.values()) {
+      try { watcher.close(); } catch {}
+    }
+    this.watchers.clear();
+  }
+
+  _hasWatchDir(dir) {
+    const key = normalizePathKey(dir);
+    return (this.data.watchDirs || []).some((d) => normalizePathKey(d) === key);
+  }
+
+  getTrackByPath(filePath) {
+    if (!filePath || !this.data?.tracks) return null;
+    if (this.data.tracks[filePath]) return this.data.tracks[filePath];
+    if (process.platform === 'win32') {
+      const targetKey = normalizePathKey(filePath);
+      const hitKey = Object.keys(this.data.tracks).find((k) => normalizePathKey(k) === targetKey);
+      if (hitKey) return this.data.tracks[hitKey];
+    }
+    return null;
   }
 
   _load() {
@@ -651,13 +745,15 @@ class LibraryManager {
 
   _syncWatchers() {
     for (const [dir, watcher] of this.watchers.entries()) {
-      if (!this.data.watchDirs.includes(dir)) {
+      if (!this._hasWatchDir(dir)) {
         try { watcher.close(); } catch {}
         this.watchers.delete(dir);
       }
     }
     for (const dir of this.data.watchDirs) {
-      if (this.watchers.has(dir) || !fs.existsSync(dir)) continue;
+      const dirKey = normalizePathKey(dir);
+      const alreadyWatching = [...this.watchers.keys()].some((k) => normalizePathKey(k) === dirKey);
+      if (alreadyWatching || !fs.existsSync(dir)) continue;
       try {
         const w = fs.watch(dir, { recursive: true }, () => this._scheduleScan());
         w.on('error', () => {});
@@ -719,7 +815,7 @@ class LibraryManager {
         for (const target of candidates) {
           const abs = path.resolve(target);
           try {
-            if (fs.existsSync(abs) && fs.statSync(abs).isDirectory() && !out.includes(abs)) {
+            if (fs.existsSync(abs) && fs.statSync(abs).isDirectory() && !out.some((x) => normalizePathKey(x) === normalizePathKey(abs))) {
               out.push(abs);
             }
           } catch {}
@@ -735,7 +831,7 @@ class LibraryManager {
     if (!targets.length) return this.getSnapshot();
     let added = false;
     for (const resolved of targets) {
-      if (!this.data.watchDirs.includes(resolved)) {
+      if (!this._hasWatchDir(resolved)) {
         this.data.watchDirs.push(resolved);
         added = true;
       }
@@ -749,14 +845,14 @@ class LibraryManager {
   }
 
   async removeWatchDir(dirPath) {
-    const resolved = path.resolve(dirPath);
-    this.data.watchDirs = this.data.watchDirs.filter((d) => d !== resolved);
+    const resolvedKey = normalizePathKey(dirPath);
+    this.data.watchDirs = this.data.watchDirs.filter((d) => normalizePathKey(d) !== resolvedKey);
     for (const key of Object.keys(this.data.tracks)) {
-      const stillCovered = this.data.watchDirs.some((d) => key === d || key.startsWith(d + path.sep));
+      const stillCovered = this.data.watchDirs.some((d) => isPathInsideDir(key, d));
       if (!stillCovered) delete this.data.tracks[key];
     }
     this.data.playlists = (this.data.playlists || []).filter((pl) =>
-      this.data.watchDirs.some((d) => pl.path === d || pl.path.startsWith(d + path.sep))
+      this.data.watchDirs.some((d) => isPathInsideDir(pl.path, d))
     );
     this._save();
     this._syncWatchers();
@@ -783,10 +879,18 @@ class LibraryManager {
         }
       } catch {}
     }
-    const uniqueDirs = [...new Set(candidateDirs)];
+    const seenKeys = new Set();
+    const uniqueDirs = [];
+    for (const dir of candidateDirs) {
+      const k = normalizePathKey(dir);
+      if (!seenKeys.has(k)) {
+        seenKeys.add(k);
+        uniqueDirs.push(dir);
+      }
+    }
     const addedDirs = [];
     for (const dir of uniqueDirs) {
-      if (!this.data.watchDirs.includes(dir)) {
+      if (!this._hasWatchDir(dir)) {
         this.data.watchDirs.push(dir);
         addedDirs.push(dir);
       }
@@ -989,7 +1093,7 @@ class LibraryManager {
     for (const filePath of existing) {
       const st = fs.statSync(filePath);
       const m = metaMap[filePath] || {};
-      const prev = this.data.tracks[filePath];
+      const prev = this.getTrackByPath(filePath);
       this.data.tracks[filePath] = {
         path: filePath,
         title: m.title || path.basename(filePath, path.extname(filePath)),
@@ -1029,9 +1133,10 @@ class LibraryManager {
     if (!track) return false;
     let entry = null;
     const lp = track.localPath || track.path;
-    if (lp && this.data.tracks[lp]) {
-      entry = this.data.tracks[lp];
-    } else if (track.title) {
+    if (lp) {
+      entry = this.getTrackByPath(lp);
+    }
+    if (!entry && track.title) {
       const tNorm = String(track.title).trim().toLowerCase();
       const aNorm = String(track.artist || '').trim().toLowerCase();
       entry = Object.values(this.data.tracks).find(
@@ -1141,10 +1246,34 @@ class LibraryManager {
   async trashFiles(filePaths) {
     const list = Array.isArray(filePaths) ? filePaths : [filePaths];
     let removed = 0;
+    const errors = [];
     for (const fp of list) {
-      if (fp && fs.existsSync(fp)) {
-        await shell.trashItem(fp);
-        delete this.data.tracks[fp];
+      if (!fp || !fs.existsSync(fp)) continue;
+      this.releaseLocalFileHandles(fp);
+      let trashed = false;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          await shell.trashItem(fp);
+          trashed = true;
+          break;
+        } catch (err) {
+          const code = err && err.code;
+          if (attempt === 0 && (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES')) {
+            await new Promise((r) => setTimeout(r, 120));
+            continue;
+          }
+          errors.push({ path: fp, error: err && err.message ? err.message : String(err) });
+        }
+      }
+      if (trashed) {
+        if (fp in this.data.tracks) {
+          delete this.data.tracks[fp];
+        } else if (process.platform === 'win32') {
+          const k = normalizePathKey(fp);
+          for (const key of Object.keys(this.data.tracks)) {
+            if (normalizePathKey(key) === k) delete this.data.tracks[key];
+          }
+        }
         removed++;
       }
     }
@@ -1152,7 +1281,7 @@ class LibraryManager {
       this._save();
       this._broadcast('lib:updated', this.getSnapshot());
     }
-    return { ok: removed > 0, removed, snapshot: this.getSnapshot() };
+    return { ok: removed > 0, removed, errors, snapshot: this.getSnapshot() };
   }
 
   async readTags(filePath) {
@@ -1160,6 +1289,7 @@ class LibraryManager {
   }
 
   async writeTags({ path: filePath, tags, artAction, artPath }) {
+    if (filePath) this.releaseLocalFileHandles(filePath);
     const res = await writeTrackTags({
       path: filePath,
       tags,
@@ -1171,6 +1301,9 @@ class LibraryManager {
   }
 
   async writeTagsBatch({ paths, tags, artAction, artPath }) {
+    if (Array.isArray(paths)) {
+      for (const p of paths) this.releaseLocalFileHandles(p);
+    }
     const res = await writeTrackTagsBatch({
       paths: paths || [],
       tags: tags || {},
@@ -1205,8 +1338,18 @@ class LibraryManager {
     const store = this.data?.tracks || this.index?.tracks || this.tracks || {};
     const isArr = Array.isArray(store);
     const allTracks = isArr ? store : Object.values(store);
-    const byPath = new Map(allTracks.filter((t) => t && t.path).map((t) => [t.path, t]));
-    return { store, isArr, allTracks, byPath };
+    const byPath = new Map();
+    const byPathLower = process.platform === 'win32' ? new Map() : null;
+    for (const t of allTracks) {
+      if (!t || !t.path) continue;
+      byPath.set(t.path, t);
+      if (byPathLower) byPathLower.set(normalizePathKey(t.path), t);
+    }
+    const lookup = (p) => {
+      if (!p) return null;
+      return byPath.get(p) || (byPathLower ? byPathLower.get(normalizePathKey(p)) : null) || null;
+    };
+    return { store, isArr, allTracks, byPath, lookup };
   }
 
   _saveAndBroadcastAnalysis() {
@@ -1225,8 +1368,8 @@ class LibraryManager {
 
   async analyzeSingleIfMissing(filePath, opts = {}) {
     if (!filePath) return { ok: false, error: 'Missing filePath' };
-    const { byPath } = this._getTrackStore();
-    const t = byPath.get(filePath);
+    const { lookup } = this._getTrackStore();
+    const t = lookup(filePath);
     if (!t) return { ok: false, error: 'Track not in library' };
 
     const runDR = opts.runDR !== false;
@@ -1267,9 +1410,9 @@ class LibraryManager {
     const force = Boolean(opts.force);
     const paths = Array.isArray(opts.paths) ? opts.paths : [];
 
-    const { allTracks, byPath } = this._getTrackStore();
+    const { allTracks, lookup } = this._getTrackStore();
     const candidates = paths.length
-      ? paths.map((p) => byPath.get(p)).filter(Boolean)
+      ? paths.map((p) => lookup(p)).filter(Boolean)
       : allTracks.filter((t) => t && t.path);
 
     const targets = candidates.filter((t) => {
@@ -1354,9 +1497,9 @@ class LibraryManager {
 
   async analyzeBpmKey(opts = {}) {
     const paths = Array.isArray(opts.paths) ? opts.paths : [];
-    const { allTracks, byPath } = this._getTrackStore();
+    const { allTracks, lookup } = this._getTrackStore();
     const targets = paths.length
-      ? paths.map((p) => byPath.get(p)).filter(Boolean)
+      ? paths.map((p) => lookup(p)).filter(Boolean)
       : allTracks.filter((t) => t && t.path && (t.bpm == null || !t.camelot));
     let done = 0, updated = 0, failed = 0, lastError = '';
     for (const t of targets) {
@@ -1384,7 +1527,7 @@ class LibraryManager {
       return { ok: false, error: 'File not found.' };
     }
     const force = Boolean(opts.force);
-    const track = this.data?.tracks?.[filePath] || (typeof this._getTrackStore === 'function' ? this._getTrackStore()?.byPath?.get(filePath) : null) || null;
+    const track = this.getTrackByPath(filePath) || (typeof this._getTrackStore === 'function' ? this._getTrackStore()?.lookup?.(filePath) : null) || null;
     if (!force && track && track.lufs !== null && track.lufs !== undefined && track.truePeak !== null && track.truePeak !== undefined && Number.isFinite(Number(track.lufs)) && Number.isFinite(Number(track.truePeak))) {
       return {
         ok: true,
@@ -1472,9 +1615,9 @@ class LibraryManager {
 
   async analyzeDynamicRange(opts = {}) {
     const paths = Array.isArray(opts.paths) ? opts.paths : [];
-    const { allTracks, byPath } = this._getTrackStore();
+    const { allTracks, lookup } = this._getTrackStore();
     const targets = paths.length
-      ? paths.map((p) => byPath.get(p)).filter(Boolean)
+      ? paths.map((p) => lookup(p)).filter(Boolean)
       : allTracks.filter((t) => t && t.path && t.drScore == null);
     let done = 0, updated = 0, failed = 0, lastError = '';
     for (const t of targets) {
@@ -1507,12 +1650,10 @@ class LibraryManager {
 
     const force = Boolean(opts.force);
     const reqPaths = Array.isArray(opts.paths) && opts.paths.length ? new Set(opts.paths) : null;
-    const isArr = Array.isArray(this.index?.tracks);
-    const allTracks = isArr ? this.index.tracks : Object.values(this.index?.tracks || {});
-    const byPath = new Map(allTracks.filter((t) => t && t.path).map((t) => [t.path, t]));
+    const { allTracks, lookup } = this._getTrackStore();
 
     let targets = reqPaths
-      ? Array.from(reqPaths).map((p) => byPath.get(p)).filter(Boolean)
+      ? Array.from(reqPaths).map((p) => lookup(p)).filter(Boolean)
       : allTracks.filter((t) => t && t.path);
 
     if (!force) {
@@ -1591,10 +1732,11 @@ class LibraryManager {
         }));
 
         try {
+          for (const item of writeItems) this.releaseLocalFileHandles(item.path);
           const writeRes = await writeReplayGainTags(writeItems);
           for (const item of writeItems) {
             if (writeRes && writeRes[item.path]?.ok) {
-              const t = byPath.get(item.path);
+              const t = lookup(item.path);
               if (t) {
                 t.rgTrackGain = item.rgTrackGain;
                 t.rgTrackPeak = item.rgTrackPeak;
@@ -1611,17 +1753,7 @@ class LibraryManager {
               failed++;
             }
           }
-          if (typeof this.saveIndex === 'function') this.saveIndex();
-          else if (typeof this.save === 'function') this.save();
-          if (typeof this.broadcastUpdated === 'function') this.broadcastUpdated();
-          else if (typeof this.emitUpdated === 'function') this.emitUpdated();
-          else {
-            const { BrowserWindow } = require('electron');
-            const snap = this.getSnapshot();
-            for (const w of BrowserWindow.getAllWindows()) {
-              if (!w.isDestroyed()) w.webContents.send('lib:updated', snap);
-            }
-          }
+          this._saveAndBroadcastAnalysis();
         } catch {
           failed += writeItems.length;
         }
@@ -1668,7 +1800,7 @@ class LibraryManager {
           if (!fb) continue;
           try {
             const abs = path.resolve(fb);
-            if (fs.existsSync(abs) && fs.statSync(abs).isDirectory() && !targets.includes(abs)) {
+            if (fs.existsSync(abs) && fs.statSync(abs).isDirectory() && !targets.some((t) => normalizePathKey(t) === normalizePathKey(abs))) {
               targets.push(abs);
             }
           } catch {}
@@ -1679,7 +1811,7 @@ class LibraryManager {
       }
       let added = 0;
       for (const dir of targets) {
-        if (!this.data.watchDirs.includes(dir)) {
+        if (!this._hasWatchDir(dir)) {
           this.data.watchDirs.push(dir);
           added++;
         }
@@ -1712,9 +1844,34 @@ class LibraryManager {
       const store = this.index?.tracks || this.data?.tracks || this.tracks;
       const lookup = (p) => {
         if (!p || !store) return null;
-        if (store instanceof Map) return store.get(p) || null;
-        if (Array.isArray(store)) return store.find((t) => t && t.path === p) || null;
-        if (typeof store === 'object') return store[p] || null;
+        if (store instanceof Map) {
+          if (store.has(p)) return store.get(p);
+          if (process.platform === 'win32') {
+            const k = normalizePathKey(p);
+            for (const [sp, sv] of store.entries()) {
+              if (sp && normalizePathKey(sp) === k) return sv;
+            }
+          }
+          return null;
+        }
+        if (Array.isArray(store)) {
+          const exact = store.find((t) => t && t.path === p);
+          if (exact) return exact;
+          if (process.platform === 'win32') {
+            const k = normalizePathKey(p);
+            return store.find((t) => t && t.path && normalizePathKey(t.path) === k) || null;
+          }
+          return null;
+        }
+        if (typeof store === 'object') {
+          if (store[p]) return store[p];
+          if (process.platform === 'win32') {
+            const k = normalizePathKey(p);
+            const hitKey = Object.keys(store).find((sp) => normalizePathKey(sp) === k);
+            if (hitKey) return store[hitKey];
+          }
+          return null;
+        }
         return null;
       };
       for (const tr of tracks) {
@@ -1775,22 +1932,56 @@ class LibraryManager {
     ipcMain.handle('lib:analyze-single-missing', async (_e, payload) => this.analyzeSingleIfMissing(payload?.path, payload || {}));
     ipcMain.handle('lib:cancel-replaygain', () => this.cancelReplayGain());
     // --- Auto-Organize / Batch Rename Files ---
-    const sanitizeSegment = (val, fallback = 'Unknown') => {
-      const cleaned = String(val || '')
-        .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-        .replace(/\s+/g, ' ')
-        .replace(/^\.+|\.+$/g, '')
-        .trim();
-      return cleaned || fallback;
-    };
+    const sanitizeSegment = (val, fallback = 'Unknown') => sanitizePathSegment(val, fallback);
 
     const getTrackRecordByPath = (p) => {
       const store = this.index?.tracks || this.data?.tracks || this.tracks;
       if (!store || !p) return null;
-      if (store instanceof Map) return store.get(p) || null;
-      if (Array.isArray(store)) return store.find((t) => t && t.path === p) || null;
-      if (typeof store === 'object') return store[p] || null;
+      if (store instanceof Map) {
+        if (store.has(p)) return store.get(p);
+        if (process.platform === 'win32') {
+          const k = normalizePathKey(p);
+          for (const [sp, sv] of store.entries()) {
+            if (sp && normalizePathKey(sp) === k) return sv;
+          }
+        }
+        return null;
+      }
+      if (Array.isArray(store)) {
+        const exact = store.find((t) => t && t.path === p);
+        if (exact) return exact;
+        if (process.platform === 'win32') {
+          const k = normalizePathKey(p);
+          return store.find((t) => t && t.path && normalizePathKey(t.path) === k) || null;
+        }
+        return null;
+      }
+      if (typeof store === 'object') {
+        if (store[p]) return store[p];
+        if (process.platform === 'win32') {
+          const k = normalizePathKey(p);
+          const hitKey = Object.keys(store).find((sp) => normalizePathKey(sp) === k);
+          if (hitKey) return store[hitKey];
+        }
+        return null;
+      }
       return null;
+    };
+
+    const renameWithRetry = async (fromPath, toPath) => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          fs.renameSync(fromPath, toPath);
+          return;
+        } catch (err) {
+          const code = err && err.code;
+          if (attempt < 2 && (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES')) {
+            await new Promise((r) => setTimeout(r, 60 * (attempt + 1)));
+            continue;
+          }
+          throw err;
+        }
+      }
     };
 
     const getDefaultOrganizeBase = (filePaths) => {
@@ -1860,13 +2051,14 @@ class LibraryManager {
         }
         try {
           fs.mkdirSync(path.dirname(item.to), { recursive: true });
+          this.releaseLocalFileHandles(item.from);
           if (item.isCaseOnlyRename) {
             const tmpPath = `${item.to}.omnideck-case-${process.pid}-${Date.now()}`;
-            fs.renameSync(item.from, tmpPath);
-            fs.renameSync(tmpPath, item.to);
+            await renameWithRetry(item.from, tmpPath);
+            await renameWithRetry(tmpPath, item.to);
           } else {
             try {
-              fs.renameSync(item.from, item.to);
+              await renameWithRetry(item.from, item.to);
             } catch (err) {
               if (err && err.code === 'EXDEV') {
                 fs.copyFileSync(item.from, item.to);
@@ -2051,7 +2243,7 @@ class LibraryManager {
       const baseDir = (targetDir && fs.existsSync(targetDir))
         ? targetDir
         : ((Array.isArray(dirs) && dirs[0]) ? dirs[0] : app.getPath('music'));
-      const folderName = path.basename(zipPath, path.extname(zipPath)).replace(/[<>:"/\\|?*]/g, '_').trim() || 'Extracted Album';
+      const folderName = sanitizePathSegment(path.basename(zipPath, path.extname(zipPath)), 'Extracted Album');
       const destDir = path.join(baseDir, folderName);
 
       const res = extractAudioZip(zipPath, destDir);
@@ -2112,10 +2304,7 @@ class LibraryManager {
       };
       const cfg = PRESETS[preset] || PRESETS['opus-160'];
 
-      const sanitize = (s) => String(s || '')
-        .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-        .replace(/\s+/g, ' ')
-        .trim() || 'Unknown';
+      const sanitize = (s) => sanitizePathSegment(s, 'Unknown');
 
       const sendProg = (payload) => {
         for (const w of BrowserWindow.getAllWindows()) {
@@ -2123,13 +2312,7 @@ class LibraryManager {
         }
       };
 
-      const trackMap = new Map();
-      try {
-        const list = Array.isArray(this.tracks) ? this.tracks : Object.values(this.tracks || {});
-        for (const t of list) {
-          if (t && t.path) trackMap.set(t.path, t);
-        }
-      } catch {}
+      const { lookup } = this._getTrackStore();
 
       this._transcodeCancelled = false;
       let done = 0;
@@ -2142,7 +2325,7 @@ class LibraryManager {
       for (const inPath of paths) {
         if (this._transcodeCancelled) break;
         const base = path.basename(inPath, path.extname(inPath));
-        const meta = trackMap.get(inPath);
+        const meta = lookup(inPath);
         let targetDir = outDir;
         if (preserveStructure) {
           if (meta && (meta.artist || meta.album)) {
@@ -2154,7 +2337,12 @@ class LibraryManager {
         try { fs.mkdirSync(targetDir, { recursive: true }); } catch {}
 
         let outPath = path.join(targetDir, `${base}${cfg.ext}`);
-        if (path.resolve(outPath) === path.resolve(inPath)) {
+        const resolvedOut = path.resolve(outPath);
+        const resolvedIn = path.resolve(inPath);
+        const isSamePath = (process.platform === 'win32' || process.platform === 'darwin')
+          ? resolvedOut.toLowerCase() === resolvedIn.toLowerCase()
+          : resolvedOut === resolvedIn;
+        if (isSamePath) {
           outPath = path.join(targetDir, `${base} (converted)${cfg.ext}`);
         }
 
@@ -2193,4 +2381,14 @@ class LibraryManager {
   }
 }
 
-module.exports = { LibraryManager, walkLibraryFiles, parseWindowsLibraryMsUrls, decodeXmlBuffer, resolveFfmpegCommand };
+module.exports = {
+  LibraryManager,
+  walkLibraryFiles,
+  parseWindowsLibraryMsUrls,
+  decodeXmlBuffer,
+  resolveFfmpegCommand,
+  isPathInsideDir,
+  sanitizePathSegment,
+  parseM3uPaths,
+  analyzeTrackSpectrumHeadless
+};

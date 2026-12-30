@@ -45,7 +45,10 @@ function resolveInside(baseDir, relPath) {
   if (!relPath || typeof relPath !== 'string') return null;
   const resolvedBase = path.resolve(baseDir);
   const resolvedTarget = path.resolve(resolvedBase, relPath);
-  if (resolvedTarget === resolvedBase || !resolvedTarget.startsWith(resolvedBase + path.sep)) {
+  const cmpBase = process.platform === 'win32' ? resolvedBase.toLowerCase() : resolvedBase;
+  const cmpTarget = process.platform === 'win32' ? resolvedTarget.toLowerCase() : resolvedTarget;
+  const basePrefix = cmpBase.endsWith(path.sep) ? cmpBase : cmpBase + path.sep;
+  if (cmpTarget === cmpBase || !cmpTarget.startsWith(basePrefix)) {
     return null;
   }
   return resolvedTarget;
@@ -305,7 +308,11 @@ class PluginManager {
     if (!safePath) {
       return { ok: false, error: 'Refusing to delete path outside plugins directory.' };
     }
-    fs.rmSync(safePath, { recursive: true, force: true });
+    try {
+      fs.rmSync(safePath, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
     const disabled = this._getDisabledSet();
     disabled.delete(id);
     this._saveDisabledSet(disabled);

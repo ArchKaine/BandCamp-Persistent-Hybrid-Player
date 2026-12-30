@@ -68,6 +68,12 @@ select {
   color: inherit;
 }
 
+select option,
+select optgroup {
+  background: var(--bg-panel, #161920);
+  color: var(--text, #edf0f5);
+}
+
 code {
   font-family: var(--font-mono);
   font-size: 11px;
