@@ -71,6 +71,7 @@
       "lufs-worker.js",
       "lyrics-window.html",
       "lyrics-preload.js",
+      "video-stage-ui.js",
       "bundled-plugins/**/*"
     ],
     "linux": {
