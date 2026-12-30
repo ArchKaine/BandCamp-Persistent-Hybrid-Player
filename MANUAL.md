@@ -11,11 +11,11 @@ Looking for a quick overview? See **[README.md](README.md)**. Building plugins o
 1. [Getting Started & Installation](#1-getting-started--installation)
 2. [A Typical Day with OmniDeck Studio](#2-a-typical-day-with-omnideck-studio)
 3. [Workspaces, BSP Tiling, Window Modes & Bandcamp Integration](#3-workspaces-bsp-tiling-window-modes--bandcamp-integration)
-4. [Playback Engine: Queues, Dual-Deck Crossfade, Waveform & Lyrics](#4-playback-engine-queues-dual-deck-crossfade-waveform--lyrics)
+4. [Playback Engine: Queues, Video Stage, Dual-Deck Crossfade, Waveform & Lyrics](#4-playback-engine-queues-video-stage-waveform--lyrics)
 5. [Mastering 10-Band EQ, Shaper Bar, Pedalboard DSP Rack & Master A/B Bypass](#5-mastering-10-band-eq-shaper-bar-pedalboard-dsp-rack--master-ab-bypass)
-6. [Smart Auto-DJ & Bundled Flagship Plugins](#6-smart-auto-dj--bundled-flagship-plugins)
-7. [Media Library, Audio Lab & Library Tools](#7-media-library-audio-lab--library-tools)
-8. [System Integration, Hybrid Auto-Updates & Browser Userscript](#8-system-integration-hybrid-auto-updates--browser-userscript)
+6. [Smart Auto-DJ & Bundled Plugins (13)](#6-smart-auto-dj--bundled-plugins)
+7. [Unified Media Library v3, Audio Lab & Library Tools](#7-media-library-audio-lab--library-tools)
+8. [System Integration, `omnideck://` Protocol, Backups & Browser Userscript](#8-system-integration-omnideck-protocol-backups--browser-userscript)
 9. [Complete Keyboard Shortcuts & Mouse Gestures](#9-complete-keyboard-shortcuts--mouse-gestures)
 10. [Configuration Files, Privacy & Troubleshooting](#10-configuration-files-privacy--troubleshooting)
 
@@ -150,14 +150,22 @@ Bandcamp wasn't built to keep playing while you browse—OmniDeck Studio fixes t
 
 ---
 
-## 4. Playback Engine: Queues, Dual-Deck Crossfade, Waveform & Lyrics
+## 4. Playback Engine: Queues, Video Stage, Waveform & Lyrics
 
 ### Multi-Tab Queues, Follow Mode, A–B Loop & Bookmarks
 
 * **Multi-Tab Queues:** Click **`+`** in the queue tab strip to create independent queues (e.g., keeping an album queue separate from a work mix). Double-click any tab title to rename it inline, and switch tabs freely without interrupting active playback. All tabs persist across restarts.
 * **Queue Follow (`◎ Follow`):** Automatically keeps the currently playing track centered and visible as playback advances.
 * **A–B Looping (`A–B`):** Click **`A–B`** in the metadata bar to mark Loop Point A, click again to mark Point B and loop the highlighted section on the waveform scrubber, and click a third time (or right-click) to clear.
-* **Long-Track Auto-Bookmarks:** Tracks 15 minutes or longer (DJ sets, podcasts, concerts, doom epics) automatically save your timestamp every 5 seconds and resume right where you left off, clearing the bookmark once finished.
+* **Long-Track Auto-Bookmarks & Unified Resume:** Videos and long tracks automatically save your timestamp into SQLite (`media_progress`) and appear under the Media Library **`Continue`** view so you can resume anytime.
+
+### Video Stage, Web Video (`yt-dlp`), SponsorBlock, AdBlock & A–B Clip Export
+
+* **Local & Web Video Through the Full DSP Chain:** Drag & drop local video files (`.mp4`, `.mkv`, `.webm`, `.mov`, `.avi`, etc.) onto the UI or paste YouTube / 1,000+ supported web URLs into the **Video Stage** bar (or search YouTube right from the Video Stage or **`Ctrl+K` Omnibar**). Audio routes through the full 10-band EQ, DSP Rack, Limiter, and Analog Glue.
+* **A/V Sync & Audio Track Selection:** Web videos prefer English/original audio tracks when multiple tracks exist, use `ffmpeg` `-avoid_negative_ts make_zero` remuxing when needed, and provide a live **`Sync ms`** `DelayNode` offset in the Pro On-Video OSD (`0–500 ms`, audio-only tracks stay at `0 ms`).
+* **Pro On-Video OSD, Subtitles & Theater Takeover:** Auto-hiding OSD with play/pause, volume, speed, **`Sync`**, **`SB`** (SponsorBlock), **`CC`** (`.srt`/`.vtt` subtitles), **PiP**, **Fullscreen**, and **Theater Mode (`Shift+T`)**. MilkDrop/Butterchurn automatically pauses during video playback to save CPU/GPU.
+* **SponsorBlock, Built-In AdBlock & Chrome Extensions:** Automatically skips sponsor/intro/outro/self-promo segments on YouTube with timeline markers and an **Undo** pill. Built-in **AdBlock** blocks ad/tracker requests inside the Hybrid Web / BC browser without touching Bandcamp, media CDNs, or SponsorBlock. Load unpacked MV3 Chrome extensions (e.g. **uBlock Origin Lite**) under **Preferences → Desktop & Updates**.
+* **Bookmarking (`☆ Save`) & `ffmpeg` A–B Clip Export (`A` / `B` / `✂ Clip`):** Bookmark any web video or Bandcamp release into the Unified Library **`Streams`** view. For local audio or video files, click **`A`** (In point) and **`B`** (Out point) in the Video Stage (right-click either to clear), then click **`✂ Clip`** to export via `ffmpeg` (`WAV`, `FLAC`, `MP3`, `MP4` stream copy/re-encode, or `MKV`).
 
 ### True Dual-Deck Equal-Power Crossfade, BPM Sync & ReplayGain
 
@@ -272,10 +280,11 @@ Uses Chromium `oversample = '4x'` over cached 8,192-sample `±4.0` headroom LUTs
 * **Sensory De-Fizz (`OFF` / `AUTO` / `ON`):** 4-stage filter chain (`3.4 kHz` & `7.8 kHz` peaking cuts, `10.5 kHz` high-shelf, `14.5 kHz` 2-pole low-pass) taming sibilance, metallic vocoder shimmer, and upper-frequency fatigue. In **`AUTO`**, engages on tracks flagged with a ≤16.5 kHz spectral cutoff (`shelf-16k`) and stays true-bypassed on full-bandwidth masters.
 * **Headphone Crossfeed**, **Mono sum**, **Stereo Balance**, and **Soft Peak Limiter**.
 * **Presets & Auto-EQ:** Built-in presets, unlimited custom presets, per-album EQ pinning, Genre Auto-EQ, Winamp `.eqf` import, and EQ Pack (`.json`) export/import.
+* **Context-Aware Music vs. Video/Speech DSP *(opt-in)*:** Enable under **Preferences → DSP & Convolver** (`contextDspAutoSwitch`, off by default) to automatically snapshot your Music DSP state (`preset`, `preamp`, `bands`, `enabled`, `crossfeed`, `glueMode`) when switching to video/speech—applying your chosen Video/Speech preset (defaults to **`Podcast / Speech`**), bypassing headphone crossfeed, and disabling Tape/Tube Glue—and restore Music settings cleanly afterward without overwriting persisted Music presets on disk. Genre Auto-EQ is paused during active video context. Shows a live **`MUSIC`** / **`VIDEO`** badge in Preferences.
 
 ---
 
-## 6. Smart Auto-DJ & Bundled Flagship Plugins
+## 6. Smart Auto-DJ & Bundled Plugins
 
 ### Smart Auto-DJ Engine
 
@@ -287,30 +296,23 @@ Configure defaults under **Preferences (`Ctrl+P`) → Audio & Sync**:
 * **Repeat Cooldown:** Prevents replaying the same track—or alternate remasters/live versions via normalized `artist::title` matching—within a configurable window (default 24 hours), followed by gentle recency decay.
 * **Continuity & Learning:** Adaptive Era Continuity, ReplayGain Loudness Continuity, Real-Time Session Learning (downweights skipped Auto-DJ picks), and 24-hour Time-of-Day Vibe Nudging.
 
-### The 5 Pre-Bundled Flagship Plugins
+### The 13 Pre-Bundled Plugins
 
-OmniDeck ships 5 modular plugins inside `bundled-plugins/` and seeds them once into `<userData>/plugins/` on startup (user edits are preserved and uninstalled plugins are never resurrected). Manage them in **Preferences → Plugins**.
+OmniDeck ships 13 modular plugins inside `bundled-plugins/` and seeds them once into `<userData>/plugins/` on startup (same-version user edits are preserved, newer bundled semver versions auto-upgrade, and uninstalled plugins are never resurrected). Manage them in **Preferences → Plugins**.
 
-1. **Auto-DJ Cockpit (`Auto-DJ` panel)**
-   * Live **Energy Arc** steering pills (`Neutral`, `Chill`, `Lock`, `Ramp Up`, `Heavy`) plus an inline **BPM sparkline** and **Camelot harmonic flow dots** (green = match, yellow = adjacent, red = clash).
-   * **Per-slot Lock (`🔒`) & Swap (`⇄`):** Lock favorite upcoming Auto-DJ picks so **`↻ Reroll`** preserves them, or swap a single slot without disturbing the rest of the queue.
-   * **Audiophile & Discovery filters:** `High DR` (boosts DR ≥ 10, penalizes brickwalled masters), `Clean Masters` (penalizes 16 kHz spectral cutoffs), `Deep Cuts`, and `Era Lock` (±4 years).
-   * **Persistent Clean Masters Artist Exemptions:** AI/neural-codec tracks (e.g., Suno/Udio exports) can legitimately have a 16 kHz vocoder shelf even at lossless bitrates. Click **Exempt Artist** (or type an artist name manually) to save a persistent allowlist that strips `feat.`/`ft.`/`featuring` suffixes and checks `albumArtist`, keeping library spectral audits honest while exempting your catalog from Clean Masters exile.
-   * **One-Click Feedback & Explainability:** `Too Fast`, `Too Heavy`, `Ban Artist` (removable session-ban chips), and the **"Why These Picks?"** breakdown showing score, BPM, Camelot, DR, and LUFS for every pick.
-
-2. **Command Palette (`Ctrl+K` / `Cmd+K` / `⌘K` titlebar button)**
-   * Fast fuzzy launcher covering all workspace panels, playback transport, projectM commands, EQ presets, DSP toggles (`Master A/B Bypass`, Crossfeed, Mono, BPM-Sync, De-Fizz), Auto-DJ mode/steering/exemptions, and every Preferences tab.
-
-3. **True-Peak Meter & Master Bypass (`Peak & Bypass` panel)**
-   * Real-time stereo **4× Catmull-Rom oversampled True-Peak (dBTP)** meters with peak hold, latchable inter-sample peak (**ISP**) clip counter (`>0 dBTP`), limiter **Gain Reduction (GR)** bar, headroom readout, and a prominent click-free **Master A/B Bypass** button.
-
-4. **Per-Device DSP Profiles (`Device DSP` panel)**
-   * Save snapshots of EQ preset, AutoEQ profile, Crossfeed, Mono, Balance, De-Fizz mode, IR Convolver enable/mix, and Master Bypass bound to each audio output device (`System Default`, headphones, DACs, speakers). Automatically switches DSP profiles in the background whenever the active output device changes (even when the panel is closed).
-
-5. **MilkDrop & projectM Studio (`MilkDrop` panel)**
-   * **Tab 1 — Embedded MilkDrop (WebGL2 Butterchurn):** Zero-setup MilkDrop 2 right inside a BSP tile on Linux, Windows, and macOS. Includes previous/next (soft blend), instant hard cut (`⚡`), lock, shuffle, favorites, auto-cycle timer (`Manual` / `15s` / `30s` / `60s`), searchable preset drawer, and fullscreen (button or double-click canvas).
-   * **Tab 2 — Native `libprojectM 4.x` Remote & `.milk` Preset Browser:** Winamp-style control over OmniDeck's compiled C++ SDL2 host (`native/omnideck-projectm-host.cpp`, built via `build-projectm-host.sh`). Remote-control previous/next, hard cut, lock, shuffle, automatic beat-triggered hard cuts, fullscreen, beat sensitivity, preset duration, soft blend duration, favorites, and a searchable `.milk` preset browser (`Shift+Click` = hard cut).
-   * *Note on external projectM:* On Linux, `build-projectm-host.sh` and `install-projectm.sh` automate setup and PipeWire loopback routing (`qpwgraph` / **Rebind Audio**). On Windows and macOS, Linux-only installer controls are automatically hidden—use **Embedded MilkDrop** with zero setup, or select a local projectM executable.
+1. **Auto-DJ Cockpit (`v1.1.0`, `Auto-DJ` panel):** Live **Energy Arc** steering pills, inline **BPM sparkline** & **Camelot flow dots**, per-slot **Lock (`🔒`) & Swap (`⇄`)**, **`↻ Reroll`**, `High DR` / `Clean Masters` / `Deep Cuts` / `Era Lock`, persistent **Clean Masters Artist Exemptions**, feedback buttons, and **"Why These Picks?"** breakdown.
+2. **Universal Omnibar (`v1.1.0`, `command-palette`, `Ctrl+K` / `⌘K`):** Fuzzy launcher searching **Continue**, **Saved Streams**, **Queue**, **Local Library**, **Direct URLs**, **YouTube Search**, **Workspaces**, **Panels**, EQ presets, DSP toggles, Auto-DJ steering, projectM controls, and every Preferences tab.
+3. **True-Peak Meter & Master Bypass (`v1.1.0`, `Peak & Bypass` panel):** Stereo **4× Catmull-Rom oversampled True-Peak (dBTP)** meters, peak hold, latchable ISP clip counter, limiter GR bar, headroom readout, and click-free **Master A/B Bypass**.
+4. **Per-Device DSP Profiles (`v1.0.1`, `Device DSP` panel):** Save and auto-switch EQ, AutoEQ, Crossfeed, Mono, Balance, De-Fizz, Convolver, and Master Bypass profiles per audio output device.
+5. **MilkDrop & projectM Studio (`v1.2.0`, `MilkDrop` panel):** Embedded **WebGL2 MilkDrop 2 (Butterchurn)** tile (zero setup, auto-pauses during video) *plus* a Winamp-style remote & searchable `.milk` browser for native `libprojectM 4.x` (`build-projectm-host.sh` / `install-projectm.sh` on Linux).
+6. **Analog VU Meter (`v1.2.0`, `VU Meter` panel):** Dual-needle ballistics VU meter with peak hold and low-spec frame throttling.
+7. **Camelot Wheel (`v1.1.0`, `Camelot` panel):** Interactive harmonic-mixing wheel synced to the active track and library.
+8. **Collection Stats (`v1.1.0`, `Stats` panel):** Offline listening, format, bitrate, and Dynamic Range breakdown charts.
+9. **Crate Digger (`v1.1.0`, `Crate Digger` panel):** Album/artist/tag crate exploration and quick queueing.
+10. **Library Health Audit (`v1.1.0`, `Health` panel):** Hygiene scanner flagging missing genres, missing ReplayGain, and duplicate artists.
+11. **Playback Macros & Sleep Timer (`v1.1.0`, `Macros` panel):** One-click playback macros, fade-outs, and sleep timers.
+12. **Rig Profile Switcher (`v1.1.0`, `Rig Profiles` panel):** Named rig presets spanning DSP, output device, and monitoring preferences.
+13. **Smart Crates (`v1.1.0`, `Smart Crates` panel):** Dynamic rule-based crates synced against SQLite.
 
 ### Installing & Writing Custom Plugins
 
@@ -328,12 +330,12 @@ Open the library with **LIBRARY**, **Studio (`Alt+2`)**, **Library (`Alt+3`)**, 
 * Watch one or more root music folders with incremental `mtime`/size indexing and live `fs.watch` monitoring. Click **`+ Add Folder`** or **`↻ Rescan`** right in the Library toolbar, **drag & drop** folders, audio files, or `.library-ms` files onto the Media Library panel, or use one-click **Import Windows Music Library** on Windows.
 * Supports **Windows OneDrive Files On-Demand**, NTFS junctions, reparse points (`UV_DIRENT_UNKNOWN`), and UTF-16LE `Music.library-ms` manifests (including OneDrive Music & UNC shares).
 * Indexes `.mp3`, `.flac`, `.ogg`, `.oga`, `.opus`, `.wav`, `.m4a`, `.aac`, `.webm`, `.mp4`, `.m4b`, `.aiff`, `.aif`, `.alac`, `.wma`, `.wv`, and `.ape`. If a watched folder is empty or unreadable, the Library view displays inline scan diagnostics directly in the empty state.
-* Backed by **`omnideck.db`** (`node:sqlite`, WAL mode, diff-only track writes). Legacy `library-index.json` and `waveform-cache.json` from v4.x are automatically backed up into `json-backup-pre-sqlite-*` and imported on first run.
+* Backed by **`omnideck.db`** (`node:sqlite`, WAL mode, **schema v3**, diff-only track writes). Stores local tracks alongside **`saved_streams`** bookmarks and **`media_progress`** resume positions. Legacy `library-index.json` and `waveform-cache.json` from v4.x are automatically backed up into `json-backup-pre-sqlite-*` and imported on first run.
 * **Hardware-Adaptive Performance Profile (`Ctrl+P` → Library):** `Auto`, `Power Saver`, `Balanced`, or `High Performance` scales parallel `ffmpeg` workers and unlimited progressive tracklist rendering to your CPU cores and RAM.
 
-### Library Browser & Smart Search Operators
+### Library Browser, Unified Views & Smart Search Operators
 
-Three-pane layout (**Artists**, **Albums**, **Tracks**) with desktop multi-select (`Click`, `Ctrl+Click`, `Shift+Click`). Click **☷ View** to choose row density (`Compact`, `Normal`, `Comfortable`) and toggle columns: Artist, Genre, Year, Bitrate, Duration, Format, Plays, ReplayGain dB, **DR**, **BPM**, **Key**, and **Spec**.
+Three-pane responsive layout (**Artists**, **Albums**, **Tracks**) with desktop multi-select (`Click`, `Ctrl+Click`, `Shift+Click`), minimum column widths with synced horizontal scrolling (preventing Title/Artist overlap at compact window sizes), and dedicated column grids for **`Streams`** (bookmarked web videos & Bandcamp releases), **`Continue`** (auto-saved resume positions), **`Playlists`**, and **`Duplicates`**. Click **☷ View** to choose row density (`Compact`, `Normal`, `Comfortable`) and toggle columns: Artist, Genre, Year, Bitrate, Duration, Format, Plays, ReplayGain dB, **DR**, **BPM**, **Key**, and **Spec**.
 
 Diacritic-insensitive **Smart Search** supports:
 
@@ -383,14 +385,38 @@ Right-click any Artist, Album, or selection → **🔄 Transcode Format (ffmpeg)
 
 ---
 
-## 8. System Integration, Hybrid Auto-Updates & Browser Userscript
+## 8. System Integration, `omnideck://` Protocol, Backups & Browser Userscript
 
-### Native Media Controls & Desktop Integration
+### Native Media Controls, Launcher Registration & Low-Spec Mode
 
 * **Linux:** MPRIS2 (with `data:`-encoded artwork for local files so KDE Plasma widgets and lock screens display cover art reliably).
-* **Windows:** SMTC (System Media Transport Controls).
-* **macOS:** Now Playing, native `Edit` application menu (`Cmd+C`/`Cmd+V`/`Cmd+A`/`Cmd+Z`), and Dock `activate` window restore.
-* Dynamic tab titles, system tray / menu bar controls, track-change notifications, global shortcuts (`Ctrl+Alt+…` customizable in Preferences), sleep blocking while playing, and Linux PipeWire volume tracking.
+* **Windows:** SMTC (System Media Transport Controls) with AppUserModelID attribution.
+* **macOS:** Now Playing, native `Edit` application menu (`Cmd+C`/`Cmd+V`/`Cmd+A`/`Cmd+Z`), Dock `activate` restore, and `open-url` / `open-file` dispatch.
+* **Cross-Platform App Launcher & Start at Login:** Register OmniDeck Studio into your OS launcher (Linux `.desktop`, Windows Start Menu shortcut, `omnideck://` protocol handler, and Start at Login) from the one-time first-run prompt or **Preferences → Desktop & Updates**.
+* **Low-Performance / No-GPU Mode:** Auto-detected on GPU-less laptops/software rendering, or forced via **`electron . --low-spec`** / **Preferences**. Reduces backdrop blur, shadows, and canvas DPR, and throttles visualizer/analysis loops.
+* Dynamic tab titles, system tray / menu bar controls, track-change notifications, global shortcuts (`Ctrl+Alt+…`), sleep blocking while playing, and Linux PipeWire volume tracking.
+
+### `omnideck://` Local Control Protocol
+
+Trigger OmniDeck directly from scripts, launchers, or browsers (supported across macOS `open-url`, Linux/Windows `second-instance`, and cold start):
+
+| URI | Action |
+| --- | --- |
+| `omnideck://play` · `pause` · `toggle` · `stop` · `next` · `prev` · `mute` | Transport controls |
+| `omnideck://seek?sec=95.5` | Seek current track/video |
+| `omnideck://volume?level=75` *(or `0.75`)* | Set output volume |
+| `omnideck://open?url=https://...&audio=1` | Open web video/Bandcamp URL (optional audio-only) |
+| `omnideck://search?q=live+jazz` | Search YouTube via `yt-dlp` |
+| `omnideck://workspace?name=Video` | Activate workspace by ID or name |
+| `omnideck://eq?preset=Rock` | Switch EQ preset |
+| `omnideck://play-file?path=/abs/path.flac` | Play an existing absolute local file path |
+| `omnideck://export-clip` · `open-prefs` · `focus` | Export A–B clip, open Preferences, or focus deck |
+
+### Unified Profile Backup & Restore (`.zip`)
+
+Under **Preferences → Desktop & Updates → Profile Backup & Restore (.zip)**:
+* **Export:** Creates a portable `.zip` containing `gm-store.json`, `desktop-settings.json`, `window-state.json`, `local-files.json`, a safe SQLite `VACUUM INTO` snapshot of `omnideck.db`, `playlists/`, and optionally `plugins/`. Transient caches (`cover-cache/`, `waveform-cache.json`) are excluded.
+* **Restore:** Validates `manifest.json` and rejects any unsafe zip-slip paths before touching disk, closes SQLite, clears stale WAL/SHM sidecars, saves a `profile-pre-restore-*` rollback copy, restores files, and relaunches.
 
 ### Hybrid App Auto-Updater (`v5.0.1+`)
 
@@ -419,7 +445,7 @@ Default userscript shortcuts: `Alt+P` (Play/Pause), `Alt+[` (Previous), `Alt+]` 
 | --- | --- |
 | `Space` | Play / Pause |
 | `[` / `]` | Previous / Next Track |
-| `Alt+1` – `Alt+5` | Switch Workspace Tabs (Classic / Studio / Library / Focus / Bandcamp) |
+| `Alt+1` – `Alt+6` | Switch Workspace Tabs (Classic / Studio / Library / Focus / Video / Web) |
 | `S` | Toggle Shuffle |
 | `R` | Toggle Repeat |
 | `M` | Mute |
@@ -429,17 +455,18 @@ Default userscript shortcuts: `Alt+P` (Play/Pause), `Alt+[` (Previous), `Alt+]` 
 | `Ctrl+Y` (`Cmd+Y`) | Toggle Detached Lyrics Window (or Lyrics Drawer in Classic mode) |
 | `Shift+T` | Toggle Theater Mode |
 | `F` / `Esc` *(in Theater Mode)* | Toggle Fullscreen / Exit Theater Mode |
-| `Ctrl+K` (`Cmd+K`) | Open Command Palette (with `command-palette` plugin; `⌘K` button in titlebar) |
+| `Ctrl+K` (`Cmd+K`) | Open Universal Omnibar (`command-palette` v1.1.0; `⌘K` button in titlebar) |
 | `Ctrl+P` (`Cmd+P`) | Open Deck, Skin & Library Preferences |
 | `J` | Jump to Current Track |
 | `V` | Cycle Visualizers |
 | `Alt+V` | Open Visualizer & projectM Settings |
+| `C` *(video active with subtitles)* | Toggle Subtitles (CC) |
 | `Shift+Click` update badge | Dismiss current app update notice |
 | `Shift+Click` preset *(MilkDrop)* | Instant hard cut to selected `.milk` / Butterchurn preset |
 | Double-click Tilt / Scale / Glue Slider | Reset Shaper Control (`0` / `100%` / `25%`) |
 | Hold `Alt` on EQ Band | Band Solo Audition (24 dB/oct dual-bandpass) |
 | Right-click Album Art | Open Find Album Art / Cover Picker |
-| Right-click `A–B` button | Clear A–B loop points |
+| Right-click `A–B` or Video `A`/`B` buttons | Clear loop or clip export markers |
 | Drag & Drop `.wsz` | Import Winamp Skin |
 | Drag & Drop `.eqf` | Import Winamp EQ Presets |
 | Double-click Queue Tab | Rename Queue Tab |
@@ -462,12 +489,13 @@ Default userscript shortcuts: `Alt+P` (Play/Pause), `Alt+[` (Previous), `Alt+]` 
 
 | File / Folder | Purpose |
 | --- | --- |
-| `omnideck.db` | Native SQLite database (WAL mode) storing the Media Library, watched folders, play statistics, audiophile analysis results (LUFS, True Peak, LRA, DR, BPM/Key, Spectral), Smart Playlists, plugin flags (`plugins_disabled_json`, `plugins_bundled_seeded_json`), and up to 15,000 cached waveforms. |
-| `plugins/` | Local user & auto-seeded bundled plugins (see [API.md](API.md#6-plugin-architecture-bundled-seeding--loadunload-lifecycle)). |
+| `omnideck.db` | Native SQLite database (WAL mode, **schema v3**) storing the Media Library, watched folders, play statistics, audiophile analysis results (LUFS, True Peak, LRA, DR, BPM/Key, Spectral), Smart Playlists, **`saved_streams`** bookmarks, **`media_progress`** resume positions, plugin flags (`plugins_disabled_json`, `plugins_bundled_seeded_json`), and up to 15,000 cached waveforms. |
+| `plugins/` | Local user & auto-seeded bundled plugins (13 pre-bundled; see [API.md](API.md#6-plugin-architecture-bundled-seeding--loadunload-lifecycle)). |
 | `gm-store.json` | Playback queues, saved mixes, user preferences, EQ presets, mastering shaper state, Auto-EQ rules, album pins, and update metadata. |
-| `desktop-settings.json` | Desktop settings including projectM binary path, global shortcuts, notification/suspend flags, and dismissed app update version. |
+| `desktop-settings.json` | Desktop settings including projectM binary path, launcher registration, global shortcuts, notification/suspend flags, and dismissed app update version. |
 | `window-state.json` | Window sizes, positions, drawer state, and persisted deck preferences (`deck-prefs-schema.js`). |
 | `BCH_Player.js` | User-installed userscript override downloaded from GitHub. |
+| `profile-pre-restore-*/` | Automatic rollback copy created whenever you restore a Profile Backup (`.zip`). |
 
 ### Privacy & Network Access
 
@@ -476,15 +504,18 @@ OmniDeck Studio collects **zero** analytics, telemetry, usage statistics, or tra
 * **Always contacted (normal operation):**
   * `bandcamp.com` and `*.bcbits.com` (streaming & browsing)
   * `api.github.com`, `github.com`, and `raw.githubusercontent.com` (app release & userscript update checks)
-* **Only when explicitly requested:**
+* **Feature-gated / only when requested:**
+  * `sponsor.ajay.app` (SponsorBlock skip-segment lookups for YouTube when SponsorBlock is enabled)
+  * User-requested web video hosts via `yt-dlp` (YouTube, Vimeo, etc.)
   * `musicbrainz.org` and `coverartarchive.org` (Auto-Tag via MusicBrainz & Find Album Art)
   * `itunes.apple.com` (Find Album Art only)
-* **100% Local Processing:** Library indexing & SQLite stats, Audio Lab & all `ffmpeg` analysis (LUFS, True Peak, LRA, Crest Factor, DR, BPM/Key, Spectral/Fake-FLAC), Mastering EQ & DSP Rack & IR Convolution, Smart Auto-DJ & scoring, transcoding, tag editing & regex cleanup, lyrics reading, waveform generation, ReplayGain, duplicate detection, file organization, and Embedded MilkDrop.
+* **100% Local Processing:** Library indexing & SQLite stats, Audio Lab & all `ffmpeg` analysis, Mastering EQ & DSP Rack & IR Convolution, Context-Aware DSP profiles, Smart Auto-DJ, transcoding, A–B clip export, tag editing & regex cleanup, lyrics reading, waveform generation, ReplayGain, duplicate detection, file organization, Profile Backup/Restore, and Embedded MilkDrop.
 
 ### Troubleshooting
 
 * **Media Library shows 0 tracks or missing folders:** No Python install is needed—check the inline scan diagnostics shown directly inside the empty Library panel (missing folders, unreadable directory errors, or supported files found), click **`↻ Rescan`**, and confirm folder permissions. On Windows, you can drag folders directly onto the Library panel or click **Import Windows Music Library** (supports OneDrive & `.library-ms` manifests).
-* **`ffmpeg` analysis or transcoder fails:** Verify `ffmpeg -version` works in your terminal (or on Windows/macOS install via WinGet / Homebrew—OmniDeck checks those default directories automatically on restart).
+* **Linux `inotify_init failed: Too many open files (24)`:** Large libraries can exhaust Linux `inotify` watches. OmniDeck automatically guards recursive watches (`shouldUseRecursiveWatch()`) and displays watcher health in **Preferences → Desktop & Updates** and the Library banner. Raising `fs.inotify.max_user_watches` in sysctl resolves kernel-level limits.
+* **`ffmpeg` analysis, transcoder, or A–B clip export fails:** Verify `ffmpeg -version` works in your terminal (or on Windows/macOS install via WinGet / Homebrew—OmniDeck checks those default directories automatically on restart).
 * **No track lengths on previously scanned MP3/M4A files:** Re-run a Library scan (`↻ Rescan`) so the built-in tag engine populates exact durations in `omnideck.db`; queued tracks backfill `duration` from the index automatically.
 * **Linux projectM shows visuals without reacting to music:** Open the **Visualizer & projectM** popover (`Alt+V`) and click **Rebind Audio**, or click **PipeWire Graph** (`qpwgraph`) to route OmniDeck's output sink monitor into projectM.
 * **Windows SmartScreen / macOS Gatekeeper warning on unsigned installers:** Current release builds are unsigned (`CSC_IDENTITY_AUTO_DISCOVERY: false`). On Windows choose *More info → Run anyway*; on macOS for `.zip` builds run `xattr -cr "/Applications/OmniDeck Studio.app" && codesign --force --deep --sign - "/Applications/OmniDeck Studio.app"`, or right-click → *Open* (Privacy & Security).

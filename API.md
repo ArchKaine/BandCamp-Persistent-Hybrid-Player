@@ -590,14 +590,42 @@ Handled in `library-manager.js`.
 | Local Audio & Importers | `pickAudioFiles()`, `pickAudioFolder()`, `registerDroppedPaths(paths)`, `getPathForFile(file)`, `importM3u()`, `exportM3u(tracks, name)`, `readLyrics(filePath)`, `importWsz(filePath)`, `importEqf(filePath)`, `importAutoEq()`, `exportEqPack(pack)`, `importEqPack()`, `getWaveform(filePath)`, `saveWaveform(filePath, peaks)`. |
 | Bandcamp Stream | `pingPlayStat(track)`, `refreshStreamUrl(releaseUrl)`. |
 
+### 4.7 Unified Streams, Web Video, Extensions, Launcher, Backups & Clip Export
+
+| Surface / Namespace | IPC Channels / Methods |
+| --- | --- |
+| `library` (v3 Streams & Resume) | `listSavedStreams()` (`lib:list-saved-streams`), `saveStream(item)` (`lib:save-stream`), `deleteSavedStream(idOrUrl)` (`lib:delete-saved-stream`), `saveProgress(item)` (`lib:save-progress`), `listContinue(limit)` (`lib:list-continue`), `clearProgress(mediaKey)` (`lib:clear-progress`). |
+| `webVideo` | `getStatus()` (`deck:web-ytdlp-status`), `installYtDlp()` (`deck:web-ytdlp-install`), `resolveUrl(opts)` (`deck:web-resolve-url`), `search(opts)` (`deck:web-search`), `fetchSubtitle(opts)` (`deck:web-fetch-subtitle`), `getSponsorSegments(opts)` (`deck:web-sponsorblock`), `onAutoSend(cb)`, `onInstallProgress(cb)`. |
+| `browserExtensions` | `list()` (`deck:ext-list`), `add()` (`deck:ext-add`), `remove(opts)` (`deck:ext-remove`) — unpacked MV3 Chrome extension loader (e.g. uBlock Origin Lite). |
+| `launcher` | `getStatus()` (`deck:launcher-status`), `install(opts)` (`deck:launcher-install`), `remove()` (`deck:launcher-remove`), `setLoginItem(enabled)` (`deck:launcher-set-login`), `registerProtocol()` (`deck:launcher-register-protocol`), `dismissPrompt()` (`deck:launcher-dismiss-prompt`). |
+| `backup` | `exportProfile(opts)` (`deck:backup-export`), `inspectProfile(opts)` (`deck:backup-inspect`), `restoreProfile(opts)` (`deck:backup-restore`). |
+| `clip` | `exportClip(opts)` (`deck:clip-export`) — `ffmpeg` A–B clip exporter (`wav`, `flac`, `mp3`, `mp4`, `mkv`; `windowsHide: true`). |
+
+### 4.8 New Renderer Globals & Modular `main/` Subsystems
+
+| Global / Module | Role |
+| --- | --- |
+| `window.OmniDeckContextDSP` | `{ getContext(), getPrefs(), reapply() }` — opt-in Music vs. Video/Speech DSP auto-switching with snapshot/restore. |
+| `window.OmniDeckClip` | `{ getState(), setIn(sec?), setOut(sec?), clear(), exportClip(opts?) }` — Video Stage A–B clip markers & export. |
+| `window.OmniDeckQueue` | Exposes active queue state & jump/enqueue helpers used by the Universal `Ctrl+K` Omnibar (`command-palette` v1.1.0). |
+| `window.OmniDeckPanels.listWorkspaces()` | Returns workspace descriptors (`{ id, name, ... }`) for Omnibar & `omnideck://workspace?name=`. |
+| `window.OmniDeckVideoUI` (`video-stage-ui.js`) | UMD module (`window.OmniDeckVideoUI` + CommonJS) exporting `SB_CAT_META`, `VIDEO_SYNC_STEPS_MS`, `buildSponsorMarkersHtml`, `findMatchingSponsorSegment`, `resolveActiveChapter`, `formatPlaybackSpeedLabel`, `buildAudioLangOptionsHtml`, `getTrackBookmarkUrl`, `getTrackMediaKey`, `getTrackSourceKind`. |
+| `main/adblock-extensions.js` | Built-in session AdBlock + unpacked Chrome extension loader. |
+| `main/web-stream-protocol.js` | `yt-dlp` / `ffmpeg` remux proxy & web stream protocol manager. |
+| `main/bandcamp-view.js` | Embedded `WebContentsView` Hybrid Web / Bandcamp browser manager. |
+| `main/launcher-manager.js` | Cross-platform `.desktop` / Start Menu shortcut / `omnideck://` / Login Item manager. |
+| `main/profile-backup.js` | Atomic `.zip` profile export (`VACUUM INTO` SQLite snapshot), zip-slip guard, and rollback-protected restore. |
+| `main/omnideck-protocol.js` | Strict `omnideck://` URI parser (`play`, `pause`, `toggle`, `stop`, `next`, `prev`, `mute`, `seek`, `volume`, `open`, `search`, `workspace`, `eq`, `play-file`, `export-clip`, `open-prefs`, `focus`) wired to `open-url`, `second-instance`, and cold start. |
+| `main/clip-exporter.js` | `buildFfmpegClipArgs`, `exportMediaClip`, `createClipExporterManager` (`windowsHide: true`). |
+
 ---
 
 ## 5. SQLite Storage Layer (`db-manager.js`, Main Process)
 
-Uses Electron's built-in `node:sqlite` (`DatabaseSync`) in **WAL mode** (`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;`) with zero native C++ dependencies.
+Uses Electron's built-in `node:sqlite` (`DatabaseSync`) in **WAL mode** (`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;`) with zero native C++ dependencies.
 
 - **Database file:** `<userData>/omnideck.db`
-- **Schema version:** `2` (auto-backfills `dr`, `spec_status`, `mtime`, and `plays` from `raw_json` on v1→v2 upgrade, with indexes on `artist`, `album`, `genre`, `plays`, `dr`, and `spec_status`).
+- **Schema version:** `3` (v1→v2 auto-backfills `dr`, `spec_status`, `mtime`, and `plays` from `raw_json`; v2→v3 adds `saved_streams` and `media_progress` tables with indexes for Unified Media Library bookmarking & resume).
 - **Legacy migration:** Backs up `library-index.json` and `waveform-cache.json` to `<userData>/json-backup-pre-sqlite-<timestamp>/` on first run and imports transactionally.
 - **Performance:** In-memory `path → raw_json` diff cache writes only changed rows. Waveform cache holds up to **15,000** entries before LRU trimming to 14,000.
 
@@ -609,14 +637,20 @@ Uses Electron's built-in `node:sqlite` (`DatabaseSync`) in **WAL mode** (`PRAGMA
 | `playlists` | `id` | `raw_json` |
 | `smart_playlists` | `id` | `raw_json` |
 | `waveforms` | `cache_key` | `peaks_json`, `updated_at` |
+| `saved_streams` *(v3)* | `id` | `stream_key`, `url`, `source_type`, `kind`, `title`, `artist`, `album`, `thumbnail`, `duration`, `play_count`, `tags_json`, `created_at`, `last_played_at` |
+| `media_progress` *(v3)* | `media_key` | `url`, `source_type`, `title`, `artist`, `position_sec`, `duration_sec`, `completed`, `updated_at` |
 
 ```js
-const { getDbManager, closeAllDbs } = require('./db-manager');
+const { getDbManager, closeAllDbs, normalizeStreamKey } = require('./db-manager');
 const db = getDbManager(configDir); // Singleton per resolved configDir
-db.getMeta('schema_version');
+db.getMeta('schema_version'); // '3'
 db.setMeta('custom_key', 'value');
 db.loadLibraryState(defaultSmartPlaylists);
 db.saveLibraryState(data);
+db.saveStream({ streamKey: normalizeStreamKey(url), url, title, sourceType: 'youtube' });
+db.listSavedStreams();
+db.saveProgress({ mediaKey, url, title, positionSec, durationSec });
+db.listContinueItems(20);
 db.getWaveform(cacheKey);
 db.saveWaveform(cacheKey, peaksArray);
 closeAllDbs(); // Called automatically on app 'will-quit'
@@ -638,8 +672,8 @@ OmniDeck Studio plugins are **local-first, zero-build directories** (or `.zip` /
 | **macOS** | `~/Library/Application Support/bandcamp-hybrid-desktop/plugins/` |
 | **Windows** | `%APPDATA%\bandcamp-hybrid-desktop\plugins\` |
 
-OmniDeck ships 5 flagship plugins inside `bundled-plugins/` in the repo (packaged into `app.asar` via `package.json` `build.files`):
-`auto-dj-cockpit`, `command-palette`, `true-peak-meter`, `device-dsp-profiles`, and `milkdrop-studio`.
+OmniDeck ships **13 bundled plugins** inside `bundled-plugins/` in the repo (packaged into `app.asar` via `package.json` `build.files`):
+`auto-dj-cockpit` (`v1.1.0`), `camelot-wheel` (`v1.1.0`), `collection-stats` (`v1.1.0`), `command-palette` (`v1.1.0`), `crate-digger` (`v1.1.0`), `device-dsp-profiles` (`v1.0.1`), `library-health` (`v1.1.0`), `milkdrop-studio` (`v1.2.0`), `playback-macros` (`v1.1.0`), `rig-profiles` (`v1.1.0`), `smart-crates` (`v1.1.0`), `true-peak-meter` (`v1.1.0`), and `vu-meter` (`v1.2.0`).
 
 On startup, `PluginManager.seedBundledPlugins()` copies each bundled plugin into `<userData>/plugins/<id>/` using recursive `fs.readFileSync`/`fs.writeFileSync` (safe inside `app.asar`) and records its ID in SQLite `meta.plugins_bundled_seeded_json`:
 - **Preserves same-version user edits:** If `<userData>/plugins/<id>/` already exists at the same or newer version, it is left untouched and marked as seeded.

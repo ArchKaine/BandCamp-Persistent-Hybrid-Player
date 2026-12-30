@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>OmniDeck Studio &amp; BCH_Player.js — Cross-Platform Audiophile Music Player</title>
-  <meta name="description" content="Cross-platform desktop music player for Linux, Windows, and macOS with BSP tiling workspaces, mastering 10-band EQ &amp; DSP rack, zero-setup pure-JS library tagging, Audio Lab, Smart Auto-DJ, 5 bundled flagship plugins, and persistent Bandcamp playback." />
+  <meta name="description" content="Cross-platform desktop media studio for Linux, Windows, and macOS with BSP tiling workspaces, local &amp; web video with SponsorBlock/AdBlock, mastering 10-band EQ &amp; Context-Aware DSP, Unified SQLite Library v3, portable .zip backups, omnideck:// control, and 13 bundled plugins." />
   <style>
     :root {
       --bg: #0b0e14;
@@ -210,57 +210,61 @@
       </div>
       <div class="grid">
         <div class="card">
-          <h3>BSP Tiling &amp; Bandcamp Tab <span class="tag">Alt+1–5</span></h3>
-          <p>Switch between Classic, Studio, Library, Focus, and a full-width embedded Bandcamp tab with ↗ Pop Out / ↙ Pop In, corner-drag splits, Pane Locking, Windowshade, and Theater Mode.</p>
+          <h3>BSP Tiling &amp; Hybrid Web Tab <span class="tag">Alt+1–6</span></h3>
+          <p>Switch between Classic, Studio, Library, Focus, Video, and the embedded Web / Bandcamp tab with ↗ Pop Out / ↙ Pop In, Pane Locking, Windowshade, Theater Mode, and Low-Spec / No-GPU Mode.</p>
         </div>
         <div class="card">
-          <h3>Mastering EQ &amp; DSP Rack <span class="tag">Real-Time</span></h3>
-          <p>10-band EQ with Tilt/Scale macros, Alt-hold Band Solo, RMS Auto-Gain, live RTA, PipeWire-synced Contour, 4× oversampled Analog Glue, Sensory De-Fizz, IR Convolver, and Master A/B Bypass.</p>
+          <h3>Local &amp; Web Video Studio <span class="tag">yt-dlp</span></h3>
+          <p>Route local and YouTube/web videos through the full EQ/DSP chain with A/V sync DelayNode, SponsorBlock, built-in AdBlock, Chrome extensions, subtitles, and <code>ffmpeg</code> A–B clip export.</p>
         </div>
         <div class="card">
-          <h3>Dual-Deck &amp; Smart Auto-DJ <span class="tag">Camelot</span></h3>
-          <p>Equal-power &amp; BPM-synced crossfade, album-aware gapless bypass, dead-air outro trim, TF-IDF genre graphs, Camelot harmonic flow, repeat cooldowns, and persistent Clean Masters exemptions.</p>
+          <h3>Mastering EQ &amp; Context DSP <span class="tag">Real-Time</span></h3>
+          <p>10-band EQ with Tilt/Scale macros, Alt-hold Band Solo, live RTA, Contour, 4× Analog Glue, Sensory De-Fizz, IR Convolver, Master A/B Bypass, and opt-in Music vs. Video/Speech auto-profiles.</p>
         </div>
         <div class="card">
-          <h3>Zero-Setup Library &amp; Audio Lab <span class="tag">SQLite</span></h3>
-          <p>Built-in pure-JS tag, cover, lyrics, ReplayGain &amp; zip engine (<code>music-metadata</code> + <code>node-taglib-sharp</code> + <code>adm-zip</code> — no Python needed), OneDrive &amp; <code>.library-ms</code> support, Smart Search, TT-DR, LUFS/True Peak, Fake-FLAC scanner, and FFmpeg transcoder.</p>
+          <h3>Unified Media Library v3 <span class="tag">SQLite</span></h3>
+          <p>Local tracks, Saved <code>Streams</code>, and <code>Continue</code> resume positions in WAL SQLite, zero-Python tag/cover/zip engine, Smart Search, TT-DR, LUFS/True Peak, Fake-FLAC scanner, and FFmpeg transcoder.</p>
         </div>
         <div class="card">
           <h3>MilkDrop &amp; projectM Studio <span class="tag">WebGL2</span></h3>
-          <p>Zero-setup embedded MilkDrop 2 (Butterchurn) inside any BSP tile, plus a Winamp-style remote and searchable <code>.milk</code> preset browser for native <code>libprojectM 4.x</code>.</p>
+          <p>Zero-setup embedded MilkDrop 2 (Butterchurn) tile (auto-pauses during video), plus a Winamp-style remote and searchable <code>.milk</code> preset browser for native <code>libprojectM 4.x</code>.</p>
         </div>
         <div class="card">
-          <h3>Hybrid Updates &amp; Native OS <span class="tag">Zero Telemetry</span></h3>
-          <p>In-app <code>electron-updater</code> delta updates on Linux AppImage &amp; Windows NSIS, direct asset fallback on RPM / Portable / unsigned macOS, MPRIS2 / SMTC / Now Playing, and strict local privacy.</p>
+          <h3>Backups, <code>omnideck://</code> &amp; OS <span class="tag">Zero Telemetry</span></h3>
+          <p>Portable <code>.zip</code> Profile Backup &amp; Restore with SQLite snapshots &amp; rollback copy, app launcher registration, <code>omnideck://</code> control URIs, hybrid auto-updates, MPRIS2 / SMTC / Now Playing.</p>
         </div>
       </div>
     </section>
 
     <section id="plugins">
       <div class="sec-head">
-        <h2>5 Pre-Bundled Flagship Plugins</h2>
+        <h2>13 Pre-Bundled Plugins</h2>
         <p>Auto-seeded on first launch and auto-upgraded on newer releases — edits preserved, uninstalls respected. Build your own with <a href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/blob/main/API.md" target="_blank" rel="noopener">API.md</a>.</p>
       </div>
       <div class="grid">
         <div class="card">
-          <h3>Auto-DJ Cockpit <span class="tag">Panel</span></h3>
+          <h3>Auto-DJ Cockpit <span class="tag">v1.1.0</span></h3>
           <p>Energy Arc steering, BPM sparkline, Camelot flow dots, per-slot Lock/Swap, instant <code>↻ Reroll</code>, High DR / Clean Masters / Deep Cuts / Era Lock, and artist exemptions.</p>
         </div>
         <div class="card">
-          <h3>Command Palette <span class="tag">Ctrl+K</span></h3>
-          <p>Keyboard-first fuzzy launcher for panels, playback, EQ presets, DSP toggles, Auto-DJ steering, projectM controls, and Preferences.</p>
+          <h3>Universal Omnibar <span class="tag">Ctrl+K</span></h3>
+          <p>Fuzzy launcher (<code>v1.1.0</code>) searching Continue, Saved Streams, Queue, Local Library, Direct URLs, YouTube Search, Workspaces, Panels, EQ/DSP, Auto-DJ &amp; Preferences.</p>
         </div>
         <div class="card">
-          <h3>True-Peak Meter &amp; Bypass <span class="tag">dBTP</span></h3>
-          <p>4× Catmull-Rom inter-sample true-peak stereo meters with GPU-composited <code>clip-path</code> fills, ISP clip latch, limiter GR bar, headroom, and 1-click Master A/B Bypass.</p>
+          <h3>True-Peak Meter &amp; Bypass <span class="tag">v1.1.0</span></h3>
+          <p>4× Catmull-Rom inter-sample true-peak stereo meters with ISP clip latch, limiter GR bar, headroom readout, and 1-click Master A/B Bypass.</p>
         </div>
         <div class="card">
-          <h3>Per-Device DSP Profiles <span class="tag">Output</span></h3>
+          <h3>Per-Device DSP Profiles <span class="tag">v1.0.1</span></h3>
           <p>Save and automatically switch EQ, AutoEQ, Crossfeed, Mono, Balance, De-Fizz, and IR Convolver profiles per audio output device.</p>
         </div>
         <div class="card">
-          <h3>MilkDrop &amp; projectM Studio <span class="tag">Visuals</span></h3>
+          <h3>MilkDrop &amp; projectM Studio <span class="tag">v1.2.0</span></h3>
           <p>Embedded WebGL2 MilkDrop 2 (Butterchurn) visualizer with auto-cycle, shuffle, and favorites alongside native <code>libprojectM 4.x</code> remote control.</p>
+        </div>
+        <div class="card">
+          <h3>+8 Studio Utilities <span class="tag">Included</span></h3>
+          <p>Analog VU Meter (<code>v1.2.0</code>), Camelot Wheel, Collection Stats, Crate Digger, Library Health Audit, Playback Macros, Rig Profile Switcher, and Smart Crates.</p>
         </div>
       </div>
     </section>
@@ -268,15 +272,15 @@
     <section id="userscript">
       <div class="sec-head">
         <h2>Two Ways to Listen</h2>
-        <p>Use the full desktop deck, or drop <code>BCH_Player.js</code> into Tampermonkey / Violentmonkey on its own.</p>
+        <p>Use the full desktop studio, or drop <code>BCH_Player.js</code> into Tampermonkey / Violentmonkey on its own.</p>
       </div>
       <div class="split">
         <div class="panel">
           <h3>OmniDeck Studio v5.0.2</h3>
           <ul>
-            <li><strong>Hybrid Playback:</strong> Seamlessly mix local lossless libraries with embedded or popped-out Bandcamp streams.</li>
-            <li><strong>Zero-Setup Tag &amp; Zip Engine:</strong> Built-in pure-JS <code>music-metadata</code>, <code>node-taglib-sharp</code>, and <code>adm-zip</code> — no Python required.</li>
-            <li><strong>Studio DSP &amp; Plugins:</strong> Mastering EQ, IR Convolver, Analog Glue, Audio Lab, and 5 pre-bundled flagship plugins.</li>
+            <li><strong>Hybrid Audio &amp; Video:</strong> Local lossless libraries, Bandcamp streams, and YouTube/web video with SponsorBlock, AdBlock &amp; Chrome extensions.</li>
+            <li><strong>Zero-Setup Engine:</strong> Built-in pure-JS <code>music-metadata</code>, <code>node-taglib-sharp</code>, and <code>adm-zip</code> — no Python required.</li>
+            <li><strong>Studio DSP, Backups &amp; Plugins:</strong> Mastering EQ, Context-Aware DSP, portable <code>.zip</code> backups, <code>omnideck://</code> URIs, and 13 bundled plugins.</li>
             <li><strong>Cross-Platform &amp; Open Source:</strong> Linux (AppImage/RPM), Windows (Setup/Portable), macOS (DMG/ZIP); MIT licensed.</li>
           </ul>
         </div>
@@ -294,8 +298,8 @@
   </main>
 
   <footer class="wrap">
-    <span>OmniDeck Studio &amp; BCH_Player.js — <a href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/blob/main/MANUAL.md" target="_blank" rel="noopener">Manual</a> · <a href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/blob/main/API.md" target="_blank" rel="noopener">API</a> · <a href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>.</span>
-    <span>Optional external tools: FFmpeg, PipeWire CLI (Linux), native projectM 4.x.</span>
+    <span>OmniDeck Studio &amp; BCH_Player.js — <a href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/blob/main/MANUAL.md" target="_blank" rel="noopener">Manual</a> · <a href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/blob/main/API.md" target="_blank" rel="noopener">API</a> · <a href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/blob/main/RELEASE_NOTES.md" target="_blank" rel="noopener">Release Notes</a> · <a href="https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>.</span>
+    <span>Optional external tools: FFmpeg, yt-dlp, PipeWire CLI (Linux), native projectM 4.x.</span>
   </footer>
 
   <script>

@@ -1,10 +1,38 @@
 # OmniDeck Studio v5.0.2 — Release Notes
 
-**OmniDeck Studio v5.0.2** is a cross-platform hardening release combining the zero-setup pure-JS media engine, hybrid auto-updater, 5 pre-bundled flagship plugins, and comprehensive **macOS (`darwin`)** and **Windows (`win32`)** stability, packaging, filesystem, and UI bugfix passes since `v5.0.0`.
+**OmniDeck Studio v5.0.2** is a cross-platform hardening release combining the zero-setup pure-JS media engine, hybrid auto-updater, bundled plugins, and comprehensive **macOS (`darwin`)** and **Windows (`win32`)** stability, packaging, filesystem, and UI bugfix passes since `v5.0.0`—plus ongoing media-studio upgrades on `main` (PRs #4–#19).
 
 ---
 
-## Windows (`win32`) Stability, Lifecycle & Filesystem Fixes
+## Post-v5.0.2 Updates on `main` (PRs #4–#19)
+
+### Video Studio, SponsorBlock, AdBlock & Extensions (PRs #5–#10)
+* **Local Video Through the Web Audio DSP Chain (PR #5, #6):** Added local video playback routed through EQ/DSP/Limiter/Analog Glue, drag-and-drop auto-play with `uri-list` fallback, `.srt`/`.vtt` subtitles, Theater Mode takeover, BSP video layout, and MilkDrop auto-pause during video playback.
+* **Web Video Engine, Hybrid Web Tab & Audio Language Selection (PR #7, #8):** Added `web-video-engine.js` (`yt-dlp` integration for YouTube & 1,000+ sites), YouTube search drawer, Hybrid Web / Bandcamp tab, dedicated **Video** workspace, English/original audio track preference, and auto-send clicked videos to the Video tab.
+* **A/V Sync, Pro On-Video OSD, SponsorBlock, AdBlock & Chrome Extensions (PR #10):** Added `ffmpeg` `-avoid_negative_ts make_zero` remuxing + `DelayNode` audio sync offset (`videoAudioDelayMs`), Pro On-Video OSD, **SponsorBlock** markers/auto-skip/undo pill, built-in **AdBlock** (leaving Bandcamp, media CDNs, and SponsorBlock untouched), and unpacked **Chrome Extension Loader** (e.g. uBlock Origin Lite MV3).
+
+### Performance & Bundled Plugins (PR #4)
+* **Low-Performance / No-GPU Mode:** Added hardware/GPU detection (`--low-spec`, `lowSpecMode`, `performanceProfile`) with reduced animation/blur cost, capped canvas DPR, and throttled visualizer/analysis loops for GPU-less laptops.
+* **13 Upgraded Bundled Plugins (`bundled-plugins/`):** Expanded and upgraded the bundled catalog (`auto-dj-cockpit v1.1.0`, `camelot-wheel v1.1.0`, `collection-stats v1.1.0`, `command-palette v1.1.0`, `crate-digger v1.1.0`, `device-dsp-profiles v1.0.1`, `library-health v1.1.0`, `milkdrop-studio v1.2.0`, `playback-macros v1.1.0`, `rig-profiles v1.1.0`, `smart-crates v1.1.0`, `true-peak-meter v1.1.0`, `vu-meter v1.2.0`).
+
+### Architecture, Safety Net & OS Integration (Phases 1–2, PRs #11–#12, #18)
+* **Phase 1 Safety Net (PR #11):** Added ESLint v10 bug-guard config (`eslint.config.js` enforcing `no-undef` / `no-redeclare`), automated headless Electron boot smoke test (`scripts/smoke-test.js` / `npm run test:smoke`), fixed 10 latent bugs across `deck.js` / `library-ui.js` / `BCH_Player.js`, and added Linux `inotify` EMFILE guard (`shouldUseRecursiveWatch()` + health readout).
+* **Phase 2 Modularization & Cross-Platform Launcher Manager (PR #12):** Extracted `main/adblock-extensions.js`, `main/web-stream-protocol.js`, `main/bandcamp-view.js`, and added `main/launcher-manager.js` (Linux `.desktop`, Windows Start Menu shortcut w/ AUMID, `omnideck://` registration, Start at Login, stale auto-refresh, one-time first-run prompt, and Prefs UI).
+* **`video-stage-ui.js` Extraction (PR #18):** Extracted pure Video Stage / SponsorBlock / chapter / OSD / stream metadata helpers into UMD module `video-stage-ui.js` (`window.OmniDeckVideoUI` + CommonJS exports).
+
+### Unified Media Experience, Backups & Phase 4 (PRs #13–#17)
+* **Phase 3A — Unified Media Library v3 (PR #13):** Upgraded `omnideck.db` to schema **v3** (`saved_streams`, `media_progress`, `normalizeStreamKey`), added **`Streams`** and **`Continue`** views in `library-ui.js`, `#video-save-btn` bookmarking pill, and throttled auto-progress saving with resume forwarding.
+* **Phase 3B — Universal `Ctrl+K` Omnibar `v1.1.0` (PR #14):** Upgraded `bundled-plugins/command-palette/` to search Continue, Saved Streams, Queue (`window.OmniDeckQueue`), Local Library, Direct URLs, YouTube Search, Workspaces (`listWorkspaces()`), Panels, EQ/DSP, Auto-DJ & Prefs.
+* **Phase 3C — Context-Aware Music vs. Video/Speech DSP (PR #15):** Added opt-in (`contextDspAutoSwitch: false` by default) automatic switching between Music and Video/Speech DSP profiles with snapshot/restore (never overwriting persisted Music presets during video playback), crossfeed & Tape/Tube Glue bypass, `window.OmniDeckContextDSP`, and a live `MUSIC` / `VIDEO` card under **Preferences → DSP**.
+* **Unified Profile Backup & Restore `.zip` (PR #16):** Added `main/profile-backup.js` for atomic portable `.zip` export (JSON settings + SQLite `VACUUM INTO` snapshot + `playlists/` + optional `plugins/`, excluding caches), manifest & zip-slip validation, and `profile-pre-restore-*` rollback safety copies before restore + relaunch.
+* **Phase 4 — `omnideck://` Control Protocol & `ffmpeg` A–B Clip Export (PR #17):** Added `main/omnideck-protocol.js` (strict URI parser wired to `open-url`, `second-instance`, and cold-start `process.argv`) and `main/clip-exporter.js` (`wav`, `flac`, `mp3`, `mp4`, `mkv` with `windowsHide: true`), plus Video Stage `A`, `B`, `✂ Clip` buttons and `window.OmniDeckClip`.
+
+### UI & Layout Fixes (PR #19)
+* **Media Library Column-Overlap & Smart-View Fixes (PR #19):** Fixed Artist/Title column overlap at default `820px` width by making `.lib-panes` responsive, giving Title a `minmax(140px, 1fr)` floor with computed `--lib-track-min-w`, enabling horizontal scroll with synced headers (`#lib-track-head-wrap`), adding dedicated smart-view grids/headers (`Streams`, `Continue`, `Playlists`, `Duplicates`), fixing progressive scroll row rendering & stale closure, adding ellipsis truncation on sort headers, and preventing Preferences modal overflow (`minmax(145px, 180px) minmax(0, 1fr)`, `overflow-wrap: anywhere`).
+
+---
+
+## Windows (`win32`) Stability, Lifecycle & Filesystem Fixes (PR #3)
 
 * **App Identity & Notifications (`main.js`):** Added `app.setAppUserModelId('io.github.archkaine.BandcampPlayer')` on Windows so Action Center track-change notifications and taskbar grouping attribute cleanly to OmniDeck Studio.
 * **No More Console Flashing & Watchdog Fix (`main.js`, `library-manager.js`):**
@@ -44,12 +72,12 @@
 ## Core Platform, Pure-JS Engine, Plugins & Auto-Updater (since `v5.0.0`)
 
 * **Zero-Setup Pure-JS Tag & Archive Engine (`tag-engine.js`, `zip-utils.js`):** Replaced external Python/`mutagen`/`zipfile` dependencies with built-in pure-JS metadata, embedded art, lyrics, ReplayGain, and archive handling powered by `music-metadata`, `node-taglib-sharp`, and `adm-zip`.
-* **5 Pre-Bundled Flagship Plugins (`bundled-plugins/`):** Shipped `auto-dj-cockpit`, `command-palette`, `device-dsp-profiles`, `milkdrop-studio`, and `true-peak-meter` with automatic first-launch seeding and semver auto-upgrades that preserve same-version user edits and respect uninstalls.
 * **Hybrid Auto-Updater & CI/Docs:** Added in-app `electron-updater` delta updates on Linux AppImage and Windows NSIS with direct GitHub Releases fallback on RPM, Windows Portable, and macOS, distinct Windows NSIS/Portable artifact names, cross-platform GitHub Actions CI (`ubuntu-latest`, `windows-latest`, `macos-latest`), updated documentation (`README.md`, `MANUAL.md`, `API.md`, `docs/index.html`), and `.agents/environment.json`.
 
 ---
 
-## Verification
+## Verification (HEAD on `main`)
 
-* `npm run check`: **24/24** JavaScript files syntax-checked cleanly.
-* `npm test`: **24/24** unit, static-invariant, and runtime regression tests passing across Linux, macOS, and Windows paths.
+* `npm run check`: **PASS** (JS syntax checks + ESLint v10 `no-undef` / `no-redeclare`, 0 errors)
+* `npm test`: **41/41 PASS** (unit, static-invariant, security, SQLite v3, backup/restore, protocol, clip exporter, Video UI, and layout regression tests)
+* `npm run test:smoke`: **PASS** (headless Electron boot verified cleanly for 7000ms with zero fatal errors)
