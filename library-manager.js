@@ -795,7 +795,9 @@ class LibraryManager {
       scanning: this.scanning,
       lastScanSummary: this.lastScanSummary,
       tagEngine: getTagEngineStatus(),
-      watcherHealth: [...this.watcherHealth.entries()].map(([dir, info]) => ({ dir, ...info }))
+      watcherHealth: [...this.watcherHealth.entries()].map(([dir, info]) => ({ dir, ...info })),
+      savedStreams: this.db.listSavedStreams ? this.db.listSavedStreams() : [],
+      continueItems: this.db.listContinueItems ? this.db.listContinueItems(30) : []
     };
   }
 
@@ -2022,6 +2024,35 @@ class LibraryManager {
     });
     ipcMain.handle('lib:save-smart-playlist', (_e, rule) => this.saveSmartPlaylist(rule));
     ipcMain.handle('lib:delete-smart-playlist', (_e, id) => this.deleteSmartPlaylist(id));
+    ipcMain.handle('lib:list-saved-streams', () => this.db.listSavedStreams());
+    ipcMain.handle('lib:save-stream', (_e, entry) => {
+      const saved = this.db.saveStream(entry);
+      const snap = this.getSnapshot();
+      this._broadcast('lib:updated', snap);
+      return { ok: Boolean(saved), stream: saved, snapshot: snap };
+    });
+    ipcMain.handle('lib:delete-saved-stream', (_e, idOrUrl) => {
+      const ok = this.db.deleteSavedStream(idOrUrl);
+      const snap = this.getSnapshot();
+      this._broadcast('lib:updated', snap);
+      return { ok, snapshot: snap };
+    });
+    ipcMain.handle('lib:record-stream-play', (_e, idOrUrl) => {
+      const ok = this.db.recordStreamPlay(idOrUrl);
+      return { ok };
+    });
+    ipcMain.handle('lib:save-progress', (_e, payload) => {
+      const saved = this.db.saveProgress(payload);
+      return { ok: Boolean(saved), progress: saved };
+    });
+    ipcMain.handle('lib:get-progress', (_e, mediaKey) => this.db.getProgress(mediaKey));
+    ipcMain.handle('lib:list-continue', (_e, limit) => this.db.listContinueItems(limit));
+    ipcMain.handle('lib:clear-progress', (_e, mediaKey) => {
+      const ok = this.db.clearProgress(mediaKey);
+      const snap = this.getSnapshot();
+      this._broadcast('lib:updated', snap);
+      return { ok, snapshot: snap };
+    });
     ipcMain.handle('lib:prune-missing', () => this.pruneMissing());
     ipcMain.handle('lib:find-duplicates', () => this.findDuplicates());
     ipcMain.handle('lib:reveal-in-folder', (_e, filePath) => {

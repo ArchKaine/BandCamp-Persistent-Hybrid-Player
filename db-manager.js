@@ -75,6 +75,41 @@ class OmniDeckDB {
         peaks_json TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS saved_streams (
+        id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        url TEXT NOT NULL,
+        title TEXT,
+        artist TEXT,
+        album TEXT,
+        thumbnail TEXT,
+        duration REAL,
+        tags TEXT,
+        added_at INTEGER NOT NULL,
+        last_played_at INTEGER DEFAULT 0,
+        plays INTEGER DEFAULT 0,
+        raw_json TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_saved_streams_source ON saved_streams(source);
+      CREATE INDEX IF NOT EXISTS idx_saved_streams_added_at ON saved_streams(added_at DESC);
+
+      CREATE TABLE IF NOT EXISTS media_progress (
+        media_key TEXT PRIMARY KEY,
+        source TEXT,
+        title TEXT,
+        artist TEXT,
+        thumbnail TEXT,
+        url TEXT,
+        position_sec REAL NOT NULL,
+        duration_sec REAL,
+        updated_at INTEGER NOT NULL,
+        completed INTEGER DEFAULT 0
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_media_progress_updated ON media_progress(updated_at DESC);
     `);
 
     this._stmts = {
@@ -122,7 +157,45 @@ class OmniDeckDB {
         WHERE cache_key IN (
           SELECT cache_key FROM waveforms ORDER BY updated_at ASC LIMIT ?
         )
-      `)
+      `),
+      listSavedStreams: this.db.prepare('SELECT * FROM saved_streams ORDER BY added_at DESC'),
+      getSavedStream: this.db.prepare('SELECT * FROM saved_streams WHERE id = ? OR url = ? LIMIT 1'),
+      upsertSavedStream: this.db.prepare(`
+        INSERT INTO saved_streams (
+          id, source, kind, url, title, artist, album, thumbnail, duration, tags, added_at, last_played_at, plays, raw_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          source = excluded.source,
+          kind = excluded.kind,
+          url = excluded.url,
+          title = excluded.title,
+          artist = excluded.artist,
+          album = excluded.album,
+          thumbnail = excluded.thumbnail,
+          duration = excluded.duration,
+          tags = excluded.tags,
+          raw_json = excluded.raw_json
+      `),
+      deleteSavedStream: this.db.prepare('DELETE FROM saved_streams WHERE id = ? OR url = ?'),
+      recordStreamPlay: this.db.prepare('UPDATE saved_streams SET plays = plays + 1, last_played_at = ? WHERE id = ? OR url = ?'),
+      upsertProgress: this.db.prepare(`
+        INSERT INTO media_progress (
+          media_key, source, title, artist, thumbnail, url, position_sec, duration_sec, updated_at, completed
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(media_key) DO UPDATE SET
+          source = excluded.source,
+          title = excluded.title,
+          artist = excluded.artist,
+          thumbnail = excluded.thumbnail,
+          url = excluded.url,
+          position_sec = excluded.position_sec,
+          duration_sec = excluded.duration_sec,
+          updated_at = excluded.updated_at,
+          completed = excluded.completed
+      `),
+      getProgress: this.db.prepare('SELECT * FROM media_progress WHERE media_key = ?'),
+      listContinue: this.db.prepare('SELECT * FROM media_progress WHERE completed = 0 AND position_sec >= 5 ORDER BY updated_at DESC LIMIT ?'),
+      deleteProgress: this.db.prepare('DELETE FROM media_progress WHERE media_key = ?')
     };
 
     this._lastTrackJson = new Map();
@@ -133,6 +206,7 @@ class OmniDeckDB {
 
     this._migrateLegacyJsonIfNeeded();
     this._migrateSchemaColumnsIfNeeded();
+    this._migrateSchemaV3IfNeeded();
   }
 
   _migrateSchemaColumnsIfNeeded() {
@@ -161,6 +235,16 @@ class OmniDeckDB {
     } catch (err) {
       try { this.db.exec('ROLLBACK'); } catch {}
       console.warn('[DB] Schema v2 column backfill failed:', err?.message || err);
+    }
+  }
+
+  _migrateSchemaV3IfNeeded() {
+    const ver = Number(this.getMeta('schema_version', '1')) || 1;
+    if (ver >= 3) return;
+    try {
+      this.setMeta('schema_version', '3');
+    } catch (err) {
+      console.warn('[DB] Schema v3 migration failed:', err?.message || err);
     }
   }
 
@@ -378,8 +462,229 @@ class OmniDeckDB {
     }
   }
 
+  _hydrateStreamRow(row) {
+    if (!row) return null;
+    let raw = {};
+    try { raw = JSON.parse(row.raw_json || '{}'); } catch {}
+    return {
+      ...raw,
+      id: row.id,
+      source: row.source,
+      kind: row.kind,
+      url: row.url,
+      title: row.title || raw.title || row.url,
+      artist: row.artist || raw.artist || '',
+      album: row.album || raw.album || '',
+      thumbnail: row.thumbnail || raw.thumbnail || '',
+      duration: Number(row.duration) || Number(raw.duration) || 0,
+      tags: row.tags ? String(row.tags).split(',').map((s) => s.trim()).filter(Boolean) : [],
+      addedAt: Number(row.added_at) || 0,
+      lastPlayedAt: Number(row.last_played_at) || 0,
+      playCount: Number(row.plays) || 0
+    };
+  }
+
+  listSavedStreams() {
+    try {
+      return this._stmts.listSavedStreams.all().map((r) => this._hydrateStreamRow(r)).filter(Boolean);
+    } catch (err) {
+      console.warn('[DB] listSavedStreams failed:', err?.message || err);
+      return [];
+    }
+  }
+
+  saveStream(entry) {
+    if (!entry || !entry.url) return null;
+    const url = String(entry.url).trim();
+    if (!/^https?:\/\//i.test(url)) return null;
+    const meta = normalizeStreamKey(url, entry.source);
+    const id = String(entry.id || meta.id);
+    const source = String(entry.source || meta.source || 'web');
+    const kind = String(entry.kind || (entry.isAudioOnly ? 'audio' : 'video'));
+    const tagsArr = Array.isArray(entry.tags)
+      ? entry.tags.map((t) => String(t).trim()).filter(Boolean)
+      : (typeof entry.tags === 'string' ? entry.tags.split(',').map((t) => t.trim()).filter(Boolean) : []);
+    const existing = this._stmts.getSavedStream.get(id, url);
+    const addedAt = existing ? Number(existing.added_at) || Date.now() : Date.now();
+    const lastPlayedAt = existing ? Number(existing.last_played_at) || 0 : (Number(entry.lastPlayedAt) || 0);
+    const plays = existing ? Number(existing.plays) || 0 : (Number(entry.playCount || entry.plays) || 0);
+    const raw = {
+      ...entry,
+      id,
+      source,
+      kind,
+      url,
+      tags: tagsArr
+    };
+    this._stmts.upsertSavedStream.run(
+      id,
+      source,
+      kind,
+      url,
+      String(entry.title || url).trim(),
+      String(entry.artist || '').trim(),
+      String(entry.album || '').trim(),
+      String(entry.thumbnail || entry.artUrl || '').trim(),
+      Number.isFinite(Number(entry.duration)) ? Number(entry.duration) : 0,
+      tagsArr.join(', '),
+      addedAt,
+      lastPlayedAt,
+      plays,
+      JSON.stringify(raw)
+    );
+    return this._hydrateStreamRow(this._stmts.getSavedStream.get(id, url));
+  }
+
+  deleteSavedStream(idOrUrl) {
+    const key = String(idOrUrl || '').trim();
+    if (!key) return false;
+    try {
+      this._stmts.deleteSavedStream.run(key, key);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  recordStreamPlay(idOrUrl) {
+    const key = String(idOrUrl || '').trim();
+    if (!key) return false;
+    try {
+      const meta = normalizeStreamKey(key);
+      this._stmts.recordStreamPlay.run(Date.now(), meta.id, key);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  saveProgress(payload) {
+    if (!payload || typeof payload !== 'object') return null;
+    const mediaKey = String(payload.mediaKey || payload.url || payload.path || '').trim();
+    if (!mediaKey) return null;
+    const positionSec = Math.max(0, Number(payload.positionSec) || 0);
+    const durationSec = Math.max(0, Number(payload.durationSec) || 0);
+    const completed = (durationSec > 0 && (positionSec >= durationSec - 5 || positionSec / durationSec >= 0.95)) ? 1 : 0;
+    const now = Date.now();
+    this._stmts.upsertProgress.run(
+      mediaKey,
+      String(payload.source || 'local'),
+      String(payload.title || ''),
+      String(payload.artist || ''),
+      String(payload.thumbnail || ''),
+      String(payload.url || payload.path || ''),
+      positionSec,
+      durationSec,
+      now,
+      completed
+    );
+    return {
+      mediaKey,
+      source: String(payload.source || 'local'),
+      title: String(payload.title || ''),
+      artist: String(payload.artist || ''),
+      thumbnail: String(payload.thumbnail || ''),
+      url: String(payload.url || payload.path || ''),
+      positionSec,
+      durationSec,
+      updatedAt: now,
+      completed: Boolean(completed)
+    };
+  }
+
+  getProgress(mediaKey) {
+    const key = String(mediaKey || '').trim();
+    if (!key) return null;
+    try {
+      const row = this._stmts.getProgress.get(key);
+      if (!row) return null;
+      return {
+        mediaKey: row.media_key,
+        source: row.source || 'local',
+        title: row.title || '',
+        artist: row.artist || '',
+        thumbnail: row.thumbnail || '',
+        url: row.url || '',
+        positionSec: Number(row.position_sec) || 0,
+        durationSec: Number(row.duration_sec) || 0,
+        updatedAt: Number(row.updated_at) || 0,
+        completed: Boolean(row.completed)
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  listContinueItems(limit = 24) {
+    const lim = Math.max(1, Math.min(100, Number(limit) || 24));
+    try {
+      return this._stmts.listContinue.all(lim).map((row) => ({
+        mediaKey: row.media_key,
+        source: row.source || 'local',
+        title: row.title || '',
+        artist: row.artist || '',
+        thumbnail: row.thumbnail || '',
+        url: row.url || '',
+        positionSec: Number(row.position_sec) || 0,
+        durationSec: Number(row.duration_sec) || 0,
+        updatedAt: Number(row.updated_at) || 0,
+        completed: false
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  clearProgress(mediaKey) {
+    const key = String(mediaKey || '').trim();
+    if (!key) return false;
+    try {
+      this._stmts.deleteProgress.run(key);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   close() {
     try { this.db.close(); } catch {}
+  }
+}
+
+function normalizeStreamKey(rawUrl, sourceHint = '') {
+  const s = String(rawUrl || '').trim();
+  const hint = String(sourceHint || '').trim().toLowerCase();
+  if (/^(yt|bc|vimeo|web):/i.test(s)) {
+    const [prefix] = s.split(':', 1);
+    return { id: s, source: hint || prefix.toLowerCase() };
+  }
+  try {
+    const u = new URL(s);
+    const host = u.hostname.toLowerCase();
+    if (host === 'youtu.be') {
+      const id = u.pathname.replace(/^\/+/, '').split('/')[0];
+      if (id) return { id: `yt:${id}`, source: 'youtube' };
+    }
+    if (host.includes('youtube.com')) {
+      const v = u.searchParams.get('v');
+      if (v) return { id: `yt:${v}`, source: 'youtube' };
+      const m = u.pathname.match(/^\/(?:shorts|live|embed)\/([A-Za-z0-9_-]{6,})/);
+      if (m) return { id: `yt:${m[1]}`, source: 'youtube' };
+      const list = u.searchParams.get('list');
+      if (list) return { id: `ytlist:${list}`, source: 'youtube' };
+    }
+    if (host.includes('bandcamp.com')) {
+      u.hash = '';
+      u.search = '';
+      return { id: `bc:${u.toString()}`, source: 'bandcamp' };
+    }
+    if (host.includes('vimeo.com')) {
+      const m = u.pathname.match(/^\/(\d+)/);
+      if (m) return { id: `vimeo:${m[1]}`, source: 'vimeo' };
+    }
+    return { id: `web:${u.toString()}`, source: hint || 'web' };
+  } catch {
+    return { id: `web:${s}`, source: hint || 'web' };
   }
 }
 
@@ -399,4 +704,4 @@ function closeAllDbs() {
   instances.clear();
 }
 
-module.exports = { getDbManager, closeAllDbs };
+module.exports = { getDbManager, closeAllDbs, normalizeStreamKey };
