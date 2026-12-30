@@ -2903,7 +2903,7 @@ body.low-spec .pm-dot.running {
 .video-panel[hidden] {
   display: none !important;
 }
-.ws-pane-body > .video-panel {
+.ws-leaf-body > .video-panel {
   border-top: none;
   height: 100%;
   min-height: 0;

@@ -466,7 +466,11 @@
     if (inBsp) {
       const mounted = Boolean(panel.closest('.ws-leaf-body'));
       if (!mounted) {
-        $('video-toggle-btn')?.click();
+        if (window.OmniDeckPanels?.openPanel) {
+          window.OmniDeckPanels.openPanel('video');
+        } else {
+          $('video-toggle-btn')?.click();
+        }
       }
     } else if (!deckPrefs.videoOpen) {
       deckPrefs.videoOpen = true;
@@ -659,11 +663,11 @@
     try {
       const res = await bridge.findSubtitles(fp);
       if (activeSubTrackKey !== key) return;
-      if (res?.ok && res.found && res.content) {
-        const ext = String(res.ext || '').toLowerCase();
-        activeSubRawVtt = ext === '.srt' && typeof videoUtils.convertSrtToVtt === 'function'
-          ? videoUtils.convertSrtToVtt(res.content)
-          : String(res.content);
+      const vttBody = res?.vtt || res?.content || '';
+      if (res?.ok && vttBody) {
+        activeSubRawVtt = typeof videoUtils.convertSrtToVtt === 'function'
+          ? videoUtils.convertSrtToVtt(vttBody)
+          : String(vttBody);
         activeSubLabel = res.label || 'CC';
         applySubtitlesToDeck(audio);
       } else {
@@ -678,17 +682,36 @@
     if (!bridge?.pickSubtitleFile) return;
     try {
       const res = await bridge.pickSubtitleFile();
-      if (!res?.ok || res.canceled || !res.content) return;
-      const ext = String(res.ext || '').toLowerCase();
-      activeSubRawVtt = ext === '.srt' && typeof videoUtils.convertSrtToVtt === 'function'
-        ? videoUtils.convertSrtToVtt(res.content)
-        : String(res.content);
+      const vttBody = res?.vtt || res?.content || '';
+      if (!res?.ok || res.canceled || !vttBody) return;
+      activeSubRawVtt = typeof videoUtils.convertSrtToVtt === 'function'
+        ? videoUtils.convertSrtToVtt(vttBody)
+        : String(vttBody);
       activeSubLabel = res.label || 'CC';
       subtitlesEnabled = true;
       applySubtitlesToDeck(audio);
       showToast(`Loaded subtitles: ${activeSubLabel}`);
     } catch (err) {
       showToast(`Subtitle load failed: ${err?.message || 'Error'}`);
+    }
+  }
+
+  async function loadExternalSubtitleFromPath(filePath) {
+    if (!filePath || !bridge?.readSubtitleFile) return false;
+    try {
+      const res = await bridge.readSubtitleFile(filePath);
+      const vttBody = res?.vtt || res?.content || '';
+      if (!res?.ok || !vttBody) return false;
+      activeSubRawVtt = typeof videoUtils.convertSrtToVtt === 'function'
+        ? videoUtils.convertSrtToVtt(vttBody)
+        : String(vttBody);
+      activeSubLabel = res.label || 'CC';
+      subtitlesEnabled = true;
+      applySubtitlesToDeck(audio);
+      showToast(`Loaded subtitles: ${activeSubLabel}`);
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -8769,14 +8792,46 @@
     });
     $('jump-btn').addEventListener('click', openJumpModal);
 
+    const queueAndPlayIncomingMedia = (added, opts = {}) => {
+      if (!Array.isArray(added) || !added.length) return;
+      const hasVideo = added.some(isTrackVideoCandidate);
+      const forcePlay = Boolean(opts.forcePlay);
+      const wasEmpty = !state || !state.tracks?.length;
+      if (wasEmpty) {
+        appendTracks(added, true);
+        if (hasVideo) openVideoStageIfNeeded();
+        return;
+      }
+      const shouldPlayNow = forcePlay || (hasVideo && !queueLocked) || (!isAudioPlaying() && !queueLocked);
+      if (shouldPlayNow) {
+        const startIdx = state.tracks.length;
+        appendTracks(added, false);
+        const vidOffset = added.findIndex(isTrackVideoCandidate);
+        const targetIdx = startIdx + (vidOffset >= 0 ? vidOffset : 0);
+        if (hasVideo) openVideoStageIfNeeded();
+        loadTrack(targetIdx, true, 0);
+        return;
+      }
+      if (queueLocked && hasVideo) {
+        const insertAt = Math.min(state.tracks.length, Math.max(0, (state.currentIndex ?? -1) + 1));
+        const base = state.tracks.reduce((m, t) => Math.max(m, (t.originalIndex ?? 0) + 1), state.tracks.length);
+        state.tracks.splice(insertAt, 0, ...stampOriginalIndices(added, base));
+        saveState(true, false);
+        renderAll();
+        showToast(`🔒 Queue locked — inserted ${added.length} item${added.length === 1 ? '' : 's'} as Play Next`);
+        return;
+      }
+      appendTracks(added, true);
+    };
+
     const pickLocal = async () => {
       const added = await bridge.pickAudioFiles();
-      if (added?.length) appendTracks(added, true);
+      if (added?.length) queueAndPlayIncomingMedia(added);
     };
     const pickFolder = async () => {
       const added = await bridge.pickAudioFolder();
-      if (added?.length) appendTracks(added, true);
-      else showToast('No audio files found in folder');
+      if (added?.length) queueAndPlayIncomingMedia(added);
+      else showToast('No supported audio or video files found in folder');
     };
     $('queue-lock-btn')?.addEventListener('click', () => {
       queueLocked = !queueLocked;
@@ -8900,52 +8955,114 @@
       closeAllPopovers();
     });
 
-    // Global drag & drop for local audio files / folders / .m3u8
-    document.addEventListener('dragenter', (e) => {
+    // Global drag & drop for local audio/video files, subtitles, folders, .m3u8, .wsz, .eqf
+    const isExternalFileDrag = (e) => {
+      const types = Array.from(e.dataTransfer?.types || []);
+      return types.includes('Files') || types.includes('text/uri-list') || types.includes('application/x-moz-file');
+    };
+    const parseFileUriToPath = (rawUri) => {
+      const s = String(rawUri || '').trim();
+      if (!s || s.startsWith('#') || !/^file:\/\//i.test(s)) return '';
+      try {
+        const u = new URL(s);
+        let p = decodeURIComponent(u.pathname || '');
+        if (/^\/[A-Za-z]:\//.test(p)) p = p.slice(1);
+        if (u.hostname && u.hostname !== 'localhost') {
+          p = `//${u.hostname}${p}`;
+        }
+        return p;
+      } catch {
+        return '';
+      }
+    };
+    const extractDroppedPaths = (dt) => {
+      if (!dt) return [];
+      const out = [];
+      const seen = new Set();
+      const pushPath = (p) => {
+        const clean = String(p || '').trim();
+        if (!clean || seen.has(clean)) return;
+        seen.add(clean);
+        out.push(clean);
+      };
+      for (const f of Array.from(dt.files || [])) {
+        pushPath(bridge.getPathForFile(f) || f?.path || '');
+      }
+      for (const mime of ['text/uri-list', 'text/plain']) {
+        let raw = '';
+        try { raw = dt.getData(mime) || ''; } catch {}
+        if (!raw) continue;
+        for (const line of raw.split(/\r?\n/)) {
+          const parsed = parseFileUriToPath(line);
+          if (parsed) pushPath(parsed);
+        }
+      }
+      return out;
+    };
+
+    window.addEventListener('dragenter', (e) => {
       if (draggedIndex !== null) return;
-      if (!e.dataTransfer?.types?.includes('Files')) return;
+      if (!isExternalFileDrag(e)) return;
       dragEnterDepth++;
       $('drop-overlay').hidden = false;
     });
-    document.addEventListener('dragover', (e) => {
+    window.addEventListener('dragover', (e) => {
       if (draggedIndex !== null) return;
-      if (!e.dataTransfer?.types?.includes('Files')) return;
+      if (!isExternalFileDrag(e)) return;
       e.preventDefault();
-      e.dataTransfer.dropEffect = 'copy';
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
     });
-    document.addEventListener('dragleave', () => {
+    window.addEventListener('dragleave', (e) => {
       if (draggedIndex !== null) return;
-      dragEnterDepth = Math.max(0, dragEnterDepth - 1);
+      if (e.relatedTarget === null) {
+        dragEnterDepth = 0;
+      } else {
+        dragEnterDepth = Math.max(0, dragEnterDepth - 1);
+      }
       if (dragEnterDepth === 0) $('drop-overlay').hidden = true;
     });
-    document.addEventListener('drop', async (e) => {
+    window.addEventListener('drop', async (e) => {
       if (draggedIndex !== null) return;
       dragEnterDepth = 0;
       $('drop-overlay').hidden = true;
-      const files = Array.from(e.dataTransfer?.files || []);
-      if (!files.length) return;
+      const hasFiles = Boolean(e.dataTransfer?.files?.length) || isExternalFileDrag(e);
+      if (!hasFiles) return;
       e.preventDefault();
-      const paths = files.map((f) => bridge.getPathForFile(f)).filter(Boolean);
-      if (!paths.length) return;
+      const paths = extractDroppedPaths(e.dataTransfer);
+      if (!paths.length) {
+        showToast('Could not read dropped file path — try + Add Media Files…');
+        return;
+      }
       const wszPaths = paths.filter((p) => /\.wsz$/i.test(p));
       const eqfPaths = paths.filter((p) => /\.eqf$/i.test(p));
-      const audioPaths = paths.filter((p) => !/\.(wsz|eqf)$/i.test(p));
+      const subPaths = paths.filter((p) => /\.(srt|vtt)$/i.test(p));
+      const mediaPaths = paths.filter((p) => !/\.(wsz|eqf|srt|vtt)$/i.test(p));
       if (wszPaths.length) await handleImportWsz(wszPaths[0]);
       for (const ep of eqfPaths) await handleImportEqf(ep);
-      if (!audioPaths.length) return;
+      if (!mediaPaths.length) {
+        if (subPaths.length) await loadExternalSubtitleFromPath(subPaths[0]);
+        return;
+      }
       if (e.target?.closest?.('#library-panel') && bridge.library?.addDroppedPaths) {
         showToast('Indexing dropped folder(s) into Media Library…');
-        const res = await bridge.library.addDroppedPaths(audioPaths);
+        const res = await bridge.library.addDroppedPaths(mediaPaths);
         if (res?.ok) {
           showToast(`Media Library: ${res.totalTracks} track(s) indexed${res.addedDirs?.length ? ` (+${res.addedDirs.length} folder${res.addedDirs.length > 1 ? 's' : ''})` : ''}`);
         } else {
-          showToast('No supported audio folders or files found for Media Library');
+          showToast('No supported media folders or files found for Media Library');
         }
         return;
       }
-      const tracks = await bridge.registerDroppedPaths(audioPaths);
-      if (tracks?.length) appendTracks(tracks, true);
-      else showToast('No supported audio files found');
+      const tracks = await bridge.registerDroppedPaths(mediaPaths);
+      if (tracks?.length) {
+        const droppedOnVideo = Boolean(e.target?.closest?.('#video-panel, #theater-overlay'));
+        queueAndPlayIncomingMedia(tracks, { forcePlay: droppedOnVideo });
+        if (subPaths.length) {
+          setTimeout(() => { loadExternalSubtitleFromPath(subPaths[0]); }, 150);
+        }
+      } else {
+        showToast('No supported audio or video files found');
+      }
     });
 
     // Keyboard shortcuts (when Studio Deck window is focused)
