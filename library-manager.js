@@ -663,6 +663,46 @@ function analyzeTrackReplayGain(filePath, registerProc) {
   });
 }
 
+const MAX_LINUX_RECURSIVE_SUBDIRS = 48;
+
+function shouldUseRecursiveWatch(dir, platform = process.platform, maxLinuxSubdirs = MAX_LINUX_RECURSIVE_SUBDIRS) {
+  if (platform !== 'linux') {
+    return { recursive: true, subdirs: 0, reason: 'native-recursive' };
+  }
+  const cap = Math.max(0, Number(maxLinuxSubdirs) || 0);
+  let subdirs = 0;
+  const queue = [dir];
+  const visited = new Set();
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (!cur || visited.has(cur)) continue;
+    visited.add(cur);
+    let entries;
+    try {
+      entries = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (!ent || !ent.name || ent.name.startsWith('.') || ent.name === 'node_modules') continue;
+      if (ent.isSymbolicLink && ent.isSymbolicLink()) continue;
+      let isDir = false;
+      try {
+        isDir = ent.isDirectory();
+      } catch {
+        isDir = false;
+      }
+      if (!isDir) continue;
+      subdirs += 1;
+      if (subdirs > cap) {
+        return { recursive: false, subdirs, reason: 'linux-inotify-cap' };
+      }
+      queue.push(path.join(cur, ent.name));
+    }
+  }
+  return { recursive: true, subdirs, reason: 'linux-small-tree' };
+}
+
 class LibraryManager {
   constructor({ configDir, buildLocalTracksFromPaths, getDialogParent, getDeckWindow, isShaded, releaseLocalFileHandles, getGpuStatus }) {
     this.configDir = configDir || app.getPath('userData');
@@ -675,6 +715,7 @@ class LibraryManager {
     this.releaseLocalFileHandles = typeof releaseLocalFileHandles === 'function' ? releaseLocalFileHandles : () => {};
     this.getGpuStatus = typeof getGpuStatus === 'function' ? getGpuStatus : null;
     this.watchers = new Map();
+    this.watcherHealth = new Map();
     this.scanTimer = null;
     this.scanning = false;
     this._rescanPending = false;
@@ -753,7 +794,8 @@ class LibraryManager {
       lastScanAt: this.data.lastScanAt,
       scanning: this.scanning,
       lastScanSummary: this.lastScanSummary,
-      tagEngine: getTagEngineStatus()
+      tagEngine: getTagEngineStatus(),
+      watcherHealth: [...this.watcherHealth.entries()].map(([dir, info]) => ({ dir, ...info }))
     };
   }
 
@@ -762,22 +804,73 @@ class LibraryManager {
       if (!this._hasWatchDir(dir)) {
         try { watcher.close(); } catch {}
         this.watchers.delete(dir);
+        this.watcherHealth.delete(dir);
       }
     }
+    const attachTopLevel = (dir, reason, warning = '') => {
+      try {
+        const w = fs.watch(dir, () => this._scheduleScan());
+        w.on('error', (err) => {
+          const code = err?.code || '';
+          if (code === 'EMFILE' || code === 'ENOSPC') {
+            try { w.close(); } catch {}
+            this.watchers.delete(dir);
+            this.watcherHealth.set(dir, {
+              mode: 'disabled',
+              reason: code,
+              warning: `File watcher limit reached (${code}). Use Rescan or raise fs.inotify.max_user_instances.`
+            });
+          }
+        });
+        this.watchers.set(dir, w);
+        this.watcherHealth.set(dir, { mode: 'top-level', reason, warning });
+        return true;
+      } catch (err) {
+        this.watcherHealth.set(dir, {
+          mode: 'disabled',
+          reason: err?.code || 'watch-error',
+          warning: String(err?.message || err || 'Could not watch directory')
+        });
+        return false;
+      }
+    };
     for (const dir of this.data.watchDirs) {
       const dirKey = normalizePathKey(dir);
       const alreadyWatching = [...this.watchers.keys()].some((k) => normalizePathKey(k) === dirKey);
       if (alreadyWatching || !fs.existsSync(dir)) continue;
+      const decision = shouldUseRecursiveWatch(dir);
+      if (!decision.recursive) {
+        attachTopLevel(
+          dir,
+          decision.reason,
+          `Large folder tree (>${MAX_LINUX_RECURSIVE_SUBDIRS} subdirs) — watching top-level on Linux to preserve inotify handles.`
+        );
+        continue;
+      }
       try {
         const w = fs.watch(dir, { recursive: true }, () => this._scheduleScan());
-        w.on('error', () => {});
+        w.on('error', (err) => {
+          const code = err?.code || '';
+          if (code === 'EMFILE' || code === 'ENOSPC') {
+            try { w.close(); } catch {}
+            this.watchers.delete(dir);
+            attachTopLevel(
+              dir,
+              `fallback-${code}`,
+              `Switched to top-level watcher after ${code} to preserve system inotify handles.`
+            );
+          }
+        });
         this.watchers.set(dir, w);
-      } catch {
-        try {
-          const w = fs.watch(dir, () => this._scheduleScan());
-          w.on('error', () => {});
-          this.watchers.set(dir, w);
-        } catch {}
+        this.watcherHealth.set(dir, { mode: 'recursive', reason: decision.reason, warning: '' });
+      } catch (err) {
+        attachTopLevel(
+          dir,
+          err?.code || 'recursive-unsupported',
+          err?.code === 'EMFILE' || err?.code === 'ENOSPC'
+            ? `Switched to top-level watcher after ${err.code} to preserve system inotify handles.`
+            : ''
+        );
       }
     }
   }
@@ -2409,5 +2502,6 @@ module.exports = {
   sanitizePathSegment,
   parseM3uPaths,
   analyzeTrackSpectrumHeadless,
-  getHardwareProfile
+  getHardwareProfile,
+  shouldUseRecursiveWatch
 };

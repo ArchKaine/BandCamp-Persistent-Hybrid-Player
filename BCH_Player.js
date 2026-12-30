@@ -4436,8 +4436,7 @@
       state.currentIndex = idx;
     }
     try {
-      if (!ui && typeof ensureUI === 'function') ensureUI();
-      else if (!ui && typeof mountUI === 'function') mountUI();
+      if (!ui && typeof mountUI === 'function') mountUI();
     } catch {}
     if (typeof syncUI === 'function') syncUI();
   }

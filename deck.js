@@ -1562,10 +1562,6 @@
     else bind();
   })();
 
-  function saveDspPrefs() {
-    try { localStorage.setItem(DSP_PREFS_KEY, JSON.stringify(dspPrefs)); } catch {}
-  }
-
   function getValidDspSlotIds() {
     return [...DEFAULT_DSP_ORDER, ...pluginDspInserts.keys()];
   }
@@ -4917,8 +4913,7 @@
         : tracks;
       state.tracks.splice(insertAt, 0, ...stamped);
       if (typeof renderQueue === 'function') renderQueue();
-      if (typeof persistState === 'function') persistState();
-      else if (typeof saveState === 'function') saveState();
+      if (typeof saveState === 'function') saveState();
     }
   };
 
@@ -7888,7 +7883,6 @@
       if (typeof applyEqNodes === 'function') applyEqNodes(true);
       if (typeof syncEqUI === 'function') syncEqUI();
       if (typeof saveEqState === 'function') saveEqState();
-      else if (typeof persistEqState === 'function') persistEqState();
       showToast(`Imported ${res.presets.length} EQ preset${res.presets.length > 1 ? 's' : ''} (${lastName})`);
     }
 
@@ -8530,7 +8524,6 @@
         }
         if (typeof syncEqUI === 'function') syncEqUI();
         if (typeof saveEqState === 'function') saveEqState();
-        else if (typeof persistEqState === 'function') persistEqState();
         const count = Object.keys(res.customPresets || {}).length;
         showToast(`Imported EQ pack (${count} preset${count === 1 ? '' : 's'})`);
         return { ok: true, count };
