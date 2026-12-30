@@ -65,6 +65,13 @@ test('deck-prefs-schema: sanitizes and clamps all prefs cleanly', () => {
 
   applyDeckPrefsPatch(state, { wszSkin: null });
   assert.equal(state.wszSkin, null);
+  assert.equal(DEFAULT_DECK_PREFS.lowSpecMode, 'auto');
+  applyDeckPrefsPatch(state, { lowSpecMode: 'on' });
+  assert.equal(state.lowSpecMode, 'on');
+  applyDeckPrefsPatch(state, { lowSpecMode: 'off' });
+  assert.equal(state.lowSpecMode, 'off');
+  applyDeckPrefsPatch(state, { lowSpecMode: 'turbo-invalid' });
+  assert.equal(state.lowSpecMode, 'off');
   assert.deepEqual(sanitizeCleanExemptArtists('not-an-array'), []);
   assert.equal(sanitizeWszSkin(['bad']), undefined);
   assert.equal(sanitizeGenreOverrides(null), undefined);
@@ -240,13 +247,21 @@ test('static invariants: deckPrefs parity & preload bridge coverage', () => {
   }
 });
 
-test('bundled-plugins: all 5 flagship plugins have valid manifests and syntax-checked entry scripts', () => {
+test('bundled-plugins: all 13 bundled plugins have valid manifests, stylesheets, and syntax-checked entry scripts', () => {
   const expected = [
     'auto-dj-cockpit',
+    'camelot-wheel',
+    'collection-stats',
     'command-palette',
+    'crate-digger',
     'device-dsp-profiles',
+    'library-health',
     'milkdrop-studio',
-    'true-peak-meter'
+    'playback-macros',
+    'rig-profiles',
+    'smart-crates',
+    'true-peak-meter',
+    'vu-meter'
   ];
   const bundledDir = path.join(ROOT, 'bundled-plugins');
   const dirs = fs.readdirSync(bundledDir, { withFileTypes: true })
@@ -267,27 +282,42 @@ test('bundled-plugins: all 5 flagship plugins have valid manifests and syntax-ch
     assert.ok(fs.existsSync(mainPath), `Missing entry script ${manifest.main} for ${id}`);
     const code = fs.readFileSync(mainPath, 'utf8');
     assert.doesNotThrow(() => new vm.Script(code, { filename: mainPath }));
+
+    if (manifest.style) {
+      const stylePath = path.join(dir, manifest.style);
+      assert.ok(fs.existsSync(stylePath), `Missing stylesheet ${manifest.style} for ${id}`);
+      assert.ok(fs.readFileSync(stylePath, 'utf8').trim().length > 0, `Empty stylesheet ${manifest.style} for ${id}`);
+    }
   }
 });
 
-test('plugin-manager: seeds bundled plugins once and respects user edits & uninstalls', () => {
+test('plugin-manager: seeds bundled plugins once, auto-upgrades on semver bump, and respects user edits & uninstalls', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnideck-plugins-test-'));
   try {
     const dbm = getDbManager(tmpDir);
     const bundledDir = path.join(ROOT, 'bundled-plugins');
 
-    // First launch seeds all 5 bundled plugins
+    // First launch seeds all 13 bundled plugins
     const pm1 = new PluginManager({ configDir: tmpDir, bundledDir, getDb: () => dbm });
     const list1 = pm1.listForRenderer();
-    assert.equal(list1.length, 5);
+    assert.equal(list1.length, 13);
     assert.ok(list1.every((p) => p.valid && p.enabled));
 
-    // User modifies one plugin — re-instantiating must NOT overwrite it
+    // User modifies one plugin at same version — re-instantiating must NOT overwrite it
     const editedPath = path.join(tmpDir, 'plugins', 'command-palette', 'index.js');
     const marker = '// USER-EDIT-PRESERVED\n';
     fs.writeFileSync(editedPath, marker + fs.readFileSync(editedPath, 'utf8'), 'utf8');
+
+    // Older installed bundled version — re-instantiating MUST auto-upgrade it
+    const vuManifestPath = path.join(tmpDir, 'plugins', 'vu-meter', 'manifest.json');
+    const vuManifest = JSON.parse(fs.readFileSync(vuManifestPath, 'utf8'));
+    const bundledVuVersion = vuManifest.version;
+    vuManifest.version = '1.0.0';
+    fs.writeFileSync(vuManifestPath, JSON.stringify(vuManifest, null, 2), 'utf8');
+
     new PluginManager({ configDir: tmpDir, bundledDir, getDb: () => dbm });
     assert.ok(fs.readFileSync(editedPath, 'utf8').startsWith(marker));
+    assert.equal(JSON.parse(fs.readFileSync(vuManifestPath, 'utf8')).version, bundledVuVersion);
 
     // User uninstalls one plugin — re-instantiating must NOT resurrect it
     const uninst = pm1.uninstall('true-peak-meter');
@@ -296,11 +326,62 @@ test('plugin-manager: seeds bundled plugins once and respects user edits & unins
     const pm3 = new PluginManager({ configDir: tmpDir, bundledDir, getDb: () => dbm });
     const idsAfter = pm3.listForRenderer().map((p) => p.id);
     assert.equal(idsAfter.includes('true-peak-meter'), false);
-    assert.equal(idsAfter.length, 4);
+    assert.equal(idsAfter.length, 12);
   } finally {
     closeAllDbs();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('bundled-plugins: v5.0.2 API, Electron safety, lifecycle & perf invariants', () => {
+  const bundledDir = path.join(ROOT, 'bundled-plugins');
+  const dirs = fs.readdirSync(bundledDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+  const readPlugin = (id) => fs.readFileSync(path.join(bundledDir, id, 'index.js'), 'utf8');
+
+  for (const id of dirs) {
+    const code = readPlugin(id);
+    assert.ok(!/resolvePaths/.test(code), `${id} must use resolveTracks instead of non-existent resolvePaths`);
+    assert.ok(!/\b(?:window\.)?prompt\s*\(/.test(code), `${id} must not call unsupported Electron prompt()`);
+    if (/library\?\.onUpdated/.test(code)) {
+      assert.ok(/\bunmount\b/.test(code), `${id} subscribes to library.onUpdated and must register unmount cleanup`);
+    }
+  }
+
+  const cw = readPlugin('camelot-wheel');
+  assert.ok(cw.includes('getCurrentTrack'), 'camelot-wheel must read OmniDeckDSP.getCurrentTrack()');
+  assert.ok(!/#np-title|#track-title|getElementById\(['"](?:np-title|track-title)['"]\)/.test(cw), 'camelot-wheel must not rely on removed #np-title/#track-title IDs');
+
+  const cd = readPlugin('crate-digger');
+  for (const f of ['playCount', 'drScore', 'trackNo']) {
+    assert.ok(cd.includes(f), `crate-digger must read real library field ${f}`);
+  }
+
+  const sc = readPlugin('smart-crates');
+  for (const f of ['drScore', 'bpmMin', 'bpmMax']) {
+    assert.ok(sc.includes(f), `smart-crates must support ${f}`);
+  }
+
+  const lh = readPlugin('library-health');
+  assert.ok(lh.includes('hasSpectralShelf16k') && lh.includes('spectralCutoffKhz'), 'library-health must check hasSpectralShelf16k / spectralCutoffKhz');
+
+  const vu = readPlugin('vu-meter');
+  assert.ok(vu.includes('ResizeObserver'), 'vu-meter must use ResizeObserver');
+  assert.ok(vu.includes('document.hidden'), 'vu-meter must pause when document.hidden');
+  assert.ok(vu.includes('peakDb'), 'vu-meter must measure true peakDb in PPM mode');
+  const drawBody = vu.slice(vu.indexOf('function drawMeter('));
+  assert.ok(!drawBody.includes('getBoundingClientRect'), 'vu-meter drawMeter/tick must not call getBoundingClientRect per frame');
+
+  const pm = readPlugin('playback-macros');
+  assert.ok(pm.includes('dsp-stop-after-btn'), 'playback-macros must sync with #dsp-stop-after-btn');
+
+  const rp = readPlugin('rig-profiles');
+  assert.ok(rp.includes('omnideck:dsp-updated') && /\bunmount\b/.test(rp), 'rig-profiles must sync on omnideck:dsp-updated and define unmount');
+
+  const ddsp = readPlugin('device-dsp-profiles');
+  assert.ok(ddsp.includes('renderSeq') && ddsp.includes('container.isConnected'), 'device-dsp-profiles must guard async render()');
+
+  const cmdp = readPlugin('command-palette');
+  assert.ok(cmdp.includes("querySelectorAll('.od-cmdp-backdrop')"), 'command-palette must clean up stale backdrops on hot-reload');
 });
 
 test('auto-updater config: package.json publish block, version bump, and CI metadata', () => {
@@ -1086,3 +1167,88 @@ test('windows runtime: drive-root/case-insensitive paths, reserved names, winSaf
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('low-spec / no-GPU mode: hardware profile tiering, main-process GPU detection, CSS, deck loops, prefs, and plugins', () => {
+  // 1. getHardwareProfile forces low tier on software GPU even on high-core/RAM hosts
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  let libMod;
+  Module._load = function (request) {
+    if (request === 'electron') {
+      return {
+        app: { getPath: (k) => `/fake/${k}` },
+        dialog: {},
+        shell: {},
+        screen: {},
+        BrowserWindow: { getAllWindows: () => [] },
+        ipcMain: { handle: () => {} }
+      };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  try {
+    delete require.cache[require.resolve('../library-manager')];
+    libMod = require('../library-manager');
+  } finally {
+    Module._load = origLoad;
+  }
+
+  const swProfile = libMod.getHardwareProfile('auto', { softwareRendering: true, summary: 'Software GPU (SwiftShader)' });
+  assert.equal(swProfile.detectedTier, 'low');
+  assert.equal(swProfile.tier, 'low');
+  assert.equal(swProfile.workers, 1);
+  assert.equal(swProfile.softwareGpu, true);
+  assert.equal(swProfile.gpuSummary, 'Software GPU (SwiftShader)');
+
+  // 2. main.js GPU detection, CLI flags, disableHardwareAcceleration, and IPC
+  const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  for (const token of [
+    'disableHardwareAcceleration',
+    'app.disableHardwareAcceleration()',
+    'getGPUFeatureStatus',
+    'getGPUInfo',
+    "ipcMain.handle('deck:get-gpu-status'",
+    '--low-spec'
+  ]) {
+    assert.ok(mainJs.includes(token), `main.js must include ${token}`);
+  }
+
+  // 3. deck-preload.js IPC bridge
+  const dpJs = fs.readFileSync(path.join(ROOT, 'deck-preload.js'), 'utf8');
+  assert.ok(dpJs.includes('getGpuStatus:') && dpJs.includes('onGpuStatusChanged:'), 'deck-preload.js must expose getGpuStatus and onGpuStatusChanged');
+
+  // 4. deck.html & deck.css ECO button + body.low-spec GPU-effect elimination
+  const deckHtml = fs.readFileSync(path.join(ROOT, 'deck.html'), 'utf8');
+  assert.ok(deckHtml.includes('id="tb-eco-btn"'), 'deck.html must include #tb-eco-btn titlebar toggle');
+
+  const deckCss = fs.readFileSync(path.join(ROOT, 'deck.css'), 'utf8');
+  assert.ok(deckCss.includes('body.low-spec'), 'deck.css must define body.low-spec overrides');
+  assert.ok(deckCss.includes('backdrop-filter: none !important'), 'deck.css must strip backdrop-filter in low-spec mode');
+  assert.ok(deckCss.includes('body.low-spec .theater-bg'), 'deck.css must disable .theater-bg blur in low-spec mode');
+  assert.ok(deckCss.includes('box-shadow: none !important'), 'deck.css must strip heavy box-shadows in low-spec mode');
+  assert.ok(deckCss.includes('animation: none !important'), 'deck.css must disable animations in low-spec mode');
+
+  // 5. deck.js OmniDeckPerf runtime, sleep scheduler, DPR clamp, and FFT size reduction
+  const deckJs = fs.readFileSync(path.join(ROOT, 'deck.js'), 'utf8');
+  for (const token of [
+    'window.OmniDeckPerf',
+    'function applyLowSpecMode()',
+    'function schedulePerfFrame(',
+    'function getCanvasDpr(',
+    'lowSpecActive ? 512 : 2048'
+  ]) {
+    assert.ok(deckJs.includes(token), `deck.js must include ${token}`);
+  }
+
+  // 6. prefs-ui.js Desktop controls
+  const prefsJs = fs.readFileSync(path.join(ROOT, 'prefs-ui.js'), 'utf8');
+  assert.ok(prefsJs.includes('id="p-low-spec-mode"'), 'prefs-ui.js must expose #p-low-spec-mode');
+  assert.ok(prefsJs.includes('id="p-disable-hw-accel"'), 'prefs-ui.js must expose #p-disable-hw-accel');
+
+  // 7. Plugins integrate with window.OmniDeckPerf
+  for (const id of ['milkdrop-studio', 'true-peak-meter', 'vu-meter', 'command-palette']) {
+    const code = fs.readFileSync(path.join(ROOT, 'bundled-plugins', id, 'index.js'), 'utf8');
+    assert.ok(code.includes('window.OmniDeckPerf'), `${id} must integrate with window.OmniDeckPerf`);
+  }
+});
+

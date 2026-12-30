@@ -156,6 +156,7 @@
     autoDjTrackCooldownHours: 24,
     cleanExemptArtists: [],
     performanceProfile: 'auto',
+    lowSpecMode: 'auto',
     autoAnalyzeOnPlay: true,
     autoAnalyzeOnLoad: false,
     autoAnalyzeDR: true,
@@ -179,7 +180,151 @@
     browserStartMode: 'minimized',
     preventSuspend: true,
     notifyOnTrackChange: true,
-    globalShortcutsEnabled: true
+    globalShortcutsEnabled: true,
+    disableHardwareAcceleration: false
+  };
+  let gpuStatus = {
+    hardwareAccelerated: true,
+    softwareRendering: false,
+    summary: 'Checking GPU…',
+    reason: '',
+    disableHardwareAcceleration: false,
+    forcedCliLowSpec: false
+  };
+  let lowSpecActive = false;
+
+  function getCanvasDpr(maxNormal = 2) {
+    return lowSpecActive ? 1 : Math.min(window.devicePixelRatio || 1, maxNormal);
+  }
+
+  function schedulePerfFrame(fn, kind = 'viz') {
+    if (!lowSpecActive) {
+      return { type: 'raf', id: requestAnimationFrame(fn), tid: 0 };
+    }
+    const delay = kind === 'analysis' ? 125 : 100;
+    const handle = { type: 'timeout', id: 0, tid: 0 };
+    handle.tid = setTimeout(() => {
+      handle.tid = 0;
+      handle.type = 'raf';
+      handle.id = requestAnimationFrame(fn);
+    }, delay);
+    return handle;
+  }
+
+  function cancelPerfFrame(handle) {
+    if (!handle) return;
+    if (typeof handle === 'number') {
+      cancelAnimationFrame(handle);
+      return;
+    }
+    if (handle.tid) {
+      clearTimeout(handle.tid);
+      handle.tid = 0;
+    }
+    if (handle.id) {
+      cancelAnimationFrame(handle.id);
+      handle.id = 0;
+    }
+  }
+
+  function applyLowSpecMode() {
+    const mode = ['auto', 'on', 'off'].includes(deckPrefs.lowSpecMode) ? deckPrefs.lowSpecMode : 'auto';
+    const nextActive = mode === 'on'
+      ? true
+      : mode === 'off'
+        ? false
+        : Boolean(gpuStatus.softwareRendering || gpuStatus.forcedCliLowSpec || deckPrefs.performanceProfile === 'low');
+    const changed = nextActive !== lowSpecActive;
+    lowSpecActive = nextActive;
+
+    document.body?.classList.toggle('low-spec', lowSpecActive);
+    document.documentElement?.classList.toggle('low-spec', lowSpecActive);
+
+    const ecoBtn = $('tb-eco-btn');
+    if (ecoBtn) {
+      ecoBtn.classList.toggle('active', lowSpecActive);
+      ecoBtn.setAttribute('aria-pressed', lowSpecActive ? 'true' : 'false');
+      const autoNote = mode === 'auto'
+        ? (gpuStatus.softwareRendering ? 'Auto — Software/No GPU' : (gpuStatus.forcedCliLowSpec ? 'Auto — CLI --low-spec' : 'Auto'))
+        : mode.toUpperCase();
+      ecoBtn.title = lowSpecActive
+        ? `Low-Performance Mode: ON (${autoNote}) · ${gpuStatus.summary || 'Software'} — Click to switch to Full Graphics`
+        : `Low-Performance Mode: OFF (${autoNote}) · ${gpuStatus.summary || 'Hardware GPU'} — Click to reduce CPU/GPU load`;
+    }
+
+    if (typeof analyser !== 'undefined' && analyser) {
+      const targetFft = lowSpecActive ? 512 : 2048;
+      if (analyser.fftSize !== targetFft) {
+        try {
+          analyser.fftSize = targetFft;
+          freqData = new Uint8Array(analyser.frequencyBinCount);
+          timeData = new Uint8Array(analyser.fftSize);
+          if (typeof vizBarLen !== 'undefined') vizBarLen = 0;
+        } catch {}
+      }
+    }
+
+    if (lowSpecActive) {
+      if (typeof eqRtaRaf !== 'undefined' && eqRtaRaf) {
+        cancelAnimationFrame(eqRtaRaf);
+        eqRtaRaf = 0;
+        eqRtaPrevAt = 0;
+      }
+      if (typeof eqRtaSmooth !== 'undefined' && eqRtaSmooth) eqRtaSmooth.fill(0);
+      if (typeof eqRtaPeaks !== 'undefined' && eqRtaPeaks) eqRtaPeaks.fill(0);
+    }
+
+    if (changed) {
+      if (typeof drawEqCurve === 'function') drawEqCurve(false);
+      if (!lowSpecActive && typeof ensureEqRtaLoop === 'function') ensureEqRtaLoop();
+      if (typeof rafId !== 'undefined' && rafId) {
+        cancelPerfFrame(rafId);
+        rafId = null;
+      }
+      if (typeof kickVisualizer === 'function') kickVisualizer();
+      if (typeof window.__syncAnalysisLoop === 'function') window.__syncAnalysisLoop();
+    }
+
+    window.dispatchEvent(new CustomEvent('omnideck:perf-mode-changed', {
+      detail: {
+        lowSpec: lowSpecActive,
+        mode,
+        gpuStatus: { ...gpuStatus }
+      }
+    }));
+  }
+
+  window.OmniDeckPerf = {
+    isLowSpec: () => lowSpecActive,
+    getMode: () => (['auto', 'on', 'off'].includes(deckPrefs.lowSpecMode) ? deckPrefs.lowSpecMode : 'auto'),
+    getGpuStatus: () => ({ ...gpuStatus }),
+    getCanvasDpr,
+    getMinFrameMs: (kind = 'viz') => {
+      if (!lowSpecActive) return 0;
+      if (kind === 'analysis') return 125;
+      if (kind === 'webgl') return 66;
+      return 100;
+    },
+    setMode(mode) {
+      if (!['auto', 'on', 'off'].includes(mode)) return false;
+      deckPrefs.lowSpecMode = mode;
+      bridge?.saveDeckPrefs?.({ lowSpecMode: mode });
+      applyLowSpecMode();
+      window.dispatchEvent(new CustomEvent('omnideck:perf-profile-changed', {
+        detail: deckPrefs.performanceProfile || 'auto'
+      }));
+      return true;
+    },
+    toggle() {
+      const next = lowSpecActive ? 'off' : 'on';
+      this.setMode(next);
+      if (typeof showToast === 'function') {
+        showToast(next === 'on'
+          ? 'Low-Performance Mode: ON (Reduced CPU/GPU load)'
+          : 'Low-Performance Mode: OFF (Full Graphics)');
+      }
+      return lowSpecActive;
+    }
   };
   let projectmStatus = {
     running: false,
@@ -1301,7 +1446,7 @@
     limiterNode.release.value = 0.12;
 
     analyser = audioCtx.createAnalyser();
-    analyser.fftSize = 2048;
+    analyser.fftSize = lowSpecActive ? 512 : 2048;
     analyser.smoothingTimeConstant = 0.72;
     freqData = new Uint8Array(analyser.frequencyBinCount);
     timeData = new Uint8Array(analyser.fftSize);
@@ -2670,7 +2815,7 @@
 
   function eqRtaTick(nowTs) {
     eqRtaRaf = 0;
-    if (!isEqPanelVisible() || eqState.rta === false) {
+    if (lowSpecActive || !isEqPanelVisible() || eqState.rta === false) {
       eqRtaPrevAt = 0;
       return;
     }
@@ -2687,7 +2832,7 @@
   }
 
   function ensureEqRtaLoop() {
-    if (eqRtaRaf || !isEqPanelVisible() || eqState.rta === false) return;
+    if (lowSpecActive || eqRtaRaf || !isEqPanelVisible() || eqState.rta === false) return;
     const playing = Boolean(audio && !audio.paused && !audio.ended);
     if (!playing) return;
     eqRtaPrevAt = 0;
@@ -2714,7 +2859,7 @@
       eqCurveCachedH = rect.height;
     }
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = getCanvasDpr(2);
     const w = Math.round(eqCurveCachedW * dpr);
     const h = Math.round(eqCurveCachedH * dpr);
     if (canvas.width !== w || canvas.height !== h) {
@@ -2728,7 +2873,7 @@
     // Band-aligned Live RTA background layer
     const rtaStartX = w / 11;
     const rtaPlotW = w - rtaStartX;
-    if (eqState.rta !== false) {
+    if (!lowSpecActive && eqState.rta !== false) {
       if (!fromRtaTick) ensureEqRtaLoop();
       // Subtle vertical band sighting guides (batched single path)
       ctx.save();
@@ -2889,7 +3034,7 @@
     if (document.hidden) return;
     if (!deckPrefs.shaded && deckPrefs.vizMode === 'off' && !isAudioPlaying()) return;
     vizPrevAt = 0;
-    rafId = requestAnimationFrame(renderVizFrame);
+    rafId = schedulePerfFrame(renderVizFrame, 'viz');
   }
 
   function renderVizFrame(nowTs) {
@@ -2899,7 +3044,7 @@
       return;
     }
     const nowFrame = nowTs || performance.now();
-    const dt = vizPrevAt ? Math.min(50, Math.max(4, nowFrame - vizPrevAt)) : 16.667;
+    const dt = vizPrevAt ? Math.min(lowSpecActive ? 140 : 50, Math.max(4, nowFrame - vizPrevAt)) : 16.667;
     vizPrevAt = nowFrame;
     const scale = dt / 16.667;
     const vuDecay = Math.pow(0.84, scale);
@@ -2940,7 +3085,7 @@
 
     if (deckPrefs.shaded) {
       drawShadeMeter();
-      if (playing || anyEnergy) rafId = requestAnimationFrame(renderVizFrame);
+      if (playing || anyEnergy) rafId = schedulePerfFrame(renderVizFrame, 'viz');
       else vizPrevAt = 0;
       return;
     }
@@ -2962,7 +3107,7 @@
       ctx.moveTo(0, h / 2);
       ctx.lineTo(w, h / 2);
       ctx.stroke();
-      if (playing || anyEnergy) rafId = requestAnimationFrame(renderVizFrame);
+      if (playing || anyEnergy) rafId = schedulePerfFrame(renderVizFrame, 'viz');
       else vizPrevAt = 0;
       return;
     }
@@ -2978,7 +3123,8 @@
       ctx.beginPath();
       if (playing && timeData) {
         const step = w / (timeData.length - 1);
-        for (let i = 0; i < timeData.length; i += 2) {
+        const stride = lowSpecActive ? 4 : 2;
+        for (let i = 0; i < timeData.length; i += stride) {
           const v = (timeData[i] - 128) / 128;
           const x = i * step;
           const y = h / 2 + v * (h * 0.44);
@@ -2990,7 +3136,7 @@
         ctx.lineTo(w, h / 2);
       }
       ctx.stroke();
-      if (playing || anyEnergy) rafId = requestAnimationFrame(renderVizFrame);
+      if (playing || anyEnergy) rafId = schedulePerfFrame(renderVizFrame, 'viz');
       else vizPrevAt = 0;
       return;
     }
@@ -3086,7 +3232,7 @@
         ctx.fillStyle = specGrad || (val > 0.86 ? '#f59e0b' : activeAccentHex);
         ctx.fillRect(x, y, barW, bh);
 
-        if (deckPrefs.peakHold && peakValues[i] > 0.02) {
+        if (!lowSpecActive && deckPrefs.peakHold && peakValues[i] > 0.02) {
           const py = h - Math.max(3, peakValues[i] * (h - 6)) - 2;
           ctx.fillStyle = peakCapColor;
           ctx.fillRect(x, py, barW, 2.5);
@@ -3100,7 +3246,7 @@
     }
 
     if (playing || anyEnergy) {
-      rafId = requestAnimationFrame(renderVizFrame);
+      rafId = schedulePerfFrame(renderVizFrame, 'viz');
     } else {
       vizPrevAt = 0;
     }
@@ -3110,7 +3256,7 @@
     const meterEl = $('dsp-meter-strip');
     if (meterEl && timeL && timeR) {
       const now = performance.now();
-      if (now - lastDspMeterAt > 240) {
+      if (now - lastDspMeterAt > (lowSpecActive ? 1000 : 240)) {
         lastDspMeterAt = now;
         if (isAudioPlaying()) {
           let sumSq = 0;
@@ -6138,6 +6284,9 @@
       window.OmniDeckDSP?.setMasterBypass?.(false);
       showToast('Master DSP re-engaged');
     });
+    $('tb-eco-btn')?.addEventListener('click', () => {
+      window.OmniDeckPerf?.toggle?.();
+    });
     $('tb-cmd-btn')?.addEventListener('click', () => {
       if (window.OmniDeckCommandPalette?.open) window.OmniDeckCommandPalette.open();
       else openJumpModal();
@@ -6264,7 +6413,7 @@
         wfCachedW = rect.width || 360;
         wfCachedH = rect.height || 26;
       }
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = getCanvasDpr(2);
       const w = Math.max(120, Math.round(wfCachedW * dpr));
       const h = Math.max(20, Math.round(wfCachedH * dpr));
       if (canvas.width !== w || canvas.height !== h) {
@@ -6409,7 +6558,7 @@
         drawWaveform(lastWaveformPct);
         return;
       }
-      if (res?.needsClientDecode && track.streamUrl) {
+      if (!lowSpecActive && res?.needsClientDecode && track.streamUrl) {
         const peaks = await decodeWaveformClient(track.streamUrl, 140);
         if (filePath !== currentWaveformKey || !peaks) return;
         currentWaveformPeaks = peaks;
@@ -6774,7 +6923,7 @@
         if (isAnalysisVisible()) {
           if (!analysisState.rafId) drawAnalysisFrame();
         } else if (analysisState.rafId) {
-          cancelAnimationFrame(analysisState.rafId);
+          cancelPerfFrame(analysisState.rafId);
           analysisState.rafId = 0;
         }
       });
@@ -6836,7 +6985,7 @@
         return;
       }
       const nowFrame = nowTs || performance.now();
-      const dt = analysisPrevAt ? Math.min(50, Math.max(4, nowFrame - analysisPrevAt)) : 16.667;
+      const dt = analysisPrevAt ? Math.min(lowSpecActive ? 160 : 50, Math.max(4, nowFrame - analysisPrevAt)) : 16.667;
       analysisPrevAt = nowFrame;
       const peakDropDb = 0.18 * (dt / 16.667);
 
@@ -6849,7 +6998,7 @@
         analysisPrevAt = 0;
         return; // stop idle redraws once meters settle
       }
-      analysisState.rafId = requestAnimationFrame(drawAnalysisFrame);
+      analysisState.rafId = schedulePerfFrame(drawAnalysisFrame, 'analysis');
 
       const rtaCanvas = $('analysis-rta-canvas');
       const scopeCanvas = $('analysis-scope-canvas');
@@ -6892,7 +7041,7 @@
         }
         analyser.getFloatFrequencyData(analysisState.floatFreq);
         const nyq = sr / 2;
-        const peakOn = deckPrefs.analysisPeakHold !== false;
+        const peakOn = !lowSpecActive && deckPrefs.analysisPeakHold !== false;
         const lutKey = `${rw}:${bins}:${sr}`;
         if (lutKey !== analysisBinLutKey) {
           analysisBinLutKey = lutKey;
@@ -6904,9 +7053,10 @@
           }
         }
 
+        const pxStep = lowSpecActive ? 2 : 1;
         rCtx.beginPath();
         rCtx.moveTo(0, rh);
-        for (let px = 0; px < rw; px++) {
+        for (let px = 0; px < rw; px += pxStep) {
           const bin = analysisBinLut[px];
           const db = Math.max(minDb, Math.min(maxDb, analysisState.floatFreq[bin]));
           if (peakOn) {
@@ -6959,8 +7109,12 @@
       const sCtx = scopeCanvas.getContext('2d');
       const sw = scopeCanvas.width;
       const sh = scopeCanvas.height;
-      sCtx.fillStyle = 'rgba(6, 8, 12, 0.35)';
-      sCtx.fillRect(0, 0, sw, sh);
+      if (lowSpecActive) {
+        sCtx.clearRect(0, 0, sw, sh);
+      } else {
+        sCtx.fillStyle = 'rgba(6, 8, 12, 0.35)';
+        sCtx.fillRect(0, 0, sw, sh);
+      }
 
       // Crosshairs (M = vertical, S = horizontal)
       sCtx.strokeStyle = 'rgba(255,255,255,0.09)';
@@ -6983,16 +7137,19 @@
         const cx = sw / 2;
         const cy = sh / 2;
         const scale = Math.min(sw, sh) * 0.44;
+        const iStep = lowSpecActive ? 2 : 1;
+        let sampleCount = 0;
 
         // Batch all vectorscope points into a single Direct2D/ANGLE fill call
         sCtx.fillStyle = 'rgba(90, 224, 168, 0.78)';
         sCtx.beginPath();
-        for (let i = 0; i < n; i++) {
+        for (let i = 0; i < n; i += iStep) {
           const l = analysisState.floatL[i];
           const r = analysisState.floatR[i];
           sumLR += l * r;
           sumL2 += l * l;
           sumR2 += r * r;
+          sampleCount++;
           const a = Math.max(Math.abs(l), Math.abs(r));
           if (a > peak) peak = a;
 
@@ -7007,7 +7164,7 @@
         const corr = denom > 1e-9 ? Math.max(-1, Math.min(1, sumLR / denom)) : 0;
 
         const now = nowFrame;
-        const meanSq = (sumL2 + sumR2) / (2 * n);
+        const meanSq = (sumL2 + sumR2) / (2 * Math.max(1, sampleCount));
         analysisState.momentaryBuf.push({ t: now, ms: meanSq });
         analysisState.shortTermBuf.push({ t: now, ms: meanSq });
         while (analysisState.momentaryBuf.length && now - analysisState.momentaryBuf[0].t > 400) analysisState.momentaryBuf.shift();
@@ -7023,7 +7180,7 @@
         if (peakDb > analysisState.peakHoldDb) analysisState.peakHoldDb = peakDb;
         const crest = (Number.isFinite(peakDb) && Number.isFinite(rmsDb)) ? Math.max(0, peakDb - rmsDb) : null;
 
-        if (now - analysisLastDomAt >= 100) {
+        if (now - analysisLastDomAt >= (lowSpecActive ? 350 : 100)) {
           analysisLastDomAt = now;
           const corrVal = $('analysis-corr-val');
           if (corrVal) corrVal.textContent = `Corr ${corr >= 0 ? '+' : ''}${corr.toFixed(2)}`;
@@ -7039,7 +7196,7 @@
               corrFill.style.background = '#ff5566';
             }
           }
-          const fmtDb = (v, unit) => Number.isFinite(v) ? `${v.toFixed(1)} ${unit}` : `--.- ${unit}`;
+          const fmtDb = (v, u) => Number.isFinite(v) ? `${v.toFixed(1)} ${u}` : `--.- ${u}`;
           const elM = $('am-lufs-m'); if (elM) elM.textContent = fmtDb(lufsM, 'LUFS');
           const elS = $('am-lufs-s'); if (elS) elS.textContent = fmtDb(lufsS, 'LUFS');
           const elP = $('am-peak');
@@ -7053,11 +7210,12 @@
 
     window.__syncAnalysisLoop = () => {
       analysisPausedAt = 0;
-      if (isAnalysisVisible()) {
-        if (!analysisState.rafId) drawAnalysisFrame();
-      } else if (analysisState.rafId) {
-        cancelAnimationFrame(analysisState.rafId);
+      if (analysisState.rafId) {
+        cancelPerfFrame(analysisState.rafId);
         analysisState.rafId = 0;
+      }
+      if (isAnalysisVisible()) {
+        drawAnalysisFrame();
       }
     };
     if (isAnalysisVisible()) window.__syncAnalysisLoop();
@@ -7640,33 +7798,38 @@
         lyricsBody.innerHTML = srcLyrics.innerHTML || '<div style="opacity:0.55;">No lyrics loaded for this track.</div>';
         const activeLine = lyricsBody.querySelector('.active, .lyric-line.active');
         if (activeLine) {
-          activeLine.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          activeLine.scrollIntoView({ block: 'center', behavior: lowSpecActive ? 'auto' : 'smooth' });
         }
       };
 
       const drawViz = () => {
         if (!isOpen) return;
-        rafId = requestAnimationFrame(drawViz);
+        if (!lowSpecActive) {
+          rafId = requestAnimationFrame(drawViz);
+        } else {
+          rafId = 0;
+        }
         if (!vizCtx || !vizCanvas) return;
         const w = vizCanvas.width;
         const h = vizCanvas.height;
         vizCtx.clearRect(0, 0, w, h);
 
         // Mirror main deck visualizer canvas if available; otherwise draw a subtle reactive pulse
-        const srcViz = document.getElementById('viz') || document.getElementById('viz-canvas');
-        if (srcViz && srcViz.width > 0 && srcViz.height > 0 && !audio.paused) {
-          try {
-            vizCtx.drawImage(srcViz, 0, 0, w, h);
-            return;
-          } catch {}
+        if (!lowSpecActive) {
+          const srcViz = document.getElementById('viz') || document.getElementById('viz-canvas');
+          if (srcViz && srcViz.width > 0 && srcViz.height > 0 && !audio.paused) {
+            try {
+              vizCtx.drawImage(srcViz, 0, 0, w, h);
+              return;
+            } catch {}
+          }
         }
         const bars = 36;
         const gap = 3;
         const bw = (w - gap * (bars - 1)) / bars;
         const t = performance.now() * 0.004;
-        const playing = !audio.paused && Boolean(audio.src);
-        const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#1da0c3';
-        vizCtx.fillStyle = accent;
+        const playing = !lowSpecActive && !audio.paused && Boolean(audio.src);
+        vizCtx.fillStyle = activeAccentHex || '#1da0c3';
         for (let i = 0; i < bars; i++) {
           const amp = playing
             ? (0.22 + 0.58 * Math.abs(Math.sin(t + i * 0.37) * Math.cos(t * 0.63 + i * 0.19)))
@@ -8459,11 +8622,23 @@
           emitAutoDjUpdated();
         }
         bridge.saveDeckPrefs(patch);
+        if (patch && ('lowSpecMode' in patch || 'performanceProfile' in patch)) {
+          applyLowSpecMode();
+        }
         applyAccentColor();
         renderPanelsAndChrome();
         if (typeof kickVisualizer === 'function') kickVisualizer();
       }
     };
+
+    if (bridge.onGpuStatusChanged) {
+      bridge.onGpuStatusChanged((st) => {
+        if (st && typeof st === 'object') {
+          gpuStatus = Object.assign(gpuStatus, st);
+          applyLowSpecMode();
+        }
+      });
+    }
 
     if (bridge.onMirror) {
       bridge.onMirror((m) => {
@@ -8519,6 +8694,8 @@
     mySenderId = initData.senderId;
     if (initData.settings) desktopSettings = Object.assign(desktopSettings, initData.settings);
     if (initData.deckPrefs) deckPrefs = Object.assign(deckPrefs, initData.deckPrefs);
+    if (initData.gpuStatus) gpuStatus = Object.assign(gpuStatus, initData.gpuStatus);
+    applyLowSpecMode();
     const hydratedXf = Math.max(0, Math.min(10, Number(deckPrefs.crossfadeSec || 0)));
     if ($('eq-xfade-range')) $('eq-xfade-range').value = String(hydratedXf);
     if ($('eq-xfade-val')) $('eq-xfade-val').textContent = `${hydratedXf}s`;

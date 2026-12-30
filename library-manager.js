@@ -318,12 +318,14 @@ function runFfmpegVolumedetect(ffmpegBin, filePath, filterChain) {
 }
 
 
-function getHardwareProfile(requestedProfile = 'auto') {
+function getHardwareProfile(requestedProfile = 'auto', gpuStatus = null) {
   const os = require('os');
   const cores = Math.max(1, (os.cpus() || []).length || 4);
   const ramGb = Math.max(1, Math.round((os.totalmem() || 0) / (1024 ** 3)));
+  const softwareGpu = Boolean(gpuStatus && gpuStatus.softwareRendering);
   let detectedTier = 'balanced';
-  if (cores >= 12 || ramGb >= 32 || (cores >= 8 && ramGb >= 24)) detectedTier = 'high';
+  if (softwareGpu) detectedTier = 'low';
+  else if (cores >= 12 || ramGb >= 32 || (cores >= 8 && ramGb >= 24)) detectedTier = 'high';
   else if (cores <= 4 || ramGb <= 8) detectedTier = 'low';
 
   const tier = ['low', 'balanced', 'high'].includes(requestedProfile) ? requestedProfile : detectedTier;
@@ -332,7 +334,16 @@ function getHardwareProfile(requestedProfile = 'auto') {
     balanced: { workers: 2, throttleMs: 60,  initialRows: 800,  chunkRows: 500,  searchDebounceMs: 100, startupDelaySec: 5 },
     high:     { workers: Math.max(2, Math.min(6, Math.floor(cores / 3))), throttleMs: 0, initialRows: 2000, chunkRows: 1000, searchDebounceMs: 40, startupDelaySec: 2 }
   };
-  return { cores, ramGb, detectedTier, profile: requestedProfile, tier, ...presets[tier] };
+  return {
+    cores,
+    ramGb,
+    detectedTier,
+    profile: requestedProfile,
+    tier,
+    softwareGpu,
+    gpuSummary: String(gpuStatus?.summary || ''),
+    ...presets[tier]
+  };
 }
 
 const LOSSLESS_EXTS = new Set(['.flac', '.wav', '.alac', '.aiff', '.aif', '.ape', '.wv']);
@@ -651,7 +662,7 @@ function analyzeTrackReplayGain(filePath, registerProc) {
 }
 
 class LibraryManager {
-  constructor({ configDir, buildLocalTracksFromPaths, getDialogParent, getDeckWindow, isShaded, releaseLocalFileHandles }) {
+  constructor({ configDir, buildLocalTracksFromPaths, getDialogParent, getDeckWindow, isShaded, releaseLocalFileHandles, getGpuStatus }) {
     this.configDir = configDir || app.getPath('userData');
     this.indexPath = path.join(this.configDir, 'library-index.json');
     this.db = getDbManager(this.configDir);
@@ -660,6 +671,7 @@ class LibraryManager {
     this.getDeckWindow = getDeckWindow || (() => null);
     this.isShaded = isShaded || (() => false);
     this.releaseLocalFileHandles = typeof releaseLocalFileHandles === 'function' ? releaseLocalFileHandles : () => {};
+    this.getGpuStatus = typeof getGpuStatus === 'function' ? getGpuStatus : null;
     this.watchers = new Map();
     this.scanTimer = null;
     this.scanning = false;
@@ -1401,7 +1413,7 @@ class LibraryManager {
     this._batchAnalysisRunning = true;
     this._batchAnalysisCancelled = false;
 
-    const hw = getHardwareProfile(opts.performanceProfile || 'auto');
+    const hw = getHardwareProfile(opts.performanceProfile || 'auto', this.getGpuStatus?.());
     const concurrency = Math.max(1, Math.min(8, Number(opts.concurrency ?? hw.workers)));
     const throttleMs = Math.max(0, Math.min(2000, Number(opts.throttleMs ?? hw.throttleMs)));
     const runDR = opts.runDR !== false;
@@ -1927,7 +1939,7 @@ class LibraryManager {
     ipcMain.handle('lib:analyze-audiophile', async (_e, payload) => this.analyzeAudiophileMetrics(payload?.path, payload || {}));
     ipcMain.handle('lib:analyze-bpm-key', async (_e, opts) => this.analyzeBpmKey(opts || {}));
     ipcMain.handle('lib:analyze-batch', async (_e, opts) => this.analyzeBatch(opts || {}));
-    ipcMain.handle('lib:get-hw-profile', (_e, profile) => getHardwareProfile(profile || 'auto'));
+    ipcMain.handle('lib:get-hw-profile', (_e, profile) => getHardwareProfile(profile || 'auto', this.getGpuStatus?.()));
     ipcMain.handle('lib:cancel-batch-analysis', () => this.cancelBatchAnalysis());
     ipcMain.handle('lib:analyze-single-missing', async (_e, payload) => this.analyzeSingleIfMissing(payload?.path, payload || {}));
     ipcMain.handle('lib:cancel-replaygain', () => this.cancelReplayGain());
@@ -2390,5 +2402,6 @@ module.exports = {
   isPathInsideDir,
   sanitizePathSegment,
   parseM3uPaths,
-  analyzeTrackSpectrumHeadless
+  analyzeTrackSpectrumHeadless,
+  getHardwareProfile
 };

@@ -1,8 +1,8 @@
 {
   "id": "library-health",
   "name": "Library Health Audit",
-  "version": "1.0.0",
-  "description": "Flags ISP clippers (>0 dBTP), brickwalled masters (>-9 LUFS), fake-FLAC cutoffs, and missing ReplayGain/Genre.",
+  "version": "1.1.0",
+  "description": "Flags ISP clippers (>0 dBTP), brickwalled masters (>-9 LUFS), low DR (≤6), fake-FLAC cutoffs, and missing ReplayGain/Genre.",
   "author": "OmniDeck Starter Pack",
   "main": "index.js",
   "style": "style.css",

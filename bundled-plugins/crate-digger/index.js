@@ -5,14 +5,19 @@
     return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
+  function parseIdx(v, fallback = 0) {
+    const n = parseInt(String(v ?? ''), 10);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
   async function sendTracks(tracks, mode) {
     const hooks = window.__deckLibHooks;
     if (!hooks || !tracks?.length) return;
     const paths = tracks.map((t) => t.path).filter(Boolean);
     let resolved = tracks;
     try {
-      if (window.deckBridge?.library?.resolvePaths && paths.length) {
-        const res = await window.deckBridge.library.resolvePaths(paths);
+      if (window.deckBridge?.library?.resolveTracks && paths.length) {
+        const res = await window.deckBridge.library.resolveTracks(paths);
         if (Array.isArray(res) && res.length) resolved = res;
       }
     } catch {}
@@ -32,17 +37,22 @@
         map.set(key, entry);
       }
       entry.tracks.push(t);
-      entry.plays += Number(t.plays || 0);
+      entry.plays += Number(t.playCount ?? t.plays ?? 0);
       if ((t.lastPlayedAt || 0) > entry.lastPlayedAt) entry.lastPlayedAt = t.lastPlayedAt || 0;
       if (!entry.year && t.year) entry.year = Number(t.year) || 0;
       if (!entry.genre && t.genre) entry.genre = t.genre;
-      if (Number.isFinite(Number(t.dr)) && Number(t.dr) > 0) {
-        entry.drSum += Number(t.dr);
+      const drVal = Number(t.drScore ?? t.dr);
+      if (Number.isFinite(drVal) && drVal > 0) {
+        entry.drSum += drVal;
         entry.drCnt += 1;
       }
     }
     for (const a of map.values()) {
-      a.tracks.sort((x, y) => (Number(x.disc || 1) - Number(y.disc || 1)) || (Number(x.track || 0) - Number(y.track || 0)));
+      a.tracks.sort((x, y) =>
+        (parseIdx(x.discNo ?? x.disc, 1) - parseIdx(y.discNo ?? y.disc, 1))
+        || (parseIdx(x.trackNo ?? x.track, 0) - parseIdx(y.trackNo ?? y.track, 0))
+        || String(x.path || '').localeCompare(String(y.path || ''))
+      );
       a.avgDr = a.drCnt ? a.drSum / a.drCnt : null;
     }
     return [...map.values()];
@@ -74,9 +84,11 @@
     const gridEl = container.querySelector('#cd-grid');
 
     let allAlbums = [];
+    let __updTimer = 0;
 
     async function load() {
       const snap = await window.deckBridge?.library?.getSnapshot?.();
+      if (!container.isConnected) return;
       allAlbums = groupAlbums(Array.isArray(snap?.tracks) ? snap.tracks : []);
       dig();
     }
@@ -87,9 +99,9 @@
       const highDr = drEl.checked;
       const sixMonthsAgo = Date.now() - 180 * 86400 * 1000;
 
-      let pool = allAlbums.filter((a) => {
+      const pool = allAlbums.filter((a) => {
         if (mode === 'unplayed' && a.plays > 0) return false;
-        if (mode === 'dusty' && a.lastPlayedAt > sixMonthsAgo) return false;
+        if (mode === 'dusty' && (!a.lastPlayedAt || a.lastPlayedAt > sixMonthsAgo)) return false;
         if (gq && !a.genre.toLowerCase().includes(gq)) return false;
         if (highDr && (a.avgDr === null || a.avgDr < 10)) return false;
         return a.tracks.length > 0;
@@ -132,6 +144,7 @@
     modeEl.addEventListener('change', dig);
     drEl.addEventListener('change', dig);
     genreEl.addEventListener('input', dig);
+
     function onLiveSnapshot(snap) {
       if (Array.isArray(snap?.tracks)) {
         allAlbums = groupAlbums(snap.tracks);
@@ -139,15 +152,26 @@
       }
     }
 
-    let __updTimer = 0;
     const __onLibUpd = (snap) => {
       if (!container.isConnected) return;
       clearTimeout(__updTimer);
       __updTimer = setTimeout(() => { if (container.isConnected) onLiveSnapshot(snap); }, 280);
     };
-    window.deckBridge?.library?.onUpdated?.(__onLibUpd);
+    const unsubLib = window.deckBridge?.library?.onUpdated?.(__onLibUpd);
+
+    container.__cdCleanup = () => {
+      clearTimeout(__updTimer);
+      if (typeof unsubLib === 'function') unsubLib();
+    };
     load();
   }
 
-  window.OmniDeckPanels?.registerPanel?.({ id: 'crate-digger', label: 'Crate Digger', pref: 'wide', mount });
+  function unmount(container) {
+    if (container && typeof container.__cdCleanup === 'function') {
+      container.__cdCleanup();
+      delete container.__cdCleanup;
+    }
+  }
+
+  window.OmniDeckPanels?.registerPanel?.({ id: 'crate-digger', label: 'Crate Digger', pref: 'wide', mount, unmount });
 })();

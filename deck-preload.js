@@ -51,6 +51,12 @@ contextBridge.exposeInMainWorld('deckBridge', {
     ipcRenderer.on('deck:settings-changed', handler);
     return () => ipcRenderer.removeListener('deck:settings-changed', handler);
   },
+  getGpuStatus: () => ipcRenderer.invoke('deck:get-gpu-status'),
+  onGpuStatusChanged: (cb) => {
+    const handler = (_event, st) => cb(st);
+    ipcRenderer.on('deck:gpu-status-changed', handler);
+    return () => ipcRenderer.removeListener('deck:gpu-status-changed', handler);
+  },
 
   // Local audio & M3U playlist helpers
   pickAudioFiles: () => ipcRenderer.invoke('deck:pick-audio-files'),

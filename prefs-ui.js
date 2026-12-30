@@ -241,7 +241,10 @@
         if (!el || !bridge?.library?.getHardwareProfile) return;
         try {
           const hw = await bridge.library.getHardwareProfile(prof || 'auto');
-          el.textContent = `Detected: ${hw.cores} CPU threads · ${hw.ramGb} GB RAM → Active tier: ${hw.tier.toUpperCase()} (${hw.workers} ffmpeg worker${hw.workers > 1 ? 's' : ''}, ${hw.initialRows} initial rows + ${hw.chunkRows}/scroll)`;
+          const gpuLabel = hw.gpuSummary
+            ? ` · ${hw.gpuSummary}`
+            : (hw.softwareGpu ? ' · Software / No GPU' : '');
+          el.textContent = `Detected: ${hw.cores} CPU threads · ${hw.ramGb} GB RAM${gpuLabel} → Active tier: ${hw.tier.toUpperCase()} (${hw.workers} ffmpeg worker${hw.workers > 1 ? 's' : ''}, ${hw.initialRows} initial rows + ${hw.chunkRows}/scroll)`;
         } catch {}
       };
       updateHwInfo(dPrefs.performanceProfile || 'auto');
@@ -835,7 +838,25 @@
       const sleepKey = 'preventSuspend';
       const notifKey = 'notifyOnTrackChange';
       const scKey = 'globalShortcutsEnabled';
+      const hwAccelOffKey = 'disableHardwareAcceleration';
+      const lowSpecVal = dPrefs.lowSpecMode || 'auto';
       pane.innerHTML = `
+        <div class="prefs-section">
+          <div class="prefs-section-title">Performance &amp; Low-Spec Mode</div>
+          <div class="prefs-row">
+            <span>Low-Performance / No-GPU Mode</span>
+            <select class="prefs-select" id="p-low-spec-mode">
+              <option value="auto" ${lowSpecVal === 'auto' ? 'selected' : ''}>Auto (Enable automatically when no GPU detected)</option>
+              <option value="on" ${lowSpecVal === 'on' ? 'selected' : ''}>On — Low-Performance Mode (No blur/shadows, paused RTA, 10 FPS meters)</option>
+              <option value="off" ${lowSpecVal === 'off' ? 'selected' : ''}>Off — Full Graphics (Native 60+ FPS, full effects)</option>
+            </select>
+          </div>
+          <div class="prefs-hint" id="p-gpu-hw-info">Detecting graphics &amp; hardware…</div>
+          <label class="prefs-check">
+            <input type="checkbox" id="p-disable-hw-accel" ${desktopSettings[hwAccelOffKey] ? 'checked' : ''} />
+            <span>Disable Hardware Acceleration (forces software rendering · requires restart)</span>
+          </label>
+        </div>
         <div class="prefs-section">
           <div class="prefs-section-title">Desktop Integration</div>
           <label class="prefs-check">
@@ -888,6 +909,38 @@
           </div>
         </div>
       `;
+      const updateGpuHwReadout = async () => {
+        const el = pane.querySelector('#p-gpu-hw-info');
+        if (!el) return;
+        try {
+          const gpu = window.OmniDeckPerf?.getGpuStatus?.() || (await bridge.getGpuStatus?.()) || null;
+          const hw = bridge?.library?.getHardwareProfile
+            ? await bridge.library.getHardwareProfile(dPrefs.performanceProfile || 'auto')
+            : null;
+          const activeNow = Boolean(window.OmniDeckPerf?.isLowSpec?.());
+          const parts = [];
+          if (gpu?.summary) parts.push(`GPU: ${gpu.summary}`);
+          if (hw) parts.push(`${hw.cores} threads · ${hw.ramGb} GB RAM`);
+          parts.push(`Low-Spec active: ${activeNow ? 'YES' : 'NO'}`);
+          el.textContent = parts.join(' · ');
+        } catch {
+          el.textContent = 'Hardware info unavailable.';
+        }
+      };
+      updateGpuHwReadout();
+      pane.querySelector('#p-low-spec-mode')?.addEventListener('change', (e) => {
+        const val = e.target.value || 'auto';
+        if (window.OmniDeckPerf?.setMode) window.OmniDeckPerf.setMode(val);
+        else if (hooks.updatePrefs) hooks.updatePrefs({ lowSpecMode: val });
+        updateGpuHwReadout();
+        setStatus(`Low-Performance Mode set to ${val.toUpperCase()}.`);
+      });
+      pane.querySelector('#p-disable-hw-accel')?.addEventListener('change', async (e) => {
+        const checked = Boolean(e.target.checked);
+        const next = await bridge.updateSettings({ [hwAccelOffKey]: checked });
+        if (next) desktopSettings = next;
+        setStatus('Saved — restart OmniDeck Studio to apply hardware acceleration change.');
+      });
       const bindToggle = (id, key) => {
         pane.querySelector(id).addEventListener('change', async (e) => {
           const next = await bridge.updateSettings({ [key]: Boolean(e.target.checked) });

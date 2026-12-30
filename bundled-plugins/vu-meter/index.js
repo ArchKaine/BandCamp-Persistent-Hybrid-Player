@@ -24,6 +24,68 @@
     return rms > 1e-6 ? 20 * Math.log10(rms) : -60;
   }
 
+  function peakDb(analyser, buf) {
+    if (!analyser) return -60;
+    analyser.getFloatTimeDomainData(buf);
+    let maxAbs = 0;
+    for (let i = 0; i < buf.length; i++) {
+      const a = Math.abs(buf[i]);
+      if (a > maxAbs) maxAbs = a;
+    }
+    return maxAbs > 1e-6 ? 20 * Math.log10(maxAbs) : -60;
+  }
+
+  function buildDialCache(w, h, dpr) {
+    const off = document.createElement('canvas');
+    off.width = w;
+    off.height = h;
+    const ctx = off.getContext('2d');
+
+    // Warm backlit dial
+    const grad = ctx.createRadialGradient(w * 0.5, h * 0.9, h * 0.1, w * 0.5, h * 0.6, w * 0.75);
+    grad.addColorStop(0, '#3a2b14');
+    grad.addColorStop(1, '#1a140b');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    const cx = w * 0.5;
+    const cy = h * 1.08;
+    const radius = Math.min(w * 0.44, h * 0.88);
+    const startA = -Math.PI * 0.78;
+    const endA = -Math.PI * 0.22;
+
+    // Scale arc
+    ctx.lineWidth = Math.max(1.5, dpr * 1.5);
+    ctx.beginPath();
+    ctx.strokeStyle = 'rgba(253, 224, 155, 0.45)';
+    ctx.arc(cx, cy, radius, startA, startA + (endA - startA) * 0.78);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.strokeStyle = 'rgba(248, 113, 113, 0.85)';
+    ctx.arc(cx, cy, radius, startA + (endA - startA) * 0.78, endA);
+    ctx.stroke();
+
+    // Ticks
+    const marks = ['-20', '-10', '-7', '-5', '-3', '0', '+3'];
+    const pos = [0, 0.32, 0.48, 0.60, 0.70, 0.82, 1.0];
+    ctx.font = `${Math.max(8, Math.round(9 * dpr))}px monospace`;
+    ctx.textAlign = 'center';
+    for (let i = 0; i < marks.length; i++) {
+      const a = startA + (endA - startA) * pos[i];
+      const isRed = pos[i] >= 0.82;
+      ctx.strokeStyle = isRed ? '#f87171' : '#fde68a';
+      ctx.fillStyle = isRed ? '#fca5a5' : '#fde68a';
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * (radius - 5 * dpr), cy + Math.sin(a) * (radius - 5 * dpr));
+      ctx.lineTo(cx + Math.cos(a) * (radius + 2 * dpr), cy + Math.sin(a) * (radius + 2 * dpr));
+      ctx.stroke();
+      ctx.fillText(marks[i], cx + Math.cos(a) * (radius - 14 * dpr), cy + Math.sin(a) * (radius - 14 * dpr));
+    }
+
+    return off;
+  }
+
   function mount(container) {
     container.innerHTML = `
       <div class="vu-root">
@@ -35,19 +97,27 @@
           </div>
         </div>
         <div class="vu-grid">
-          <div class="vu-face"><canvas class="vu-cv" id="vu-l"></canvas><span class="vu-ch">L</span><span class="vu-led" id="vu-led-l"></span></div>
-          <div class="vu-face"><canvas class="vu-cv" id="vu-r"></canvas><span class="vu-ch">R</span><span class="vu-led" id="vu-led-r"></span></div>
+          <div class="vu-face" id="vu-face-l"><canvas class="vu-cv" id="vu-l"></canvas><span class="vu-ch">L</span><span class="vu-led" id="vu-led-l"></span></div>
+          <div class="vu-face" id="vu-face-r"><canvas class="vu-cv" id="vu-r"></canvas><span class="vu-ch">R</span><span class="vu-led" id="vu-led-r"></span></div>
         </div>
       </div>
     `;
 
     const cvL = container.querySelector('#vu-l');
     const cvR = container.querySelector('#vu-r');
+    const faceL = container.querySelector('#vu-face-l');
+    const faceR = container.querySelector('#vu-face-r');
     const ledL = container.querySelector('#vu-led-l');
     const ledR = container.querySelector('#vu-led-r');
 
+    const meterL = { cv: cvL, ctx: cvL.getContext('2d'), face: faceL, w: 0, h: 0, dpr: 1, dialCache: null };
+    const meterR = { cv: cvR, ctx: cvR.getContext('2d'), face: faceR, w: 0, h: 0, dpr: 1, dialCache: null };
+
     let mode = 'vu';
     let rafId = 0;
+    let timerId = 0;
+    let destroyed = false;
+    let prevFrameAt = 0;
     let valL = 0, valR = 0;
     let peakL = 0, peakR = 0;
     let bufL = new Float32Array(1024);
@@ -66,56 +136,36 @@
       return Math.max(0, Math.min(1, (vu + 20) / 23));
     }
 
-    function drawMeter(cv, norm, peak) {
-      const rect = cv.getBoundingClientRect();
-      const dpr = window.devicePixelRatio || 1;
-      const w = Math.max(120, Math.floor(rect.width * dpr));
-      const h = Math.max(70, Math.floor(rect.height * dpr));
-      if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
-      const ctx = cv.getContext('2d');
-      ctx.clearRect(0, 0, w, h);
+    function syncMeterSize(m) {
+      const rect = m.face.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const dpr = window.OmniDeckPerf?.getCanvasDpr?.(2) ?? Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(120, Math.round(rect.width * dpr));
+      const h = Math.max(70, Math.round(rect.height * dpr));
+      if (m.w === w && m.h === h && m.dpr === dpr && m.dialCache) return;
+      m.w = w;
+      m.h = h;
+      m.dpr = dpr;
+      m.cv.width = w;
+      m.cv.height = h;
+      m.dialCache = buildDialCache(w, h, dpr);
+    }
 
-      // Warm backlit dial
-      const grad = ctx.createRadialGradient(w * 0.5, h * 0.9, h * 0.1, w * 0.5, h * 0.6, w * 0.75);
-      grad.addColorStop(0, '#3a2b14');
-      grad.addColorStop(1, '#1a140b');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, w, h);
+    function syncSizes() {
+      syncMeterSize(meterL);
+      syncMeterSize(meterR);
+    }
+
+    function drawMeter(m, norm, peak) {
+      if (!m.w || !m.h || !m.dialCache || !m.ctx) return;
+      const { ctx, w, h, dpr } = m;
+      ctx.drawImage(m.dialCache, 0, 0);
 
       const cx = w * 0.5;
       const cy = h * 1.08;
       const radius = Math.min(w * 0.44, h * 0.88);
       const startA = -Math.PI * 0.78;
       const endA = -Math.PI * 0.22;
-
-      // Scale arc
-      ctx.lineWidth = Math.max(1.5, dpr * 1.5);
-      ctx.beginPath();
-      ctx.strokeStyle = 'rgba(253, 224, 155, 0.45)';
-      ctx.arc(cx, cy, radius, startA, startA + (endA - startA) * 0.78);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.strokeStyle = 'rgba(248, 113, 113, 0.85)';
-      ctx.arc(cx, cy, radius, startA + (endA - startA) * 0.78, endA);
-      ctx.stroke();
-
-      // Ticks
-      const marks = ['-20', '-10', '-7', '-5', '-3', '0', '+3'];
-      const pos = [0, 0.32, 0.48, 0.60, 0.70, 0.82, 1.0];
-      ctx.font = `${Math.max(8, Math.round(9 * dpr))}px monospace`;
-      ctx.textAlign = 'center';
-      for (let i = 0; i < marks.length; i++) {
-        const a = startA + (endA - startA) * pos[i];
-        const isRed = pos[i] >= 0.82;
-        ctx.strokeStyle = isRed ? '#f87171' : '#fde68a';
-        ctx.fillStyle = isRed ? '#fca5a5' : '#fde68a';
-        ctx.beginPath();
-        ctx.moveTo(cx + Math.cos(a) * (radius - 5 * dpr), cy + Math.sin(a) * (radius - 5 * dpr));
-        ctx.lineTo(cx + Math.cos(a) * (radius + 2 * dpr), cy + Math.sin(a) * (radius + 2 * dpr));
-        ctx.stroke();
-        ctx.fillText(marks[i], cx + Math.cos(a) * (radius - 14 * dpr), cy + Math.sin(a) * (radius - 14 * dpr));
-      }
 
       // Peak marker
       const pa = startA + (endA - startA) * peak;
@@ -134,35 +184,85 @@
       ctx.stroke();
     }
 
-    function tick() {
+    let resizeObs = null;
+    if (typeof ResizeObserver === 'function') {
+      resizeObs = new ResizeObserver(() => syncSizes());
+      resizeObs.observe(faceL);
+      resizeObs.observe(faceR);
+    }
+    syncSizes();
+
+    function scheduleNext() {
+      if (destroyed) return;
+      if (window.OmniDeckPerf?.isLowSpec?.()) {
+        timerId = setTimeout(() => {
+          timerId = 0;
+          if (!destroyed) rafId = requestAnimationFrame(tick);
+        }, 100);
+      } else {
+        rafId = requestAnimationFrame(tick);
+      }
+    }
+
+    function tick(nowTs) {
+      rafId = 0;
+      if (destroyed) return;
+      if (document.hidden || !container.isConnected) {
+        prevFrameAt = 0;
+        scheduleNext();
+        return;
+      }
+      const now = nowTs || performance.now();
+      const dt = prevFrameAt ? Math.min(120, Math.max(4, now - prevFrameAt)) : 16.667;
+      prevFrameAt = now;
+
       const an = findAnalysers();
       let tL = 0, tR = 0;
       if (an) {
         if (an.L && bufL.length !== an.L.fftSize) bufL = new Float32Array(an.L.fftSize);
         if (an.R && bufR.length !== an.R.fftSize) bufR = new Float32Array(an.R.fftSize);
-        tL = dbToNorm(rmsDb(an.L, bufL));
-        tR = dbToNorm(rmsDb(an.R, bufR));
+        const measure = mode === 'ppm' ? peakDb : rmsDb;
+        tL = dbToNorm(measure(an.L, bufL));
+        tR = dbToNorm(measure(an.R, bufR));
       }
-      const atk = mode === 'ppm' ? 0.45 : 0.16;
-      const rel = mode === 'ppm' ? 0.08 : 0.10;
+
+      // Frame-rate-independent exponential ballistics
+      const atkTau = mode === 'ppm' ? 12 : 90;
+      const relTau = mode === 'ppm' ? 320 : 180;
+      const atk = 1 - Math.exp(-dt / atkTau);
+      const rel = 1 - Math.exp(-dt / relTau);
       valL += (tL - valL) * (tL > valL ? atk : rel);
       valR += (tR - valR) * (tR > valR ? atk : rel);
-      peakL = Math.max(valL, peakL - 0.004);
-      peakR = Math.max(valR, peakR - 0.004);
+
+      const peakDecay = dt * 0.00024;
+      peakL = Math.max(valL, peakL - peakDecay);
+      peakR = Math.max(valR, peakR - peakDecay);
 
       ledL.classList.toggle('hot', valL > 0.88);
       ledR.classList.toggle('hot', valR > 0.88);
-      drawMeter(cvL, valL, peakL);
-      drawMeter(cvR, valR, peakR);
-      rafId = requestAnimationFrame(tick);
+      drawMeter(meterL, valL, peakL);
+      drawMeter(meterR, valR, peakR);
+      scheduleNext();
     }
 
+    const onPerfChanged = () => syncSizes();
+    window.addEventListener('omnideck:perf-mode-changed', onPerfChanged);
+
     rafId = requestAnimationFrame(tick);
-    container.__vuStop = () => cancelAnimationFrame(rafId);
+    container.__vuStop = () => {
+      destroyed = true;
+      if (timerId) { clearTimeout(timerId); timerId = 0; }
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      if (resizeObs) { try { resizeObs.disconnect(); } catch {} resizeObs = null; }
+      window.removeEventListener('omnideck:perf-mode-changed', onPerfChanged);
+    };
   }
 
   function unmount(container) {
-    if (typeof container.__vuStop === 'function') container.__vuStop();
+    if (container && typeof container.__vuStop === 'function') {
+      container.__vuStop();
+      delete container.__vuStop;
+    }
   }
 
   window.OmniDeckPanels?.registerPanel?.({ id: 'vu-meter', label: 'Analog VU Meter', pref: 'compact', mount, unmount });

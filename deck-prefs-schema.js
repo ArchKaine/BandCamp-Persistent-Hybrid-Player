@@ -37,6 +37,7 @@ const DEFAULT_DECK_PREFS = {
   hygieneCheckRg: true,
   hygieneCheckDupArtists: true,
   performanceProfile: 'auto',
+  lowSpecMode: 'auto',
   autoAnalyzeOnPlay: true,
   autoAnalyzeOnLoad: false,
   autoAnalyzeDR: true,
@@ -196,6 +197,7 @@ function applyDeckPrefsPatch(target, patch) {
   if (typeof patch.hygieneCheckDupArtists === 'boolean') target.hygieneCheckDupArtists = patch.hygieneCheckDupArtists;
   if (typeof patch.autoAnalyzeOnPlay === 'boolean') target.autoAnalyzeOnPlay = patch.autoAnalyzeOnPlay;
   if (['auto', 'low', 'balanced', 'high'].includes(patch.performanceProfile)) target.performanceProfile = patch.performanceProfile;
+  if (['auto', 'on', 'off'].includes(patch.lowSpecMode)) target.lowSpecMode = patch.lowSpecMode;
   if (typeof patch.autoAnalyzeOnLoad === 'boolean') target.autoAnalyzeOnLoad = patch.autoAnalyzeOnLoad;
   if (typeof patch.autoAnalyzeDR === 'boolean') target.autoAnalyzeDR = patch.autoAnalyzeDR;
   if (typeof patch.autoAnalyzeBpmKey === 'boolean') target.autoAnalyzeBpmKey = patch.autoAnalyzeBpmKey;

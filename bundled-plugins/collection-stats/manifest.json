@@ -1,7 +1,7 @@
 {
   "id": "collection-stats",
   "name": "Collection Stats",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Decade timeline (click to play/queue), top genres, codec breakdown, and listening coverage.",
   "author": "OmniDeck Wave 2",
   "main": "index.js",

@@ -1,7 +1,7 @@
 {
   "id": "command-palette",
   "name": "Command Palette (Ctrl+K)",
-  "version": "1.0.1",
+  "version": "1.0.3",
   "author": "OmniDeck Studio",
   "description": "Fast fuzzy Command Palette (Ctrl+K / Cmd+K) for panels, EQ presets, DSP toggles, Auto-DJ steering, artist exemptions, and preferences.",
   "main": "index.js",
