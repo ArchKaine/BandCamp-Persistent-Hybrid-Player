@@ -33,6 +33,7 @@ const {
   convertSrtToVtt,
   parseFfmpegDurationSec
 } = require('./video-utils');
+const webVideoEngine = require('./web-video-engine');
 
 const PARTITION = 'persist:bandcamp';
 const BANDCAMP_HOME = 'https://bandcamp.com/';
@@ -1255,6 +1256,48 @@ async function resolveTrackArtOnDemand(audioPath) {
 }
 
 const activeVideoTranscodes = new Set();
+const webStreamRegistry = new Map(); // webId -> { url, subtitle, duration }
+const webStreamPlanCache = new Map(); // `${url}|${quality}|${lowSpec}` -> { expiresAt, plan, duration, subtitle }
+
+function registerWebTrackEntry(track) {
+  if (!track || !track.webId || !track.webUrl) return track;
+  webStreamRegistry.set(track.webId, {
+    url: track.webUrl,
+    subtitle: track.webSubtitle || null,
+    duration: Number(track.duration) || 0
+  });
+  const q = webVideoEngine.sanitizeQuality(track.webQuality || 'auto');
+  track.streamUrl = `bc-local://web-stream/${encodeURIComponent(track.webId)}?q=${encodeURIComponent(q)}&u=${encodeURIComponent(track.webUrl)}`;
+  return track;
+}
+
+async function getOrResolveWebPlan(webUrl, quality, lowSpec) {
+  const q = webVideoEngine.sanitizeQuality(quality);
+  const cacheKey = `${webUrl}|${q}|${lowSpec ? 1 : 0}`;
+  const cached = webStreamPlanCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached;
+  }
+  const resolved = await webVideoEngine.resolveStreamInfoForUrl(webUrl, {
+    quality: q,
+    lowSpec,
+    userDataDir: USER_DATA_DIR
+  });
+  if (!resolved.ok || !resolved.plan) return resolved;
+  const entry = {
+    ok: true,
+    plan: resolved.plan,
+    duration: resolved.duration || 0,
+    subtitle: resolved.subtitle || null,
+    expiresAt: Date.now() + 12 * 60 * 1000
+  };
+  webStreamPlanCache.set(cacheKey, entry);
+  if (webStreamPlanCache.size > 60) {
+    const oldestKey = webStreamPlanCache.keys().next().value;
+    if (oldestKey) webStreamPlanCache.delete(oldestKey);
+  }
+  return entry;
+}
 
 function stopAllVideoTranscodes() {
   for (const proc of [...activeVideoTranscodes]) {
@@ -1279,6 +1322,135 @@ function registerLocalAudioProtocol() {
 
       const parsed = new URL(request.url);
       const id = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+
+      // Web Video / YouTube stream proxy (direct HTTP Range pass-through, VP9+Opus WebM remux, or ffmpeg transcode)
+      if (parsed.hostname === 'web-stream') {
+        const reg = webStreamRegistry.get(id) || null;
+        const webUrl = reg?.url || parsed.searchParams.get('u') || '';
+        if (!webUrl || !webVideoEngine.isHttpUrl(webUrl)) {
+          return new Response('Web stream URL not found', { status: 404 });
+        }
+        const quality = webVideoEngine.sanitizeQuality(parsed.searchParams.get('q') || 'auto');
+        const startSec = Math.max(0, Number(parsed.searchParams.get('t')) || 0);
+        const lowSpec = parsed.searchParams.get('low') === '1';
+
+        const resolved = await getOrResolveWebPlan(webUrl, quality, lowSpec);
+        if (!resolved?.ok || !resolved.plan) {
+          return new Response(resolved?.error || 'Could not resolve web stream', { status: 502 });
+        }
+        const plan = resolved.plan;
+
+        if (plan.mode === 'direct-proxy' && startSec < 0.05) {
+          const upstreamUrl = plan.videoUrl || plan.audioUrl;
+          const upHeaders = {
+            'User-Agent': 'Mozilla/5.0 OmniDeckStudio/5.0',
+            ...(plan.headers && typeof plan.headers === 'object' ? plan.headers : {})
+          };
+          const reqRange = request.headers.get('range');
+          if (reqRange) upHeaders.Range = reqRange;
+          const upRes = await fetch(upstreamUrl, {
+            method: request.method === 'HEAD' ? 'HEAD' : 'GET',
+            headers: upHeaders,
+            redirect: 'follow',
+            signal: request.signal
+          });
+          const outHeaders = {
+            'Content-Type': upRes.headers.get('content-type') || plan.contentType || 'video/webm',
+            'Accept-Ranges': upRes.headers.get('accept-ranges') || 'bytes',
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges'
+          };
+          const cl = upRes.headers.get('content-length');
+          const cr = upRes.headers.get('content-range');
+          if (cl) outHeaders['Content-Length'] = cl;
+          if (cr) outHeaders['Content-Range'] = cr;
+          return new Response(request.method === 'HEAD' ? null : upRes.body, {
+            status: upRes.status,
+            headers: outHeaders
+          });
+        }
+
+        const { resolveFfmpegCommand } = require('./library-manager');
+        const ffmpegBin = findExecutable(['ffmpeg']) || resolveFfmpegCommand();
+        const reconnectArgs = ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5'];
+        const headerLines = Object.entries(plan.headers || {})
+          .filter(([k, v]) => k && v && !/^host|accept-encoding|connection$/i.test(k))
+          .map(([k, v]) => `${k}: ${v}`)
+          .join('\r\n');
+        const headerArgs = headerLines ? ['-headers', `${headerLines}\r\n`] : [];
+        const seekArgs = startSec > 0.05 ? ['-ss', startSec.toFixed(2)] : [];
+        let args = [];
+
+        if (plan.mode === 'ffmpeg-audio') {
+          const srcUrl = plan.audioUrl || plan.videoUrl;
+          args = [
+            '-hide_banner', '-loglevel', 'error',
+            ...reconnectArgs, ...headerArgs, ...seekArgs,
+            '-i', srcUrl,
+            '-vn',
+            '-c:a', 'libopus', '-b:a', '192k',
+            '-f', 'webm', '-cluster_time_limit', '1000',
+            'pipe:1'
+          ];
+        } else if (plan.mode === 'ffmpeg-remux-webm' && plan.videoUrl && plan.audioUrl) {
+          args = [
+            '-hide_banner', '-loglevel', 'error',
+            ...reconnectArgs, ...headerArgs, ...seekArgs, '-i', plan.videoUrl,
+            ...reconnectArgs, ...headerArgs, ...seekArgs, '-i', plan.audioUrl,
+            '-map', '0:v:0', '-map', '1:a:0',
+            '-c:v', 'copy', '-c:a', 'copy',
+            '-f', 'webm', '-cluster_time_limit', '1000', '-cluster_size_limit', '2097152',
+            'pipe:1'
+          ];
+        } else {
+          const scaleExpr = lowSpec ? "scale='min(854,iw)':-2" : "scale='min(1280,iw)':-2";
+          const vBitrate = lowSpec ? '1200k' : '2500k';
+          const inputArgs = (plan.videoUrl && plan.audioUrl)
+            ? [
+                ...reconnectArgs, ...headerArgs, ...seekArgs, '-i', plan.videoUrl,
+                ...reconnectArgs, ...headerArgs, ...seekArgs, '-i', plan.audioUrl,
+                '-map', '0:v:0', '-map', '1:a:0'
+              ]
+            : [
+                ...reconnectArgs, ...headerArgs, ...seekArgs, '-i', plan.videoUrl || plan.audioUrl,
+                '-map', '0:v:0?', '-map', '0:a:0?'
+              ];
+          args = [
+            '-hide_banner', '-loglevel', 'error',
+            ...inputArgs,
+            '-vf', scaleExpr,
+            '-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '6',
+            '-crf', lowSpec ? '32' : '28', '-b:v', vBitrate,
+            '-c:a', 'libopus', '-b:a', '192k',
+            '-f', 'webm', '-cluster_time_limit', '1000', '-cluster_size_limit', '2097152',
+            'pipe:1'
+          ];
+        }
+
+        const proc = spawn(ffmpegBin, args, {
+          stdio: ['ignore', 'pipe', 'ignore'],
+          windowsHide: true
+        });
+        activeVideoTranscodes.add(proc);
+        const cleanupProc = () => {
+          activeVideoTranscodes.delete(proc);
+          try { if (!proc.killed) proc.kill('SIGKILL'); } catch {}
+        };
+        proc.once('close', () => activeVideoTranscodes.delete(proc));
+        proc.once('error', cleanupProc);
+        if (request.signal) {
+          request.signal.addEventListener('abort', cleanupProc, { once: true });
+        }
+        const webStream = Readable.toWeb(proc.stdout);
+        return new Response(webStream, {
+          status: 200,
+          headers: {
+            'Content-Type': plan.mode === 'ffmpeg-audio' ? 'audio/webm' : 'video/webm',
+            'Cache-Control': 'no-store',
+            'Access-Control-Allow-Origin': '*'
+          }
+        });
+      }
 
       // Live ffmpeg WebM (VP8 + Opus) fallback transcode stream for codecs Electron cannot decode natively (e.g. H.264/HEVC/MKV/AC-3)
       if (parsed.hostname === 'video-transcode') {
@@ -4656,7 +4828,7 @@ function ensureBandcampView() {
   wc.on('page-title-updated', sendBcViewState);
 
   wc.setWindowOpenHandler(({ url }) => {
-    if (isBandcampUrl(url)) {
+    if (isBandcampUrl(url) || webVideoEngine.isKnownWebVideoUrl(url)) {
       wc.loadURL(url);
       return { action: 'deny' };
     }
@@ -4716,10 +4888,109 @@ ipcMain.handle('deck:bc-view-nav', (_e, opts = {}) => {
     wc.reload();
   } else if (action === 'home') {
     wc.loadURL(BANDCAMP_HOME);
+  } else if (action === 'youtube') {
+    wc.loadURL('https://www.youtube.com/');
+  } else if (action === 'ytmusic') {
+    wc.loadURL('https://music.youtube.com/');
+  } else if (action === 'vimeo') {
+    wc.loadURL('https://vimeo.com/watch');
   } else if (action === 'url' && opts.url) {
-    wc.loadURL(String(opts.url));
+    const target = webVideoEngine.normalizeNavInput(opts.url);
+    if (target) wc.loadURL(target);
   }
   return { ok: true };
+});
+
+ipcMain.handle('deck:bc-view-pause-media', async () => {
+  if (!bandcampView || !bandcampView.webContents || bandcampView.webContents.isDestroyed()) {
+    return { ok: false };
+  }
+  try {
+    await bandcampView.webContents.executeJavaScript(
+      `(() => { document.querySelectorAll('video, audio').forEach((m) => { try { m.pause(); } catch {} }); return true; })()`,
+      true
+    );
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+});
+
+ipcMain.handle('deck:bc-view-get-url', () => {
+  if (!bandcampView || !bandcampView.webContents || bandcampView.webContents.isDestroyed()) {
+    return { ok: false, url: '' };
+  }
+  return {
+    ok: true,
+    url: bandcampView.webContents.getURL() || '',
+    title: bandcampView.webContents.getTitle() || ''
+  };
+});
+
+// Web Video & YouTube Engine IPC (yt-dlp status, one-click installer, URL/playlist resolver, search, subtitles)
+ipcMain.handle('deck:web-ytdlp-status', async () => {
+  return webVideoEngine.getYtDlpStatus(USER_DATA_DIR);
+});
+
+ipcMain.handle('deck:web-ytdlp-install', async () => {
+  return webVideoEngine.installOrUpdateYtDlp(USER_DATA_DIR, (info) => {
+    if (deckWindow && !deckWindow.isDestroyed()) {
+      deckWindow.webContents.send('deck:web-ytdlp-progress', info);
+    }
+  });
+});
+
+ipcMain.handle('deck:web-resolve-url', async (_e, opts = {}) => {
+  const url = String(opts?.url || '').trim();
+  const quality = webVideoEngine.sanitizeQuality(opts?.quality || 'auto');
+  const res = await webVideoEngine.resolveWebUrl(url, {
+    quality,
+    audioOnly: Boolean(opts?.audioOnly) || quality === 'audio',
+    singleOnly: Boolean(opts?.singleOnly),
+    playlistLimit: Number(opts?.playlistLimit) || 50,
+    userDataDir: USER_DATA_DIR
+  });
+  if (res?.ok && Array.isArray(res.tracks)) {
+    res.tracks.forEach((tr) => registerWebTrackEntry(tr));
+    if (res.tracks.length === 1 && res.rawInfo) {
+      const lowSpec = Boolean(opts?.lowSpec);
+      const plan = webVideoEngine.selectPlayableFormats(res.rawInfo, quality, lowSpec);
+      if (plan) {
+        const cacheKey = `${res.tracks[0].webUrl}|${quality}|${lowSpec ? 1 : 0}`;
+        webStreamPlanCache.set(cacheKey, {
+          ok: true,
+          plan,
+          duration: res.tracks[0].duration || 0,
+          subtitle: res.tracks[0].webSubtitle || null,
+          expiresAt: Date.now() + 12 * 60 * 1000
+        });
+      }
+    }
+    delete res.rawInfo;
+  }
+  return res;
+});
+
+ipcMain.handle('deck:web-search', async (_e, opts = {}) => {
+  return webVideoEngine.searchWebVideos(opts?.query || '', {
+    limit: Number(opts?.limit) || 12,
+    userDataDir: USER_DATA_DIR
+  });
+});
+
+ipcMain.handle('deck:web-fetch-subtitle', async (_e, opts = {}) => {
+  const webId = String(opts?.webId || '').trim();
+  const webUrl = String(opts?.webUrl || '').trim();
+  let subEntry = opts?.subtitle && opts.subtitle.url ? opts.subtitle : null;
+  if (!subEntry && webId && webStreamRegistry.has(webId)) {
+    subEntry = webStreamRegistry.get(webId)?.subtitle || null;
+  }
+  if (!subEntry && webUrl && webVideoEngine.isHttpUrl(webUrl)) {
+    const resolved = await getOrResolveWebPlan(webUrl, opts?.quality || 'auto', Boolean(opts?.lowSpec));
+    if (resolved?.subtitle) subEntry = resolved.subtitle;
+  }
+  if (!subEntry) return { ok: false };
+  return webVideoEngine.fetchWebSubtitleVtt(subEntry);
 });
 
 ipcMain.handle('bc:pop-in-to-deck', (_e) => {

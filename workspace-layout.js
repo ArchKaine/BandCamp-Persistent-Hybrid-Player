@@ -40,6 +40,9 @@
     closePanel(id) {
       return panelApiBridge ? panelApiBridge.closePanel(id) : false;
     },
+    activateWorkspace(id) {
+      return panelApiBridge ? panelApiBridge.activateWorkspace(id) : false;
+    },
     listPanels() {
       return VIEWS.map((v) => ({
         id: v.id,
@@ -98,8 +101,18 @@
         )
       },
       {
+        id: 'video',
+        name: 'Video',
+        builtin: true,
+        mode: 'bsp',
+        tree: split('h', 0.68,
+          leaf('video'),
+          split('v', 0.56, leaf('queue'), leaf('eq'))
+        )
+      },
+      {
         id: 'bandcamp',
-        name: 'Bandcamp',
+        name: 'Web / BC',
         builtin: true,
         mode: 'bandcamp',
         tree: null
@@ -129,9 +142,20 @@
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && Array.isArray(parsed.workspaces) && parsed.workspaces.length) {
-          if (!parsed.workspaces.some((w) => w.id === 'bandcamp')) {
+          if (!parsed.workspaces.some((w) => w.id === 'video')) {
+            const vidDef = defaults.find((w) => w.id === 'video');
+            if (vidDef) {
+              const bcIdx = parsed.workspaces.findIndex((w) => w.id === 'bandcamp');
+              if (bcIdx >= 0) parsed.workspaces.splice(bcIdx, 0, vidDef);
+              else parsed.workspaces.push(vidDef);
+            }
+          }
+          const existingBc = parsed.workspaces.find((w) => w.id === 'bandcamp');
+          if (!existingBc) {
             const bcDef = defaults.find((w) => w.id === 'bandcamp');
             if (bcDef) parsed.workspaces.push(bcDef);
+          } else if (existingBc.builtin && existingBc.name === 'Bandcamp') {
+            existingBc.name = 'Web / BC';
           }
           return {
             activeId: parsed.activeId || 'classic',
@@ -673,11 +697,41 @@
       const btnBack = mkBtn('←', 'Back', () => window.deckBridge?.bandcampView?.nav({ action: 'back' }));
       const btnFwd = mkBtn('→', 'Forward', () => window.deckBridge?.bandcampView?.nav({ action: 'forward' }));
       const btnReload = mkBtn('↻', 'Reload', () => window.deckBridge?.bandcampView?.nav({ action: 'reload' }));
-      const btnHome = mkBtn('⌂', 'Bandcamp Home', () => window.deckBridge?.bandcampView?.nav({ action: 'home' }));
+      const btnBc = mkBtn('BC', 'Bandcamp Home', () => window.deckBridge?.bandcampView?.nav({ action: 'home' }));
+      const btnYt = mkBtn('YT', 'YouTube', () => window.deckBridge?.bandcampView?.nav({ action: 'youtube' }));
+      const btnYtMusic = mkBtn('YT Music', 'YouTube Music', () => window.deckBridge?.bandcampView?.nav({ action: 'ytmusic' }));
+      const btnVimeo = mkBtn('Vimeo', 'Vimeo', () => window.deckBridge?.bandcampView?.nav({ action: 'vimeo' }));
 
-      const urlLabel = document.createElement('div');
-      urlLabel.className = 'ws-bc-url';
-      urlLabel.textContent = 'https://bandcamp.com/';
+      const urlInput = document.createElement('input');
+      urlInput.type = 'text';
+      urlInput.className = 'ws-bc-url-input';
+      urlInput.placeholder = 'Enter URL (YouTube, Bandcamp, Vimeo, Twitch…) or search YouTube…';
+      urlInput.value = 'https://bandcamp.com/';
+      urlInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const val = urlInput.value.trim();
+          if (val) window.deckBridge?.bandcampView?.nav({ action: 'url', url: val });
+          urlInput.blur();
+        }
+      });
+
+      const sendCurrentPageToVideo = async (audioOnly = false) => {
+        try { await window.deckBridge?.bandcampView?.pauseMedia?.(); } catch {}
+        let targetUrl = urlInput.value.trim();
+        try {
+          const cur = await window.deckBridge?.bandcampView?.getCurrentUrl?.();
+          if (cur?.ok && cur.url) targetUrl = cur.url;
+        } catch {}
+        if (!targetUrl) return;
+        window.dispatchEvent(new CustomEvent('omnideck:send-web-url', {
+          detail: { url: targetUrl, audioOnly: Boolean(audioOnly), switchToVideoTab: true }
+        }));
+      };
+
+      const btnSendVideo = mkBtn('▶ Send to Video', 'Send current page/video to dedicated Video tab with full EQ & DSP', () => sendCurrentPageToVideo(false));
+      btnSendVideo.classList.add('accent');
+      const btnSendAudio = mkBtn('♪ Audio', 'Stream current page audio-only (Opus) through EQ & DSP', () => sendCurrentPageToVideo(true));
 
       const btnPop = mkBtn('↗ Pop Out', 'Open in separate Bandcamp window', async () => {
         await window.deckBridge?.bandcampView?.popOut();
@@ -690,7 +744,7 @@
         }
       });
 
-      bar.append(btnBack, btnFwd, btnReload, btnHome, urlLabel, btnPop);
+      bar.append(btnBack, btnFwd, btnReload, btnBc, btnYt, btnYtMusic, btnVimeo, urlInput, btnSendVideo, btnSendAudio, btnPop);
 
       const host = document.createElement('div');
       host.className = 'ws-bc-host';
@@ -703,8 +757,10 @@
       if (!window.__wsBcStateWired && window.deckBridge?.bandcampView?.onState) {
         window.__wsBcStateWired = true;
         window.deckBridge.bandcampView.onState((st) => {
-          const uEl = wsRoot.querySelector('.ws-bc-url');
-          if (uEl && st?.url) uEl.textContent = st.url;
+          const uEl = wsRoot.querySelector('.ws-bc-url-input');
+          if (uEl && st?.url && document.activeElement !== uEl) {
+            uEl.value = st.url;
+          }
         });
       }
 
@@ -1306,11 +1362,24 @@
       return true;
     }
 
+    function activateWorkspaceImpl(id) {
+      const target = state.workspaces.find((w) => w.id === id);
+      if (!target) return false;
+      if (state.activeId !== target.id) {
+        state.activeId = target.id;
+        saveState(state);
+        renderTabs();
+        renderWorkspaceTree(target);
+      }
+      return true;
+    }
+
     panelApiBridge = {
       registerPanel: registerPanelImpl,
       unregisterPanel: unregisterPanelImpl,
       openPanel: openPanelImpl,
-      closePanel: closePanelImpl
+      closePanel: closePanelImpl,
+      activateWorkspace: activateWorkspaceImpl
     };
 
     while (pendingPanels.length) {

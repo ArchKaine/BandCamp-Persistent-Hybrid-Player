@@ -175,7 +175,8 @@
     analysisPeakHold: true,
     analysisSmoothing: 0.72,
     videoOpen: false,
-    videoAutoPauseViz: true
+    videoAutoPauseViz: true,
+    webVideoQuality: 'auto'
   };
   let desktopSettings = {
     openDeckOnStart: true,
@@ -392,9 +393,28 @@
   let lastVideoStateKey = '';
   let isScrubbingTranscode = false;
 
+  function isWebVideoTrack(t) {
+    if (!t) return false;
+    return Boolean(t.isWebVideo || /^bc-local:\/\/web-stream\//i.test(String(t.streamUrl || '')));
+  }
+
+  function buildWebStreamUrl(track, opts = {}) {
+    const webId = track?.webId || extractLocalTrackId(track?.streamUrl) || '';
+    if (!webId) return track?.streamUrl || '';
+    const q = opts.quality || track?.webQuality || deckPrefs.webVideoQuality || 'auto';
+    const low = lowSpecActive ? '1' : '0';
+    const startSec = Math.max(0, Number(opts.startSec) || 0);
+    const webUrl = track?.webUrl || track?.pageUrl || track?.releaseUrl || '';
+    let url = `bc-local://web-stream/${encodeURIComponent(webId)}?q=${encodeURIComponent(q)}&low=${low}`;
+    if (startSec > 0.05) url += `&t=${startSec.toFixed(2)}`;
+    if (webUrl) url += `&u=${encodeURIComponent(webUrl)}`;
+    return url;
+  }
+
   function isTrackVideoCandidate(t) {
     if (!t) return false;
     if (t.isVideo || t.mediaType === 'video') return true;
+    if (isWebVideoTrack(t)) return (t.webQuality || 'auto') !== 'audio';
     const fp = t.localPath || t.filePath || t.path || '';
     return Boolean(fp && typeof videoUtils.isVideoPath === 'function' && videoUtils.isVideoPath(fp));
   }
@@ -409,7 +429,7 @@
 
   function extractLocalTrackId(url) {
     const s = String(url || '');
-    const m = /^bc-local:\/\/(?:track|video-transcode)\/([^/?#]+)/i.exec(s);
+    const m = /^bc-local:\/\/(?:track|video-transcode|web-stream)\/([^/?#]+)/i.exec(s);
     return m ? decodeURIComponent(m[1]) : '';
   }
 
@@ -417,7 +437,7 @@
     if (!audio) return false;
     if (audio.videoWidth > 0) return true;
     const tc = getDeckTranscode(audio);
-    if (tc && tc.active) return true;
+    if (tc && tc.active && tc.quality !== 'audio') return true;
     const track = state?.tracks?.[state.currentIndex];
     return Boolean(audio.src && isTrackVideoCandidate(track) && audio.readyState >= 1 && !audio.error);
   }
@@ -484,6 +504,8 @@
     const hasVideo = isActiveVideoElement();
     const playing = isActiveVideoPlaying();
     const tc = getDeckTranscode(audio);
+    const curTrack = state?.tracks?.[state.currentIndex] || null;
+    const isWeb = isWebVideoTrack(curTrack);
     const pauseViz = shouldPauseVizForVideo();
 
     deckA.classList.toggle('active-video', audio === deckA && hasVideo);
@@ -497,14 +519,27 @@
       if (audio && audio.videoWidth > 0 && audio.videoHeight > 0) {
         metaBadge.textContent = `${audio.videoWidth}×${audio.videoHeight}`;
       } else if (hasVideo) {
-        metaBadge.textContent = tc?.active ? 'STREAMING' : 'VIDEO';
+        metaBadge.textContent = isWeb ? 'WEB VIDEO' : (tc?.active ? 'STREAMING' : 'VIDEO');
+      } else if (isWeb && (curTrack?.webQuality === 'audio' || deckPrefs.webVideoQuality === 'audio')) {
+        metaBadge.textContent = 'WEB AUDIO';
       } else {
         metaBadge.textContent = 'IDLE';
       }
     }
 
     const tcBadge = $('video-transcode-badge');
-    if (tcBadge) tcBadge.hidden = !Boolean(tc && tc.active);
+    if (tcBadge) {
+      const showTc = Boolean((tc && tc.active) || isWeb);
+      tcBadge.hidden = !showTc;
+      if (showTc) {
+        tcBadge.textContent = isWeb ? `WEB · ${(curTrack?.webQuality || deckPrefs.webVideoQuality || 'auto').toUpperCase()}` : 'FFMPEG STREAM';
+      }
+    }
+
+    const qSel = $('video-quality-select');
+    if (qSel && deckPrefs.webVideoQuality && qSel.value !== deckPrefs.webVideoQuality) {
+      qSel.value = deckPrefs.webVideoQuality;
+    }
 
     const hasSub = Boolean(activeSubRawVtt);
     const subBadge = $('video-sub-badge');
@@ -647,9 +682,10 @@
   }
 
   async function loadSubtitlesForTrack(track) {
+    const isWeb = isWebVideoTrack(track);
     const fp = track?.localPath || track?.filePath || track?.path || '';
-    const key = track?.id || fp || '';
-    if (!fp || !isTrackVideoCandidate(track) || !bridge?.findSubtitles) {
+    const key = track?.id || fp || track?.webUrl || '';
+    if ((!fp && !isWeb) || !isTrackVideoCandidate(track)) {
       if (activeSubTrackKey) clearActiveSubtitles();
       return;
     }
@@ -661,7 +697,18 @@
     activeSubRawVtt = '';
     activeSubLabel = '';
     try {
-      const res = await bridge.findSubtitles(fp);
+      let res = null;
+      if (isWeb && bridge?.webVideo?.fetchSubtitle) {
+        res = await bridge.webVideo.fetchSubtitle({
+          webId: track.webId || extractLocalTrackId(track.streamUrl),
+          webUrl: track.webUrl || track.pageUrl || '',
+          subtitle: track.webSubtitle || null,
+          quality: track.webQuality || deckPrefs.webVideoQuality || 'auto',
+          lowSpec: lowSpecActive
+        });
+      } else if (fp && bridge?.findSubtitles) {
+        res = await bridge.findSubtitles(fp);
+      }
       if (activeSubTrackKey !== key) return;
       const vttBody = res?.vtt || res?.content || '';
       if (res?.ok && vttBody) {
@@ -794,6 +841,20 @@
     const { dur } = getPlaybackTiming();
     const clamped = Math.max(0, Math.min(dur > 0 ? dur : Infinity, Number(targetSec) || 0));
     const tc = getDeckTranscode(audio);
+    if (tc && tc.active && tc.isWeb && tc.track) {
+      const wasPlaying = !audio.paused;
+      tc.offsetSec = clamped;
+      const nextUrl = buildWebStreamUrl(tc.track, { quality: tc.quality, startSec: clamped });
+      currentLoadedUrl = nextUrl;
+      audio.src = nextUrl;
+      audio.playbackRate = prefs.playbackRate || 1.0;
+      applySubtitlesToDeck(audio);
+      if (wasPlaying) {
+        audio.play().catch(() => {});
+      }
+      updateTimeReadouts();
+      return;
+    }
     if (tc && tc.active && tc.localId) {
       const wasPlaying = !audio.paused;
       tc.offsetSec = clamped;
@@ -4217,7 +4278,11 @@
     state.currentTime = Math.max(0, startTime || 0);
     state.isPlaying = Boolean(autoplay);
     const track = state.tracks[index];
-    const targetUrl = track.streamUrl || '';
+    const isWeb = isWebVideoTrack(track);
+    const webQ = isWeb ? (track.webQuality || deckPrefs.webVideoQuality || 'auto') : '';
+    const targetUrl = isWeb
+      ? buildWebStreamUrl(track, { quality: webQ, startSec: startTime })
+      : (track.streamUrl || '');
     const isVid = isTrackVideoCandidate(track);
     if (!isRetry) {
       videoTranscodeTried.delete(track.id || targetUrl);
@@ -4237,6 +4302,7 @@
     const canPromoteStandby = Boolean(
       !isRetry &&
       !isVid &&
+      !isWeb &&
       startTime === 0 &&
       targetUrl &&
       prebufferedUrl === targetUrl &&
@@ -4267,6 +4333,16 @@
       syncActiveTrackDuration();
     } else if (currentLoadedUrl !== targetUrl || isRetry || getDeckTranscode(audio)?.active) {
       clearDeckTranscode(audio);
+      if (isWeb) {
+        deckTranscodeMap.set(audio, {
+          active: true,
+          isWeb: true,
+          track,
+          quality: webQ,
+          offsetSec: Math.max(0, Number(startTime) || 0),
+          probedDuration: Number(track.duration) > 0 ? Number(track.duration) : 0
+        });
+      }
       currentLoadedUrl = targetUrl;
       delete audio.dataset.xfDone;
       audio.src = targetUrl;
@@ -4275,7 +4351,7 @@
     }
     audio.playbackRate = prefs.playbackRate || 1.0;
 
-    if (startTime > 0) {
+    if (startTime > 0 && !isWeb) {
       const applyStart = () => {
         if (currentLoadedUrl !== targetUrl) return;
         const maxPos = Number.isFinite(audio.duration) && audio.duration > 0 ? Math.max(0, audio.duration - 0.5) : startTime;
@@ -5932,6 +6008,11 @@
   const onMetaOrDuration = (ev) => {
     const track = state?.tracks?.[state.currentIndex];
     if (ev?.type === 'loadedmetadata') {
+      const tc = getDeckTranscode(audio);
+      if (tc && tc.isWeb && tc.active && tc.offsetSec < 0.05 && Number.isFinite(audio.duration) && audio.duration > 0) {
+        // Direct HTTP Range proxy succeeded — allow instant native browser seeking!
+        tc.active = false;
+      }
       if (audio.videoWidth > 0) {
         openVideoStageIfNeeded();
       } else if (track?.isLocal && isTrackVideoCandidate(track) && !getDeckTranscode(audio)?.active) {
@@ -5994,6 +6075,13 @@
       if (triggerVideoTranscodeFallback(track, state?.currentTime || 0)) {
         return;
       }
+    }
+    if (isWebVideoTrack(track)) {
+      showToast(`Web stream failed (code ${code || '?'}): ${track.title || 'Check yt-dlp / URL'}`);
+      saveState(true, false, false);
+      renderTransportAndHero();
+      syncVideoStageUi();
+      return;
     }
     if (track && !track.isLocal && track.releaseUrl && !streamRefreshTried.has(track.id)) {
       streamRefreshTried.add(track.id);
@@ -8833,6 +8921,237 @@
       if (added?.length) queueAndPlayIncomingMedia(added);
       else showToast('No supported audio or video files found in folder');
     };
+
+    // Web Video & YouTube Studio Controller (URL resolver, playlists, YouTube search, quality, yt-dlp installer)
+    let ytDlpInstalled = false;
+    let ytDlpBusy = false;
+
+    const refreshYtDlpBadge = async () => {
+      const btn = $('video-ytdlp-btn');
+      if (!btn || !bridge?.webVideo?.getStatus) return;
+      try {
+        const st = await bridge.webVideo.getStatus();
+        ytDlpInstalled = Boolean(st?.installed);
+        btn.classList.toggle('ready', ytDlpInstalled);
+        btn.classList.toggle('missing', !ytDlpInstalled);
+        btn.textContent = ytDlpInstalled ? 'yt-dlp ✓' : 'Install yt-dlp';
+        btn.title = ytDlpInstalled
+          ? `yt-dlp ready (v${st.version || 'installed'}${st.managed ? ', managed' : ', system'}) — Click to update`
+          : 'yt-dlp not found — Click for one-click install (enables YouTube, playlists & 1,000+ sites)';
+      } catch {
+        btn.textContent = 'yt-dlp';
+      }
+    };
+
+    const installYtDlpFromToolbar = async () => {
+      if (ytDlpBusy || !bridge?.webVideo?.installYtDlp) return;
+      const btn = $('video-ytdlp-btn');
+      ytDlpBusy = true;
+      if (btn) { btn.disabled = true; btn.textContent = 'Installing…'; }
+      showToast('Downloading official yt-dlp binary…', 3500);
+      try {
+        const res = await bridge.webVideo.installYtDlp();
+        if (res?.ok) {
+          showToast(`yt-dlp installed (v${res.version || 'latest'}) — ready for YouTube & web video!`, 3500);
+        } else {
+          showToast(`yt-dlp install failed: ${res?.error || 'Error'}`, 4500);
+        }
+      } finally {
+        ytDlpBusy = false;
+        if (btn) btn.disabled = false;
+        await refreshYtDlpBadge();
+      }
+    };
+
+    bridge?.webVideo?.onInstallProgress?.((info) => {
+      const btn = $('video-ytdlp-btn');
+      if (btn && ytDlpBusy && info?.stage === 'downloading') {
+        btn.textContent = info.percent ? `yt-dlp ${info.percent}%` : 'Installing…';
+      }
+    });
+    window.addEventListener('omnideck:ytdlp-updated', () => refreshYtDlpBadge());
+
+    const focusDedicatedVideoWorkspace = () => {
+      if (window.OmniDeckPanels?.activateWorkspace) {
+        if (!window.OmniDeckPanels.activateWorkspace('video')) {
+          openVideoStageIfNeeded();
+        }
+      } else {
+        openVideoStageIfNeeded();
+      }
+    };
+
+    const openWebUrlInDeck = async (rawUrl, opts = {}) => {
+      const url = String(rawUrl || '').trim();
+      if (!url || !bridge?.webVideo?.resolveUrl) return false;
+      const audioOnly = Boolean(opts.audioOnly) || (deckPrefs.webVideoQuality === 'audio' && !opts.forceVideo);
+      const quality = audioOnly ? 'audio' : (opts.quality || deckPrefs.webVideoQuality || 'auto');
+      if (opts.switchToVideoTab !== false) {
+        focusDedicatedVideoWorkspace();
+      }
+      const inp = $('video-web-input');
+      if (inp && document.activeElement !== inp) inp.value = url;
+      showToast(audioOnly ? 'Resolving web audio stream…' : 'Resolving web video stream…', 3200);
+      const res = await bridge.webVideo.resolveUrl({
+        url,
+        quality,
+        audioOnly,
+        singleOnly: Boolean(opts.singleOnly),
+        lowSpec: lowSpecActive
+      });
+      if (!res?.ok) {
+        if (res?.needsYtDlp) {
+          showToast('yt-dlp not installed — click "Install yt-dlp" in the Video Stage toolbar', 4500);
+          refreshYtDlpBadge();
+        } else {
+          showToast(`Web video failed: ${res?.error || 'Could not resolve URL'}`, 4500);
+        }
+        return false;
+      }
+      const tracks = Array.isArray(res.tracks) ? res.tracks : [];
+      if (!tracks.length) {
+        showToast('No playable video or audio found at that URL');
+        return false;
+      }
+      if (opts.queueOnly) {
+        appendTracks(tracks, false);
+      } else {
+        queueAndPlayIncomingMedia(tracks, { forcePlay: true });
+      }
+      if (res.isPlaylist) {
+        showToast(`Loaded playlist "${res.playlistTitle || 'Web Playlist'}" (${tracks.length} items)`);
+      } else {
+        showToast(`${opts.queueOnly ? 'Queued' : (audioOnly ? 'Streaming audio' : 'Streaming video')}: ${tracks[0].title}`);
+      }
+      return true;
+    };
+
+    const runYouTubeSearch = async (rawQuery) => {
+      const q = String(rawQuery || '').trim();
+      if (!q || !bridge?.webVideo?.search) return;
+      const drawer = $('video-search-drawer');
+      const statusEl = $('video-search-status');
+      const listEl = $('video-search-results');
+      if (drawer) drawer.hidden = false;
+      if (statusEl) statusEl.textContent = `Searching YouTube for "${q}"…`;
+      if (listEl) listEl.innerHTML = '<div style="padding:10px;opacity:0.7;font-size:11px;">Searching…</div>';
+
+      const res = await bridge.webVideo.search({ query: q, limit: 12 });
+      if (!res?.ok) {
+        if (statusEl) statusEl.textContent = res?.needsYtDlp ? 'yt-dlp required for Search' : 'Search error';
+        if (listEl) {
+          listEl.innerHTML = `<div style="padding:8px;font-size:11px;color:#fbbf24;">${escapeHtml(res?.error || 'YouTube search failed.')}</div>`;
+        }
+        if (res?.needsYtDlp) refreshYtDlpBadge();
+        return;
+      }
+      const items = Array.isArray(res.items) ? res.items : [];
+      if (statusEl) statusEl.textContent = `YouTube Search: ${items.length} result${items.length === 1 ? '' : 's'} for "${q}"`;
+      if (!listEl) return;
+      if (!items.length) {
+        listEl.innerHTML = '<div style="padding:8px;opacity:0.7;font-size:11px;">No videos found.</div>';
+        return;
+      }
+      listEl.innerHTML = items.map((item, idx) => `
+        <div class="vsearch-row" data-vs-idx="${idx}">
+          <img class="vsearch-thumb" src="${escapeHtml(item.thumbnail || '')}" alt="" loading="lazy" />
+          <div class="vsearch-meta">
+            <div class="vsearch-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
+            <div class="vsearch-sub">${escapeHtml(item.artist || 'YouTube')}${item.duration ? ` · ${formatTime(item.duration)}` : ''}</div>
+          </div>
+          <div class="vsearch-acts">
+            <button class="mini-pill active" data-vs-act="play" type="button" title="Play video through full EQ &amp; DSP">▶</button>
+            <button class="mini-pill" data-vs-act="audio" type="button" title="Stream audio-only (Opus)">♪</button>
+            <button class="mini-pill" data-vs-act="queue" type="button" title="Add to Queue">+</button>
+          </div>
+        </div>
+      `).join('');
+      listEl.querySelectorAll('.vsearch-row').forEach((row) => {
+        const idx = Number(row.dataset.vsIdx);
+        const item = items[idx];
+        if (!item) return;
+        row.querySelector('[data-vs-act="play"]')?.addEventListener('click', () => {
+          if (drawer) drawer.hidden = true;
+          openWebUrlInDeck(item.webpageUrl, { forceVideo: true, singleOnly: true });
+        });
+        row.querySelector('[data-vs-act="audio"]')?.addEventListener('click', () => {
+          if (drawer) drawer.hidden = true;
+          openWebUrlInDeck(item.webpageUrl, { audioOnly: true, singleOnly: true, switchToVideoTab: false });
+        });
+        row.querySelector('[data-vs-act="queue"]')?.addEventListener('click', () => {
+          openWebUrlInDeck(item.webpageUrl, { queueOnly: true, singleOnly: true, switchToVideoTab: false });
+        });
+      });
+    };
+
+    const submitWebBarInput = (opts = {}) => {
+      const val = String($('video-web-input')?.value || '').trim();
+      if (!val) {
+        $('video-web-input')?.focus();
+        return;
+      }
+      const looksLikeUrl = /^https?:\/\//i.test(val) || (/^[a-z0-9-]+(\.[a-z0-9-]+)+\//i.test(val) && !/\s/.test(val));
+      if (opts.forceSearch || !looksLikeUrl) {
+        runYouTubeSearch(val);
+      } else {
+        const fullUrl = /^https?:\/\//i.test(val) ? val : `https://${val}`;
+        openWebUrlInDeck(fullUrl, { audioOnly: Boolean(opts.audioOnly), switchToVideoTab: true });
+      }
+    };
+
+    $('video-ytdlp-btn')?.addEventListener('click', installYtDlpFromToolbar);
+    $('video-web-play-btn')?.addEventListener('click', () => submitWebBarInput({}));
+    $('video-web-audio-btn')?.addEventListener('click', () => submitWebBarInput({ audioOnly: true }));
+    $('video-web-search-btn')?.addEventListener('click', () => submitWebBarInput({ forceSearch: true }));
+    $('video-web-browse-btn')?.addEventListener('click', () => {
+      window.OmniDeckPanels?.activateWorkspace?.('bandcamp');
+    });
+    $('video-search-close-btn')?.addEventListener('click', () => {
+      const d = $('video-search-drawer');
+      if (d) d.hidden = true;
+    });
+    $('video-web-input')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitWebBarInput({});
+      } else if (e.key === 'Escape') {
+        const d = $('video-search-drawer');
+        if (d) d.hidden = true;
+        e.currentTarget.blur();
+      }
+    });
+
+    $('video-quality-select')?.addEventListener('change', (e) => {
+      const nextQ = String(e.target.value || 'auto');
+      deckPrefs.webVideoQuality = nextQ;
+      bridge.saveDeckPrefs({ webVideoQuality: nextQ });
+      const curTrack = state?.tracks?.[state.currentIndex];
+      if (isWebVideoTrack(curTrack)) {
+        const pos = getPlaybackTiming().cur || 0;
+        const wasPlaying = !audio.paused;
+        curTrack.webQuality = nextQ;
+        curTrack.isVideo = nextQ !== 'audio';
+        curTrack.mediaType = nextQ === 'audio' ? 'audio' : 'video';
+        curTrack.format = nextQ === 'audio' ? 'OPUS' : 'WEB';
+        curTrack.streamUrl = buildWebStreamUrl(curTrack, { quality: nextQ, startSec: pos });
+        loadTrack(state.currentIndex, wasPlaying, pos, true);
+        showToast(`Switched web stream quality to ${nextQ.toUpperCase()}`);
+      } else {
+        showToast(`Default web video quality: ${nextQ.toUpperCase()}`);
+      }
+    });
+
+    window.addEventListener('omnideck:send-web-url', (ev) => {
+      const detail = ev?.detail || {};
+      if (!detail.url) return;
+      openWebUrlInDeck(detail.url, {
+        audioOnly: Boolean(detail.audioOnly),
+        switchToVideoTab: detail.switchToVideoTab !== false
+      });
+    });
+
+    refreshYtDlpBadge();
+
     $('queue-lock-btn')?.addEventListener('click', () => {
       queueLocked = !queueLocked;
       localStorage.setItem(QUEUE_LOCK_KEY, queueLocked ? '1' : '0');
@@ -8861,6 +9180,10 @@
     syncQueueGuardUi();
     $('add-files-btn').addEventListener('click', pickLocal);
     $('add-folder-btn').addEventListener('click', pickFolder);
+    $('add-web-url-btn')?.addEventListener('click', () => {
+      focusDedicatedVideoWorkspace();
+      setTimeout(() => { $('video-web-input')?.focus(); $('video-web-input')?.select?.(); }, 80);
+    });
     $('empty-files-btn').addEventListener('click', pickLocal);
     $('empty-folder-btn').addEventListener('click', pickFolder);
     $('empty-browse-btn').addEventListener('click', () => bridge.showBrowser());
@@ -9030,6 +9353,17 @@
       e.preventDefault();
       const paths = extractDroppedPaths(e.dataTransfer);
       if (!paths.length) {
+        let webLink = '';
+        for (const mime of ['text/uri-list', 'text/plain']) {
+          let raw = '';
+          try { raw = e.dataTransfer?.getData?.(mime) || ''; } catch {}
+          const line = raw.split(/\r?\n/).map((l) => l.trim()).find((l) => /^https?:\/\//i.test(l));
+          if (line) { webLink = line; break; }
+        }
+        if (webLink) {
+          openWebUrlInDeck(webLink, { switchToVideoTab: true });
+          return;
+        }
         showToast('Could not read dropped file path — try + Add Media Files…');
         return;
       }

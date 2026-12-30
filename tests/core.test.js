@@ -1414,4 +1414,138 @@ test('video support: schema, library indexing, transcode fallback, Video Stage U
   assert.ok(mdJs.includes('shouldPauseVizForVideo') && mdJs.includes('omnideck:video-state'), 'milkdrop-studio must auto-pause during video playback');
 });
 
+test('web-video-engine: URL classification, format selection (VP9+Opus remux / audio-only / low-spec / direct), subtitles, and platform assets', () => {
+  const wve = require('../web-video-engine');
+
+  assert.equal(wve.isHttpUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), true);
+  assert.equal(wve.isHttpUrl('file:///tmp/a.mp4'), false);
+  assert.equal(wve.isDirectMediaUrl('https://cdn.example.com/clip.mp4?token=1'), true);
+  assert.equal(wve.isDirectMediaUrl('https://www.youtube.com/watch?v=abc'), false);
+  assert.equal(wve.isStreamManifestUrl('https://cdn.example.com/live/index.m3u8'), true);
+  assert.equal(wve.isKnownWebVideoUrl('https://youtu.be/abc123'), true);
+  assert.equal(wve.isKnownWebVideoUrl('https://vimeo.com/12345'), true);
+
+  assert.equal(wve.normalizeNavInput('youtube.com'), 'https://youtube.com');
+  assert.equal(wve.normalizeNavInput('https://vimeo.com/watch'), 'https://vimeo.com/watch');
+  assert.ok(wve.normalizeNavInput('boards of canada live').startsWith('https://www.youtube.com/results?search_query='));
+
+  assert.equal(wve.getYtDlpDownloadAssetName('win32', 'x64'), 'yt-dlp.exe');
+  assert.equal(wve.getYtDlpDownloadAssetName('darwin', 'arm64'), 'yt-dlp_macos');
+  assert.equal(wve.getYtDlpDownloadAssetName('linux', 'x64'), 'yt-dlp_linux');
+  assert.equal(wve.getYtDlpDownloadAssetName('linux', 'arm64'), 'yt-dlp_linux_aarch64');
+
+  // Subtitle preference: manual en VTT beats auto captions
+  const sub = wve.pickBestSubtitleEntry({
+    subtitles: { en: [{ ext: 'vtt', url: 'https://sub.example/en.vtt' }] },
+    automatic_captions: { en: [{ ext: 'vtt', url: 'https://sub.example/auto.vtt' }] }
+  });
+  assert.equal(sub.url, 'https://sub.example/en.vtt');
+  assert.equal(sub.label, 'en');
+
+  // Format selection: YouTube VP9 1080p + Opus -> near-zero-CPU ffmpeg-remux-webm
+  const fakeYtInfo = {
+    formats: [
+      { url: 'https://v.example/360.mp4', ext: 'mp4', vcodec: 'avc1', acodec: 'mp4a', height: 360, protocol: 'https' },
+      { url: 'https://v.example/480.webm', ext: 'webm', vcodec: 'vp9', acodec: 'none', height: 480, tbr: 800, protocol: 'https' },
+      { url: 'https://v.example/1080.webm', ext: 'webm', vcodec: 'vp9', acodec: 'none', height: 1080, tbr: 3200, protocol: 'https' },
+      { url: 'https://a.example/opus.webm', ext: 'webm', vcodec: 'none', acodec: 'opus', abr: 160, protocol: 'https' }
+    ]
+  };
+  const remux1080 = wve.selectPlayableFormats(fakeYtInfo, '1080p', false);
+  assert.equal(remux1080.mode, 'ffmpeg-remux-webm');
+  assert.equal(remux1080.height, 1080);
+  assert.equal(remux1080.canRemuxWebm, true);
+
+  // Auto + lowSpec caps to 480p
+  const lowAuto = wve.selectPlayableFormats(fakeYtInfo, 'auto', true);
+  assert.equal(lowAuto.height, 480);
+  assert.equal(lowAuto.mode, 'ffmpeg-remux-webm');
+
+  // Audio-Only selects direct-proxy Opus stream
+  const audOnly = wve.selectPlayableFormats(fakeYtInfo, 'audio', false);
+  assert.equal(audOnly.mode, 'direct-proxy');
+  assert.equal(audOnly.audioUrl, 'https://a.example/opus.webm');
+
+  // Track builders
+  const tr = wve.buildWebTrackFromEntry({
+    webpage_url: 'https://www.youtube.com/watch?v=test123',
+    title: 'Live Studio Session',
+    uploader: 'Studio Artist',
+    duration: 245,
+    thumbnail: 'https://img.example/thumb.jpg'
+  }, { quality: '720p' });
+  assert.equal(tr.isWebVideo, true);
+  assert.equal(tr.isVideo, true);
+  assert.equal(tr.webQuality, '720p');
+  assert.ok(tr.streamUrl.startsWith('bc-local://web-stream/'));
+
+  const directTr = wve.buildDirectUrlTrack('https://cdn.example/demo_clip.mp4');
+  assert.equal(directTr.isWebVideo, true);
+  assert.equal(directTr.isDirectWebUrl, true);
+  assert.equal(directTr.format, 'MP4');
+});
+
+test('web video & hybrid browser invariants: schema, main proxy, preload, Video workspace, Web / BC tab, UI, and windowsHide', () => {
+  const { DEFAULT_DECK_PREFS, applyDeckPrefsPatch } = require('../deck-prefs-schema');
+  assert.equal(DEFAULT_DECK_PREFS.webVideoQuality, 'auto');
+  assert.equal(applyDeckPrefsPatch({ ...DEFAULT_DECK_PREFS }, { webVideoQuality: 'audio' }).webVideoQuality, 'audio');
+  assert.equal(applyDeckPrefsPatch({ ...DEFAULT_DECK_PREFS }, { webVideoQuality: 'invalid' }).webVideoQuality, 'auto');
+
+  const wveCode = fs.readFileSync(path.join(ROOT, 'web-video-engine.js'), 'utf8');
+  assert.ok(wveCode.includes('windowsHide: true'), 'web-video-engine.js spawn calls must include windowsHide: true');
+
+  const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  for (const token of [
+    "require('./web-video-engine')",
+    "parsed.hostname === 'web-stream'",
+    "ipcMain.handle('deck:bc-view-pause-media'",
+    "ipcMain.handle('deck:bc-view-get-url'",
+    "ipcMain.handle('deck:web-ytdlp-status'",
+    "ipcMain.handle('deck:web-ytdlp-install'",
+    "ipcMain.handle('deck:web-resolve-url'",
+    "ipcMain.handle('deck:web-search'",
+    "ipcMain.handle('deck:web-fetch-subtitle'"
+  ]) {
+    assert.ok(mainJs.includes(token), `main.js must include ${token}`);
+  }
+
+  const wsJs = fs.readFileSync(path.join(ROOT, 'workspace-layout.js'), 'utf8');
+  for (const token of [
+    "id: 'video'",
+    "name: 'Web / BC'",
+    'activateWorkspace',
+    'omnideck:send-web-url',
+    'Send to Video'
+  ]) {
+    assert.ok(wsJs.includes(token), `workspace-layout.js must include ${token}`);
+  }
+
+  const deckHtml = fs.readFileSync(path.join(ROOT, 'deck.html'), 'utf8');
+  for (const token of [
+    'id="video-quality-select"',
+    'id="video-ytdlp-btn"',
+    'id="video-web-input"',
+    'id="video-search-drawer"',
+    'id="add-web-url-btn"'
+  ]) {
+    assert.ok(deckHtml.includes(token), `deck.html must include ${token}`);
+  }
+
+  const deckJs = fs.readFileSync(path.join(ROOT, 'deck.js'), 'utf8');
+  for (const token of [
+    'function isWebVideoTrack(',
+    'function buildWebStreamUrl(',
+    'openWebUrlInDeck',
+    'runYouTubeSearch',
+    'omnideck:send-web-url',
+    'video-quality-select'
+  ]) {
+    assert.ok(deckJs.includes(token), `deck.js must include ${token}`);
+  }
+
+  const prefsJs = fs.readFileSync(path.join(ROOT, 'prefs-ui.js'), 'utf8');
+  assert.ok(prefsJs.includes('id="p-ytdlp-install-btn"'), 'prefs-ui.js must expose #p-ytdlp-install-btn');
+});
+
+
 

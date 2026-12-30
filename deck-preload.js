@@ -203,10 +203,12 @@ contextBridge.exposeInMainWorld('deckBridge', {
     return () => ipcRenderer.removeListener('deck:lyrics-seek', handler);
   },
 
-  // Embedded Bandcamp Tab (WebContentsView)
+  // Embedded Hybrid Web / Bandcamp Tab (WebContentsView)
   bandcampView: {
     setBounds: (opts) => ipcRenderer.invoke('deck:bc-view-set-bounds', opts),
     nav: (opts) => ipcRenderer.invoke('deck:bc-view-nav', opts),
+    pauseMedia: () => ipcRenderer.invoke('deck:bc-view-pause-media'),
+    getCurrentUrl: () => ipcRenderer.invoke('deck:bc-view-get-url'),
     popOut: () => ipcRenderer.invoke('deck:bc-view-popout'),
     onActivate: (cb) => {
       const handler = () => cb();
@@ -217,6 +219,20 @@ contextBridge.exposeInMainWorld('deckBridge', {
       const handler = (_e, st) => cb(st);
       ipcRenderer.on('deck:bc-view-state', handler);
       return () => ipcRenderer.removeListener('deck:bc-view-state', handler);
+    }
+  },
+
+  // Web Video & YouTube Engine (yt-dlp + Direct URLs + Subtitles)
+  webVideo: {
+    getStatus: () => ipcRenderer.invoke('deck:web-ytdlp-status'),
+    installYtDlp: () => ipcRenderer.invoke('deck:web-ytdlp-install'),
+    resolveUrl: (opts) => ipcRenderer.invoke('deck:web-resolve-url', opts),
+    search: (opts) => ipcRenderer.invoke('deck:web-search', opts),
+    fetchSubtitle: (opts) => ipcRenderer.invoke('deck:web-fetch-subtitle', opts),
+    onInstallProgress: (cb) => {
+      const handler = (_e, info) => cb(info);
+      ipcRenderer.on('deck:web-ytdlp-progress', handler);
+      return () => ipcRenderer.removeListener('deck:web-ytdlp-progress', handler);
     }
   },
 

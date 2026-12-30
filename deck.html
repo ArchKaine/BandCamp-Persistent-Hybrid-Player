@@ -336,6 +336,14 @@
                 <span class="video-badge sub-on" id="video-sub-badge" hidden></span>
               </div>
               <div class="video-tb-right">
+                <select class="compact-select" id="video-quality-select" title="Web video stream quality (Audio Only streams pure Opus through EQ &amp; DSP)">
+                  <option value="auto">Auto</option>
+                  <option value="1080p">1080p</option>
+                  <option value="720p">720p</option>
+                  <option value="480p">480p</option>
+                  <option value="audio">Audio Only</option>
+                </select>
+                <button class="mini-pill" id="video-ytdlp-btn" type="button" title="Check or install yt-dlp for YouTube &amp; 1,000+ web video sites">yt-dlp…</button>
                 <button class="mini-pill" id="video-aspect-btn" type="button" title="Toggle video framing (Fit / Fill)">Fit</button>
                 <button class="mini-pill" id="video-cc-btn" type="button" title="Toggle subtitles (CC)" disabled>CC</button>
                 <button class="mini-pill" id="video-sub-load-btn" type="button" title="Load external .srt or .vtt subtitle file">+ Sub</button>
@@ -344,11 +352,25 @@
                 <button class="mini-pill" id="video-close-btn" type="button" title="Close Video Stage">✕</button>
               </div>
             </div>
+            <div class="video-web-bar" id="video-web-bar">
+              <input type="text" class="video-web-input" id="video-web-input" placeholder="Paste YouTube / web video / playlist URL — or type to search YouTube…" autocomplete="off" />
+              <button class="mini-pill active" id="video-web-play-btn" type="button" title="Play URL or search YouTube">▶ Go</button>
+              <button class="mini-pill" id="video-web-audio-btn" type="button" title="Play URL audio-only (Opus) through EQ &amp; DSP">♪ Audio</button>
+              <button class="mini-pill" id="video-web-search-btn" type="button" title="Search YouTube via yt-dlp">🔍 Search</button>
+              <button class="mini-pill" id="video-web-browse-btn" type="button" title="Open Hybrid Web / Bandcamp browser tab">🌐 Web Tab</button>
+            </div>
+            <div class="video-search-drawer" id="video-search-drawer" hidden>
+              <div class="video-search-head">
+                <span class="mono" id="video-search-status">YouTube Search</span>
+                <button class="mini-pill" id="video-search-close-btn" type="button" title="Hide search results">✕</button>
+              </div>
+              <div class="video-search-results" id="video-search-results"></div>
+            </div>
             <div class="video-stage" id="video-stage-slot">
               <div class="video-stage-inner" id="video-stage-inner"></div>
               <div class="video-empty" id="video-empty">
                 <div>No video playing</div>
-                <div class="video-empty-sub">Play or drop local video files (.mp4, .mkv, .webm, .mov, .avi) — audio routes through full EQ &amp; DSP</div>
+                <div class="video-empty-sub">Drop local videos (.mp4, .mkv, .webm, .mov), paste a YouTube / web URL above, or click ▶ Send to Video from the Web / BC tab</div>
               </div>
             </div>
           </section>
@@ -434,6 +456,7 @@
     <div class="popover compact-pop" id="add-popover" hidden>
       <button class="pop-menu-item" id="add-files-btn" title="Add local audio or video files (MP3, FLAC, OGG, WAV, M4A, MP4, MKV, WebM, MOV)">+ Add Media Files…</button>
       <button class="pop-menu-item" id="add-folder-btn" title="Add an entire music or media folder (recursive)">+ Add Media Folder…</button>
+      <button class="pop-menu-item" id="add-web-url-btn" title="Open YouTube, Vimeo, Twitch, playlist, or direct media URL in the Video tab">🌐 Open Web Video / URL…</button>
     </div>
     <div class="popover compact-pop" id="m3u-popover" hidden>
       <button class="pop-menu-item" id="m3u-import-btn">Import M3U / M3U8…</button>

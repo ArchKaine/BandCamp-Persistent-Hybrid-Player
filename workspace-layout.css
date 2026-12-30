@@ -747,6 +747,7 @@ body.ws-bsp-active .ws-root {
   background: rgba(255, 255, 255, 0.03);
   border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
   flex-shrink: 0;
+  flex-wrap: wrap;
 }
 .ws-bc-btn {
   padding: 3px 8px;
@@ -762,18 +763,32 @@ body.ws-bsp-active .ws-root {
   border-color: var(--accent, #38bdf8);
   background: rgba(56, 189, 248, 0.14);
 }
-.ws-bc-url {
-  flex: 1 1 auto;
-  min-width: 0;
+.ws-bc-btn.accent {
+  background: var(--accent-tint, rgba(29, 160, 195, 0.22));
+  border-color: var(--accent-border, rgba(29, 160, 195, 0.55));
+  color: var(--accent, #38bdf8);
+  font-weight: 700;
+}
+.ws-bc-btn.accent:hover {
+  background: var(--accent, #1da0c3);
+  color: var(--accent-fg, #091015);
+}
+.ws-bc-url,
+.ws-bc-url-input {
+  flex: 1 1 200px;
+  min-width: 120px;
   padding: 3px 8px;
   border-radius: 5px;
-  background: rgba(0, 0, 0, 0.28);
-  color: var(--text-muted, #94a3b8);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: rgba(0, 0, 0, 0.34);
+  color: var(--text, #e2e8f0);
   font-size: 11px;
   font-family: var(--font-mono, monospace);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  outline: none;
+}
+.ws-bc-url-input:focus {
+  border-color: var(--accent, #38bdf8);
+  background: rgba(0, 0, 0, 0.5);
 }
 .ws-bc-host {
   flex: 1 1 auto;
