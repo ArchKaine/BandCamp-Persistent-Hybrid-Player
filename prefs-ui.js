@@ -908,7 +908,18 @@
           </div>
         </div>
         <div class="prefs-section">
-          <div class="prefs-section-title">Desktop Integration</div>
+          <div class="prefs-section-title">Desktop Integration &amp; Launcher</div>
+          <div class="prefs-hint" id="p-launcher-status" style="margin-bottom:6px;">Checking app launcher &amp; protocol status…</div>
+          <div class="prefs-row" style="gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+            <button class="lib-btn" id="p-launcher-install">Register App Launcher</button>
+            <button class="lib-btn" id="p-launcher-remove" hidden>Remove Launcher</button>
+            <button class="lib-btn" id="p-launcher-proto">Register omnideck://</button>
+          </div>
+          <div class="prefs-hint" id="p-inotify-status" hidden style="margin-bottom:6px;"></div>
+          <label class="prefs-check">
+            <input type="checkbox" id="p-login-item" />
+            <span>Start OmniDeck Studio automatically at login</span>
+          </label>
           <label class="prefs-check">
             <input type="checkbox" id="p-sleep" ${desktopSettings[sleepKey] ? 'checked' : ''} />
             <span>Prevent system sleep while playing</span>
@@ -1122,6 +1133,70 @@
       bindToggle('#p-sleep', sleepKey);
       bindToggle('#p-notif', notifKey);
       bindToggle('#p-shortcuts', scKey);
+
+      const refreshLauncherStatus = async () => {
+        const stEl = pane.querySelector('#p-launcher-status');
+        const btnInst = pane.querySelector('#p-launcher-install');
+        const btnRem = pane.querySelector('#p-launcher-remove');
+        const btnProto = pane.querySelector('#p-launcher-proto');
+        const cbLogin = pane.querySelector('#p-login-item');
+        const inotifyEl = pane.querySelector('#p-inotify-status');
+        if (!stEl || !bridge?.launcher?.getStatus) return;
+        try {
+          const st = await bridge.launcher.getStatus();
+          if (!st?.ok) {
+            stEl.textContent = 'Launcher status unavailable.';
+            return;
+          }
+          const parts = [];
+          parts.push(`Mode: ${st.mode || st.platform}`);
+          parts.push(st.installed ? (st.stale ? 'Launcher: Outdated path (click Update)' : 'Launcher: Installed') : 'Launcher: Not registered');
+          if (st.hasMimeTypes) parts.push('Open With: Enabled');
+          parts.push(`${st.protocolScheme || 'omnideck'}://: ${st.protocolRegistered ? 'Registered' : 'Not registered'}`);
+          stEl.textContent = parts.join(' · ');
+          if (btnInst) {
+            btnInst.textContent = st.installed ? 'Update App Launcher' : 'Register App Launcher';
+            btnInst.disabled = false;
+          }
+          if (btnRem) btnRem.hidden = !st.installed || !st.canInstall;
+          if (btnProto) btnProto.textContent = st.protocolRegistered ? `Re-register ${st.protocolScheme}://` : `Register ${st.protocolScheme}://`;
+          if (cbLogin) cbLogin.checked = Boolean(st.openAtLogin);
+          if (inotifyEl && st.inotify) {
+            inotifyEl.hidden = false;
+            const n = st.inotify;
+            if (n.lowInstances) {
+              inotifyEl.innerHTML = `⚠️ Linux inotify instances: <b>${n.maxUserInstances}</b> (low — large music libraries may hit EMFILE). Raise via: <code>${esc(n.tip)}</code>`;
+            } else {
+              inotifyEl.textContent = `Linux inotify: ${n.maxUserInstances ?? '?'} instances · ${n.maxUserWatches ?? '?'} watches (healthy)`;
+            }
+          }
+        } catch {
+          stEl.textContent = 'Could not read launcher status.';
+        }
+      };
+      refreshLauncherStatus();
+      pane.querySelector('#p-launcher-install')?.addEventListener('click', async () => {
+        const res = await bridge.launcher?.install?.({ includeMimeTypes: true });
+        await refreshLauncherStatus();
+        setStatus(res?.ok ? (res.message || 'App launcher registered.') : `Launcher failed: ${res?.error || 'error'}`);
+      });
+      pane.querySelector('#p-launcher-remove')?.addEventListener('click', async () => {
+        const res = await bridge.launcher?.remove?.();
+        await refreshLauncherStatus();
+        setStatus(res?.ok ? (res.message || 'App launcher removed.') : `Remove failed: ${res?.error || 'error'}`);
+      });
+      pane.querySelector('#p-launcher-proto')?.addEventListener('click', async () => {
+        const res = await bridge.launcher?.registerProtocol?.();
+        await refreshLauncherStatus();
+        setStatus(res?.ok ? 'omnideck:// protocol registered.' : 'Could not register protocol handler.');
+      });
+      pane.querySelector('#p-login-item')?.addEventListener('change', async (e) => {
+        const res = await bridge.launcher?.setLoginItem?.(Boolean(e.target.checked));
+        await refreshLauncherStatus();
+        setStatus(res?.ok
+          ? (res.openAtLogin ? 'OmniDeck Studio will launch at login.' : 'Launch at login disabled.')
+          : `Login item failed: ${res?.error || 'unsupported'}`);
+      });
       pane.querySelector('#p-check-app-upd')?.addEventListener('click', async () => {
         setStatus('Checking GitHub Releases for app updates…');
         if (bridge.checkAppUpdate) {

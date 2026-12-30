@@ -1508,7 +1508,12 @@ test('web video & hybrid browser invariants: schema, main proxy, preload, Video 
   const wveCode = fs.readFileSync(path.join(ROOT, 'web-video-engine.js'), 'utf8');
   assert.ok(wveCode.includes('windowsHide: true'), 'web-video-engine.js spawn calls must include windowsHide: true');
 
-  const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  const mainJs = [
+    fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8'),
+    fs.readFileSync(path.join(ROOT, 'main', 'web-stream-protocol.js'), 'utf8'),
+    fs.readFileSync(path.join(ROOT, 'main', 'bandcamp-view.js'), 'utf8'),
+    fs.readFileSync(path.join(ROOT, 'main', 'adblock-extensions.js'), 'utf8')
+  ].join('\n');
   for (const token of [
     "require('./web-video-engine')",
     "parsed.hostname === 'web-stream'",
@@ -1524,7 +1529,7 @@ test('web video & hybrid browser invariants: schema, main proxy, preload, Video 
     "ipcMain.handle('deck:web-fetch-subtitle'",
     'deck:web-auto-send'
   ]) {
-    assert.ok(mainJs.includes(token), `main.js must include ${token}`);
+    assert.ok(mainJs.includes(token), `main process must include ${token}`);
   }
 
   const wsJs = fs.readFileSync(path.join(ROOT, 'workspace-layout.js'), 'utf8');
@@ -1648,7 +1653,13 @@ test('Video OSD, A/V sync DelayNode, SponsorBlock, AdBlock & Chrome Extension Lo
   assert.equal(patched.adBlockEnabled, false);
   assert.equal(patched.videoAudioDelayMs, 500);
 
-  const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  const mainEntry = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  const mainJs = [
+    mainEntry,
+    fs.readFileSync(path.join(ROOT, 'main', 'web-stream-protocol.js'), 'utf8'),
+    fs.readFileSync(path.join(ROOT, 'main', 'bandcamp-view.js'), 'utf8'),
+    fs.readFileSync(path.join(ROOT, 'main', 'adblock-extensions.js'), 'utf8')
+  ].join('\n');
   for (const token of [
     '-avoid_negative_ts',
     'ffmpeg-remux-video-transcode-audio',
@@ -1663,7 +1674,7 @@ test('Video OSD, A/V sync DelayNode, SponsorBlock, AdBlock & Chrome Extension Lo
     "ipcMain.handle('deck:ext-remove'",
     'browserExtensionDirs'
   ]) {
-    assert.ok(mainJs.includes(token), `main.js must include ${token}`);
+    assert.ok(mainJs.includes(token), `main process must include ${token}`);
   }
 
   const preloadJs = fs.readFileSync(path.join(ROOT, 'deck-preload.js'), 'utf8');
@@ -1710,21 +1721,19 @@ test('Video OSD, A/V sync DelayNode, SponsorBlock, AdBlock & Chrome Extension Lo
   }
   assert.ok(!/\beqEnabled\b/.test(deckJs), 'deck.js must not reference undeclared eqEnabled (use eqState.enabled)');
 
-  // Scope regression guard: startup helpers called from app.whenReady()/installSessionAdBlocker()
-  // must be defined at top-level module scope, NOT trapped inside function registerIpc()
-  const regStart = mainJs.indexOf('function registerIpc()');
-  const trayStart = mainJs.indexOf('\nfunction createTray()');
+  // Scope regression guard: startup managers must live at top-level module scope in main.js,
+  // NOT trapped inside function registerIpc()
+  const regStart = mainEntry.indexOf('function registerIpc()');
+  const trayStart = mainEntry.indexOf('\nfunction createTray()');
   assert.ok(regStart > 0 && trayStart > regStart, 'main.js must contain registerIpc() before createTray()');
-  const regBody = mainJs.slice(regStart, trayStart);
+  const regBody = mainEntry.slice(regStart, trayStart);
   for (const topLevelDecl of [
-    'let adBlockEnabled =',
-    'function scheduleAdBlockStatsBroadcast(',
-    'const loadedBrowserExtensions =',
-    'async function loadSavedBrowserExtensions(',
-    'function listBrowserExtensions('
+    'const adblockExtensionsManager =',
+    'const bandcampViewManager =',
+    'const launcherManager ='
   ]) {
     assert.ok(!regBody.includes(topLevelDecl), `${topLevelDecl} must NOT be declared inside registerIpc()`);
-    assert.ok(mainJs.includes(topLevelDecl), `main.js must declare ${topLevelDecl} at top-level module scope`);
+    assert.ok(mainEntry.includes(topLevelDecl), `main.js must declare ${topLevelDecl} at top-level module scope`);
   }
 
   const prefsJs = fs.readFileSync(path.join(ROOT, 'prefs-ui.js'), 'utf8');
@@ -1778,6 +1787,88 @@ test('Phase 1 safety net: Linux inotify guard, ESLint no-undef config, and Elect
   assert.ok(eslintCfg.includes("'no-undef': 'error'"), 'eslint.config.js must enforce no-undef');
   assert.ok(eslintCfg.includes("'no-redeclare': 'error'"), 'eslint.config.js must enforce no-redeclare');
 });
+
+test('Phase 2 modularization: main/ launcher-manager, packaging, windowsHide, preload & UI', () => {
+  const lm = require('../main/launcher-manager');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnideck-launcher-test-'));
+  try {
+    // 1. resolveLaunchTarget: AppImage, portable Windows, packaged, and dev modes
+    const appImg = path.join(tmpDir, 'OmniDeck.AppImage');
+    fs.writeFileSync(appImg, '');
+    const appImgTarget = lm.resolveLaunchTarget({
+      platform: 'linux',
+      env: { APPIMAGE: appImg },
+      execPath: '/usr/bin/electron',
+      appPath: tmpDir
+    });
+    assert.equal(appImgTarget.mode, 'appimage');
+    assert.equal(appImgTarget.target, appImg);
+
+    const winPort = path.join(tmpDir, 'OmniDeck-portable.exe');
+    fs.writeFileSync(winPort, '');
+    const winTarget = lm.resolveLaunchTarget({
+      platform: 'win32',
+      env: { PORTABLE_EXECUTABLE_FILE: winPort },
+      execPath: 'C:\\Temp\\electron.exe',
+      appPath: tmpDir
+    });
+    assert.equal(winTarget.mode, 'portable');
+    assert.equal(winTarget.target, winPort);
+
+    const devTarget = lm.resolveLaunchTarget({
+      platform: 'linux',
+      env: {},
+      isPackaged: false,
+      execPath: '/repo/node_modules/.bin/electron',
+      appPath: '/repo'
+    });
+    assert.equal(devTarget.mode, 'dev');
+    assert.deepEqual(devTarget.args, ['/repo']);
+
+    // 2. buildLinuxDesktopEntry includes %U, MimeType, omnideck scheme, and actions
+    const desktop = lm.buildLinuxDesktopEntry({
+      execLine: devTarget.execLine,
+      workDir: '/repo',
+      includeMimeTypes: true
+    });
+    assert.ok(desktop.includes('Type=Application'));
+    assert.ok(desktop.includes('Name=OmniDeck Studio'));
+    assert.ok(desktop.includes('%U'));
+    assert.ok(desktop.includes('MimeType='));
+    assert.ok(desktop.includes('x-scheme-handler/omnideck'));
+    assert.ok(desktop.includes('[Desktop Action ForceX11]'));
+    assert.ok(desktop.includes('[Desktop Action LowSpec]'));
+
+    // 3. getLauncherPaths across Linux & Windows
+    const lp = lm.getLauncherPaths({ platform: 'linux', homeDir: '/home/u', env: { XDG_DATA_HOME: '/data' } });
+    assert.equal(lp.desktopFile, '/data/applications/io.github.archkaine.BandcampPlayer.desktop');
+    const wp = lm.getLauncherPaths({ platform: 'win32', homeDir: 'C:\\Users\\u', env: { APPDATA: 'C:\\Users\\u\\AppData\\Roaming' } });
+    assert.ok(wp.startMenuShortcut.endsWith('OmniDeck Studio.lnk'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 4. Packaging & windowsHide invariants across main/ modules
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.ok(pkg.build.files.includes('main/**/*'), 'package.json build.files must include main/**/*');
+  for (const mod of ['adblock-extensions.js', 'web-stream-protocol.js', 'bandcamp-view.js', 'launcher-manager.js']) {
+    const src = fs.readFileSync(path.join(ROOT, 'main', mod), 'utf8');
+    if (/\bspawn(?:Sync)?\(/.test(src)) {
+      assert.ok(src.includes('windowsHide: true'), `main/${mod} spawn calls must include windowsHide: true`);
+    }
+  }
+
+  // 5. Preload, Prefs UI, and first-run prompt wiring
+  const preloadJs = fs.readFileSync(path.join(ROOT, 'deck-preload.js'), 'utf8');
+  assert.ok(preloadJs.includes('launcher:'), 'deck-preload.js must expose launcher bridge');
+  const prefsJs = fs.readFileSync(path.join(ROOT, 'prefs-ui.js'), 'utf8');
+  for (const id of ['p-launcher-install', 'p-launcher-remove', 'p-launcher-proto', 'p-login-item', 'p-inotify-status']) {
+    assert.ok(prefsJs.includes(`id="${id}"`), `prefs-ui.js must include #${id}`);
+  }
+  const deckJs = fs.readFileSync(path.join(ROOT, 'deck.js'), 'utf8');
+  assert.ok(deckJs.includes('initLauncherPrompt'), 'deck.js must include one-time first-run launcher prompt');
+});
+
 
 
 

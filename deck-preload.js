@@ -258,6 +258,16 @@ contextBridge.exposeInMainWorld('deckBridge', {
     remove: (opts) => ipcRenderer.invoke('deck:ext-remove', opts)
   },
 
+  // Cross-platform OS Launcher & System Integration
+  launcher: {
+    getStatus: () => ipcRenderer.invoke('deck:launcher-status'),
+    install: (opts) => ipcRenderer.invoke('deck:launcher-install', opts || {}),
+    remove: () => ipcRenderer.invoke('deck:launcher-remove'),
+    setLoginItem: (enabled) => ipcRenderer.invoke('deck:launcher-set-login', Boolean(enabled)),
+    registerProtocol: () => ipcRenderer.invoke('deck:launcher-register-protocol'),
+    dismissPrompt: () => ipcRenderer.invoke('deck:launcher-dismiss-prompt')
+  },
+
   // Plugin Manager
   plugins: {
     list: () => ipcRenderer.invoke('plugins:list'),
