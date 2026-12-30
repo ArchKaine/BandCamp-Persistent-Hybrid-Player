@@ -51,6 +51,36 @@ function isKnownWebVideoUrl(raw) {
   }
 }
 
+function isDirectWatchVideoUrl(raw) {
+  if (!isHttpUrl(raw)) return false;
+  if (isDirectMediaUrl(raw) || isStreamManifestUrl(raw)) return true;
+  try {
+    const u = new URL(String(raw).trim());
+    const host = u.hostname.toLowerCase().replace(/^www\./, '').replace(/^m\./, '');
+    const p = u.pathname || '/';
+    if (host === 'youtube.com' || host === 'music.youtube.com') {
+      if (p === '/watch' && u.searchParams.get('v')) return true;
+      if (/^\/(?:shorts|live)\/[A-Za-z0-9_-]{6,}/.test(p)) return true;
+      return false;
+    }
+    if (host === 'youtu.be') {
+      return /^\/[A-Za-z0-9_-]{6,}/.test(p);
+    }
+    if (host === 'vimeo.com') {
+      return /^\/\d{4,}(?:\/|$)/.test(p);
+    }
+    if (host === 'dailymotion.com') {
+      return /^\/video\/[A-Za-z0-9]+/.test(p);
+    }
+    if (host === 'twitch.tv') {
+      return /^\/videos\/\d+/.test(p);
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function normalizeNavInput(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
@@ -259,18 +289,47 @@ function pickBestSubtitleEntry(info) {
   return null;
 }
 
-function selectPlayableFormats(info, quality = 'auto', lowSpec = false) {
+function selectPlayableFormats(info, quality = 'auto', lowSpec = false, preferredLang = 'en') {
   const q = sanitizeQuality(quality);
   const maxHeight = q === '1080p' ? 1080 : q === '720p' ? 720 : q === '480p' ? 480 : (lowSpec ? 480 : 1080);
   const formats = Array.isArray(info?.formats) ? info.formats : [];
+  const prefBase = String(preferredLang || 'en').trim().toLowerCase().split(/[-_]/)[0] || 'en';
 
   const isAudioOnlyFmt = (f) => f && f.url && (!f.vcodec || f.vcodec === 'none') && f.acodec && f.acodec !== 'none';
   const isVideoOnlyFmt = (f) => f && f.url && f.vcodec && f.vcodec !== 'none' && (!f.acodec || f.acodec === 'none');
   const isProgressiveFmt = (f) => f && f.url && f.vcodec && f.vcodec !== 'none' && f.acodec && f.acodec !== 'none';
   const isDirectHttp = (f) => !['m3u8', 'm3u8_native', 'http_dash_segments'].includes(String(f?.protocol || ''));
 
+  const scoreLanguage = (f) => {
+    const lang = String(f?.language || '').trim().toLowerCase();
+    const langBase = lang.split(/[-_]/)[0];
+    const note = String(f?.format_note || '').toLowerCase();
+    const fmtId = String(f?.format_id || '').toLowerCase();
+    const langPref = Number(f?.language_preference);
+    const isOriginal = note.includes('original') || (Number.isFinite(langPref) && langPref >= 5);
+    const isDubbed = note.includes('dubbed') || note.includes('auto-dub') || (Number.isFinite(langPref) && langPref < 0);
+    const isDescriptive = note.includes('descriptive') || note.includes('audio description');
+    const isDrc = note.includes('drc') || fmtId.includes('-drc');
+
+    let ls = 0;
+    if (!lang) {
+      ls += 4500;
+    } else if (langBase === prefBase) {
+      ls += 6000;
+    } else if (isOriginal) {
+      ls += 2000;
+    } else {
+      ls -= 8000;
+    }
+    if (isOriginal) ls += 3000;
+    if (isDubbed) ls -= 4000;
+    if (isDescriptive) ls -= 5000;
+    if (isDrc) ls -= 50;
+    return ls;
+  };
+
   const scoreAudio = (f) => {
-    let s = Number(f.abr || f.tbr || 0);
+    let s = scoreLanguage(f) + Number(f.abr || f.tbr || 0);
     const ac = String(f.acodec || '').toLowerCase();
     if (ac.includes('opus')) s += 400;
     else if (ac.includes('mp4a') || ac.includes('aac')) s += 200;
@@ -325,6 +384,8 @@ function selectPlayableFormats(info, quality = 'auto', lowSpec = false) {
   const progCandidates = formats
     .filter((f) => isProgressiveFmt(f) && (Number(f.height) || 0) <= maxHeight && isDirectHttp(f))
     .sort((a, b) => {
+      const langDiff = scoreLanguage(b) - scoreLanguage(a);
+      if (Math.abs(langDiff) >= 1000) return langDiff;
       const ha = Number(a.height) || 0;
       const hb = Number(b.height) || 0;
       if (hb !== ha) return hb - ha;
@@ -649,7 +710,7 @@ async function resolveStreamInfoForUrl(webUrl, opts = {}) {
   }
   try {
     const info = JSON.parse(res.stdout.trim().split(/\r?\n/).find((l) => l.trim().startsWith('{')) || res.stdout.trim());
-    const plan = selectPlayableFormats(info, opts.quality || 'auto', Boolean(opts.lowSpec));
+    const plan = selectPlayableFormats(info, opts.quality || 'auto', Boolean(opts.lowSpec), opts.preferredLang || 'en');
     if (!plan) return { ok: false, error: 'No playable stream formats found.' };
     return {
       ok: true,
@@ -691,6 +752,7 @@ module.exports = {
   isDirectMediaUrl,
   isStreamManifestUrl,
   isKnownWebVideoUrl,
+  isDirectWatchVideoUrl,
   normalizeNavInput,
   sanitizeQuality,
   getManagedYtDlpPath,

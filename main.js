@@ -1271,9 +1271,18 @@ function registerWebTrackEntry(track) {
   return track;
 }
 
+function getPreferredAudioLang() {
+  try {
+    return String(app.getLocale() || 'en').trim() || 'en';
+  } catch {
+    return 'en';
+  }
+}
+
 async function getOrResolveWebPlan(webUrl, quality, lowSpec) {
   const q = webVideoEngine.sanitizeQuality(quality);
-  const cacheKey = `${webUrl}|${q}|${lowSpec ? 1 : 0}`;
+  const lang = getPreferredAudioLang();
+  const cacheKey = `${webUrl}|${q}|${lowSpec ? 1 : 0}|${lang}`;
   const cached = webStreamPlanCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return cached;
@@ -1281,6 +1290,7 @@ async function getOrResolveWebPlan(webUrl, quality, lowSpec) {
   const resolved = await webVideoEngine.resolveStreamInfoForUrl(webUrl, {
     quality: q,
     lowSpec,
+    preferredLang: lang,
     userDataDir: USER_DATA_DIR
   });
   if (!resolved.ok || !resolved.plan) return resolved;
@@ -4821,13 +4831,66 @@ function ensureBandcampView() {
     }
   });
 
+  const pauseEmbeddedMedia = () => {
+    try {
+      if (wc && !wc.isDestroyed()) {
+        wc.executeJavaScript(
+          `(() => { document.querySelectorAll('video, audio').forEach((m) => { try { m.pause(); m.muted = true; } catch {} }); return true; })()`,
+          true
+        ).catch(() => {});
+      }
+    } catch {}
+  };
+
+  const maybeAutoInterceptWebVideo = (targetUrl, fromWillNavigate = false) => {
+    if (!autoSendWebVideos || !targetUrl || !webVideoEngine.isDirectWatchVideoUrl(targetUrl)) return false;
+    if (!deckWindow || deckWindow.isDestroyed()) return false;
+    const now = Date.now();
+    if (targetUrl === lastAutoSentVideoUrl && now - lastAutoSentVideoAt < 2500) {
+      pauseEmbeddedMedia();
+      return true;
+    }
+    lastAutoSentVideoUrl = targetUrl;
+    lastAutoSentVideoAt = now;
+    pauseEmbeddedMedia();
+    setTimeout(pauseEmbeddedMedia, 250);
+    if (!fromWillNavigate) {
+      try {
+        const canBack = wc.navigationHistory ? wc.navigationHistory.canGoBack() : wc.canGoBack();
+        if (canBack) {
+          if (wc.navigationHistory) wc.navigationHistory.goBack();
+          else wc.goBack();
+        }
+      } catch {}
+    }
+    deckWindow.webContents.send('deck:web-auto-send', {
+      url: targetUrl,
+      switchToVideoTab: true
+    });
+    return true;
+  };
+
+  wc.on('will-navigate', (e, url) => {
+    if (maybeAutoInterceptWebVideo(url, true)) {
+      e.preventDefault();
+    }
+  });
   wc.on('did-start-loading', sendBcViewState);
   wc.on('did-stop-loading', sendBcViewState);
-  wc.on('did-navigate', sendBcViewState);
-  wc.on('did-navigate-in-page', sendBcViewState);
+  wc.on('did-navigate', (_e, url) => {
+    sendBcViewState();
+    maybeAutoInterceptWebVideo(url, false);
+  });
+  wc.on('did-navigate-in-page', (_e, url) => {
+    sendBcViewState();
+    maybeAutoInterceptWebVideo(url, false);
+  });
   wc.on('page-title-updated', sendBcViewState);
 
   wc.setWindowOpenHandler(({ url }) => {
+    if (maybeAutoInterceptWebVideo(url, true)) {
+      return { action: 'deny' };
+    }
     if (isBandcampUrl(url) || webVideoEngine.isKnownWebVideoUrl(url)) {
       wc.loadURL(url);
       return { action: 'deny' };
@@ -4847,6 +4910,19 @@ function ensureBandcampView() {
   wc.loadURL(BANDCAMP_HOME);
   return bandcampView;
 }
+
+let autoSendWebVideos = true;
+let lastAutoSentVideoUrl = '';
+let lastAutoSentVideoAt = 0;
+
+ipcMain.handle('deck:bc-view-set-autosend', (_e, enabled) => {
+  autoSendWebVideos = Boolean(enabled);
+  return { ok: true, enabled: autoSendWebVideos };
+});
+
+ipcMain.handle('deck:bc-view-get-autosend', () => {
+  return { ok: true, enabled: autoSendWebVideos };
+});
 
 ipcMain.handle('deck:bc-view-set-bounds', (_e, opts = {}) => {
   if (!deckWindow || deckWindow.isDestroyed()) return { ok: false };
@@ -4954,9 +5030,10 @@ ipcMain.handle('deck:web-resolve-url', async (_e, opts = {}) => {
     res.tracks.forEach((tr) => registerWebTrackEntry(tr));
     if (res.tracks.length === 1 && res.rawInfo) {
       const lowSpec = Boolean(opts?.lowSpec);
-      const plan = webVideoEngine.selectPlayableFormats(res.rawInfo, quality, lowSpec);
+      const lang = getPreferredAudioLang();
+      const plan = webVideoEngine.selectPlayableFormats(res.rawInfo, quality, lowSpec, lang);
       if (plan) {
-        const cacheKey = `${res.tracks[0].webUrl}|${quality}|${lowSpec ? 1 : 0}`;
+        const cacheKey = `${res.tracks[0].webUrl}|${quality}|${lowSpec ? 1 : 0}|${lang}`;
         webStreamPlanCache.set(cacheKey, {
           ok: true,
           plan,
