@@ -1,0 +1,16 @@
+{
+  "id": "crate-digger",
+  "name": "Crate Digger",
+  "version": "1.0.0",
+  "description": "Surfaces unplayed or dusty albums (6+ months) with genre, decade, and High-DR filters.",
+  "author": "OmniDeck Starter Pack",
+  "main": "index.js",
+  "style": "style.css",
+  "panels": [
+    {
+      "id": "crate-digger",
+      "label": "Crate Digger",
+      "pref": "wide"
+    }
+  ]
+}

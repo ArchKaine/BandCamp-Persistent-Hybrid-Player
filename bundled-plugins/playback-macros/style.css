@@ -1,0 +1,8 @@
+.pm-root { display:flex; flex-direction:column; height:100%; padding:10px 12px; gap:8px; color:var(--text,#e2e8f0); font-size:12px; }
+.pm-row { display:flex; gap:6px; flex-wrap:wrap; }
+.pm-sec { font-size:10.5px; text-transform:uppercase; letter-spacing:0.08em; opacity:0.65; margin-top:2px; }
+.pm-btn { padding:5px 10px; border-radius:5px; border:1px solid rgba(255,255,255,0.16); background:rgba(0,0,0,0.25); color:inherit; font-size:11.5px; font-weight:600; cursor:pointer; }
+.pm-btn:hover:not(:disabled) { background:rgba(255,255,255,0.12); }
+.pm-btn.active { border-color:#38bdf8; background:rgba(56,189,248,0.2); color:#7dd3fc; }
+.pm-btn:disabled { opacity:0.4; cursor:default; }
+.pm-status { font-size:11px; opacity:0.75; margin-top:auto; }

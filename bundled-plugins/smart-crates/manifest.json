@@ -1,0 +1,16 @@
+{
+  "id": "smart-crates",
+  "name": "Smart Crates",
+  "version": "1.0.0",
+  "description": "Build and save dynamic rule-based playlists (Year, DR, Plays, Genre, BPM, Format).",
+  "author": "OmniDeck Wave 2",
+  "main": "index.js",
+  "style": "style.css",
+  "panels": [
+    {
+      "id": "smart-crates",
+      "label": "Smart Crates",
+      "pref": "wide"
+    }
+  ]
+}

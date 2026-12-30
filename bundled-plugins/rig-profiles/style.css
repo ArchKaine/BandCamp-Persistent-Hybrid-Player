@@ -1,0 +1,12 @@
+.rp-root { display:flex; flex-direction:column; height:100%; padding:10px 12px; gap:8px; overflow:auto; color:var(--text,#e2e8f0); font-size:12px; }
+.rp-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(175px, 1fr)); gap:6px; }
+.rp-card { display:flex; align-items:stretch; border:1px solid rgba(255,255,255,0.12); border-radius:6px; background:rgba(0,0,0,0.24); overflow:hidden; }
+.rp-card.active { border-color:rgba(56,189,248,0.65); background:rgba(56,189,248,0.14); }
+.rp-apply { flex:1; text-align:left; background:transparent; border:0; color:inherit; padding:7px 9px; cursor:pointer; }
+.rp-name { font-weight:700; font-size:12px; }
+.rp-meta { font-size:10px; opacity:0.68; margin-top:2px; }
+.rp-del { background:transparent; border:0; border-left:1px solid rgba(255,255,255,0.08); color:inherit; opacity:0.55; padding:0 7px; cursor:pointer; }
+.rp-del:hover { opacity:1; color:#f87171; }
+.rp-foot { display:flex; gap:6px; margin-top:auto; }
+.rp-inp { flex:1; background:rgba(0,0,0,0.3); border:1px solid rgba(255,255,255,0.14); color:inherit; border-radius:5px; padding:4px 8px; font-size:11.5px; }
+.rp-btn { padding:4px 10px; border-radius:5px; border:1px solid rgba(56,189,248,0.45); background:rgba(56,189,248,0.16); color:inherit; font-size:11px; font-weight:600; cursor:pointer; }
