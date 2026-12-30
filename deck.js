@@ -180,8 +180,15 @@
     sponsorBlockEnabled: true,
     sponsorBlockCategories: ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic'],
     adBlockEnabled: true,
-    videoAudioDelayMs: 0
+    videoAudioDelayMs: 0,
+    contextDspAutoSwitch: false,
+    contextMusicEqPreset: '',
+    contextVideoEqPreset: 'Podcast / Speech',
+    contextVideoBypassCrossfeed: true,
+    contextVideoDisableGlue: true
   };
+  let activeMediaDspContext = 'music';
+  let savedMusicDspSnapshot = null;
   let desktopSettings = {
     openDeckOnStart: true,
     browserStartMode: 'minimized',
@@ -3022,6 +3029,7 @@
 
   function applyAutoEqForTrack(track) {
     if (!eqState.autoEq || !track) return;
+    if (deckPrefs.contextDspAutoSwitch && (isTrackVideoCandidate(track) || isActiveVideoElement())) return;
     const pins = eqState.albumPins || {};
     const key = getAlbumPinKey(track);
     if (key && pins[key]) {
@@ -3050,6 +3058,128 @@
     applyEqNodes(true);
     syncEqUI();
   }
+
+  function resolveEqPresetByName(name) {
+    const key = String(name || '').trim();
+    if (!key) return null;
+    const p = BUILTIN_EQ_PRESETS[key] || eqState.customPresets?.[key];
+    if (!p || !Array.isArray(p.bands) || p.bands.length !== 10) return null;
+    return {
+      name: key,
+      preamp: Number(p.preamp || 0),
+      bands: p.bands.map((v) => Number(v || 0))
+    };
+  }
+
+  function applyContextDspForTrack(track, forceReapply = false) {
+    const applyAll = () => {
+      applyEqNodes(true);
+      applyDspNodes();
+      applyGlueNodes(true);
+      syncEqUI();
+      emitDspUpdated();
+    };
+
+    if (!deckPrefs.contextDspAutoSwitch) {
+      if (savedMusicDspSnapshot) {
+        const snap = savedMusicDspSnapshot;
+        savedMusicDspSnapshot = null;
+        eqState.preset = snap.preset;
+        eqState.preamp = snap.preamp;
+        eqState.bands = [...snap.bands];
+        eqState.enabled = snap.enabled;
+        eqState.glueMode = snap.glueMode;
+        dspPrefs.crossfeed = snap.crossfeed;
+        activeMediaDspContext = 'music';
+        applyAll();
+      } else {
+        activeMediaDspContext = 'music';
+      }
+      return activeMediaDspContext;
+    }
+
+    const nextCtx = (isTrackVideoCandidate(track) || isActiveVideoElement()) ? 'video' : 'music';
+    const prevCtx = activeMediaDspContext;
+    if (!forceReapply && nextCtx === prevCtx) {
+      return activeMediaDspContext;
+    }
+
+    if (nextCtx === 'video') {
+      if (!savedMusicDspSnapshot) {
+        savedMusicDspSnapshot = {
+          preset: eqState.preset || 'Flat',
+          preamp: Number(eqState.preamp || 0),
+          bands: Array.isArray(eqState.bands) && eqState.bands.length === 10
+            ? [...eqState.bands]
+            : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          enabled: Boolean(eqState.enabled),
+          crossfeed: Boolean(dspPrefs.crossfeed),
+          glueMode: eqState.glueMode || 'off'
+        };
+      }
+      const vidPreset = resolveEqPresetByName(deckPrefs.contextVideoEqPreset);
+      if (vidPreset) {
+        eqState.preset = vidPreset.name;
+        eqState.preamp = vidPreset.preamp;
+        eqState.bands = [...vidPreset.bands];
+        eqState.enabled = true;
+      } else {
+        eqState.preset = savedMusicDspSnapshot.preset;
+        eqState.preamp = savedMusicDspSnapshot.preamp;
+        eqState.bands = [...savedMusicDspSnapshot.bands];
+        eqState.enabled = savedMusicDspSnapshot.enabled;
+      }
+      dspPrefs.crossfeed = deckPrefs.contextVideoBypassCrossfeed !== false
+        ? false
+        : savedMusicDspSnapshot.crossfeed;
+      eqState.glueMode = deckPrefs.contextVideoDisableGlue !== false
+        ? 'off'
+        : savedMusicDspSnapshot.glueMode;
+      activeMediaDspContext = 'video';
+      applyAll();
+      if (prevCtx !== 'video') {
+        showToast('Video DSP profile active');
+      }
+      return activeMediaDspContext;
+    }
+
+    // Transitioning to or reapplying music context
+    if (savedMusicDspSnapshot) {
+      const snap = savedMusicDspSnapshot;
+      savedMusicDspSnapshot = null;
+      eqState.preset = snap.preset;
+      eqState.preamp = snap.preamp;
+      eqState.bands = [...snap.bands];
+      eqState.enabled = snap.enabled;
+      dspPrefs.crossfeed = snap.crossfeed;
+      eqState.glueMode = snap.glueMode;
+    }
+    const musicPreset = resolveEqPresetByName(deckPrefs.contextMusicEqPreset);
+    if (musicPreset && (prevCtx === 'video' || forceReapply)) {
+      eqState.preset = musicPreset.name;
+      eqState.preamp = musicPreset.preamp;
+      eqState.bands = [...musicPreset.bands];
+      eqState.enabled = true;
+    }
+    activeMediaDspContext = 'music';
+    applyAll();
+    if (prevCtx === 'video') {
+      showToast('Music DSP profile restored');
+    }
+    return activeMediaDspContext;
+  }
+
+  window.OmniDeckContextDSP = {
+    getContext: () => activeMediaDspContext,
+    getPrefs: () => ({
+      contextDspAutoSwitch: Boolean(deckPrefs.contextDspAutoSwitch),
+      contextMusicEqPreset: String(deckPrefs.contextMusicEqPreset || ''),
+      contextVideoEqPreset: String(deckPrefs.contextVideoEqPreset || 'Podcast / Speech'),
+      contextVideoBypassCrossfeed: deckPrefs.contextVideoBypassCrossfeed !== false,
+      contextVideoDisableGlue: deckPrefs.contextVideoDisableGlue !== false
+    }),
+    reapply: () => applyContextDspForTrack(state?.tracks?.[state.currentIndex] || null, true)
+  };
 
   const EQ_RMS_FREQS = (() => {
     const arr = new Float32Array(64);
@@ -4469,6 +4599,7 @@
       applyReplayGainNode();
       if (track) {
         applyAutoEqForTrack(track);
+        applyContextDspForTrack(track);
         applyDeFizzForTrack(track);
         syncEqUI();
       }
@@ -10352,6 +10483,15 @@
         }
         if (patch && 'videoAutoPauseViz' in patch) {
           syncVideoStageUi();
+        }
+        if (patch && (
+          'contextDspAutoSwitch' in patch
+          || 'contextMusicEqPreset' in patch
+          || 'contextVideoEqPreset' in patch
+          || 'contextVideoBypassCrossfeed' in patch
+          || 'contextVideoDisableGlue' in patch
+        )) {
+          window.OmniDeckContextDSP?.reapply?.();
         }
         applyAccentColor();
         renderPanelsAndChrome();
