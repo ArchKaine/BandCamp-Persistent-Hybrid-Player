@@ -419,18 +419,14 @@ function selectPlayableFormats(info, quality = 'auto', lowSpec = false, preferre
   if (bestVid && bestAud) {
     const isWebmVideo = /^vp0?9|^vp8/i.test(String(bestVid.vcodec || ''));
     const isWebmAudio = /opus|vorbis/i.test(String(bestAud.acodec || ''));
-    const mode = (isWebmVideo && isWebmAudio)
-      ? 'ffmpeg-remux-webm'
-      : (isWebmVideo ? 'ffmpeg-remux-video-transcode-audio' : 'ffmpeg-transcode-webm');
     return {
-      mode,
+      mode: (isWebmVideo && isWebmAudio) ? 'ffmpeg-remux-webm' : 'ffmpeg-transcode-webm',
       videoUrl: bestVid.url,
       audioUrl: bestAud.url,
       contentType: 'video/webm',
       headers: bestVid.http_headers || info?.http_headers || {},
       canRemuxWebm: isWebmVideo && isWebmAudio,
-      height: Number(bestVid.height) || 0,
-      audioLang: String(bestAud.language || '').trim() || ''
+      height: Number(bestVid.height) || 0
     };
   }
 
@@ -490,232 +486,9 @@ function buildWebTrackFromEntry(entry, opts = {}) {
     isVideo: !isAudioOnly,
     mediaType: isAudioOnly ? 'audio' : 'video',
     webQuality: isAudioOnly ? 'audio' : quality,
-    webAudioLang: String(opts.preferredLang || '').trim(),
-    webAudioLangs: extractAvailableAudioLangs(entry),
-    chapters: extractChapters(entry),
     webSubtitle: sub || null,
     format: isAudioOnly ? 'OPUS' : 'WEB'
   };
-}
-
-function extractAvailableAudioLangs(info) {
-  const formats = Array.isArray(info?.formats) ? info.formats : [];
-  const byCode = new Map();
-  for (const f of formats) {
-    if (!f || !f.url || !f.acodec || f.acodec === 'none') continue;
-    const rawLang = String(f.language || '').trim();
-    if (!rawLang) continue;
-    const code = rawLang.toLowerCase();
-    const note = String(f.format_note || '');
-    const isOriginal = /original/i.test(note) || Number(f.language_preference) >= 5;
-    const isDub = /dubbed|auto-dub/i.test(note) || Number(f.language_preference) < 0;
-    const prev = byCode.get(code);
-    if (!prev || (isOriginal && !prev.original)) {
-      byCode.set(code, {
-        code: rawLang,
-        label: `${rawLang.toUpperCase()}${isOriginal ? ' (Original)' : isDub ? ' (Dub)' : ''}`,
-        original: isOriginal,
-        dubbed: isDub
-      });
-    }
-  }
-  return [...byCode.values()].sort((a, b) => Number(b.original) - Number(a.original) || a.code.localeCompare(b.code));
-}
-
-function extractChapters(info) {
-  if (!Array.isArray(info?.chapters) || !info.chapters.length) return [];
-  return info.chapters
-    .filter((c) => c && Number.isFinite(Number(c.start_time)))
-    .map((c) => ({
-      title: String(c.title || 'Chapter').trim(),
-      start: Math.max(0, Number(c.start_time)),
-      end: Number.isFinite(Number(c.end_time)) ? Math.max(0, Number(c.end_time)) : 0
-    }))
-    .slice(0, 120);
-}
-
-const SPONSORBLOCK_CATEGORIES = {
-  sponsor:        { label: 'Sponsor',            color: '#00d400' },
-  selfpromo:      { label: 'Self-Promo',         color: '#eab308' },
-  interaction:    { label: 'Interaction',        color: '#c026d3' },
-  intro:          { label: 'Intro',              color: '#06b6d4' },
-  outro:          { label: 'Outro',              color: '#3b82f6' },
-  preview:        { label: 'Preview / Recap',    color: '#0ea5e9' },
-  music_offtopic: { label: 'Non-Music Section',  color: '#f97316' },
-  filler:         { label: 'Filler / Tangent',   color: '#8b5cf6' }
-};
-
-function extractYouTubeVideoId(rawUrl) {
-  const s = String(rawUrl || '').trim();
-  if (!s) return '';
-  if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
-  if (!isHttpUrl(s)) return '';
-  try {
-    const u = new URL(s);
-    const host = u.hostname.toLowerCase().replace(/^www\./, '').replace(/^m\./, '');
-    if (host === 'youtu.be') {
-      const id = u.pathname.replace(/^\/+/, '').split('/')[0];
-      return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : '';
-    }
-    if (host === 'youtube.com' || host === 'music.youtube.com') {
-      const v = u.searchParams.get('v');
-      if (v && /^[A-Za-z0-9_-]{11}$/.test(v)) return v;
-      const m = u.pathname.match(/^\/(?:shorts|live|embed)\/([A-Za-z0-9_-]{11})/);
-      if (m) return m[1];
-    }
-  } catch {}
-  return '';
-}
-
-async function fetchSponsorBlockSegments(videoIdOrUrl, categories = ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']) {
-  const videoId = extractYouTubeVideoId(videoIdOrUrl);
-  if (!videoId) return { ok: true, videoId: '', segments: [] };
-  const validCats = Array.isArray(categories)
-    ? categories.filter((c) => Object.prototype.hasOwnProperty.call(SPONSORBLOCK_CATEGORIES, c))
-    : [];
-  if (!validCats.length) return { ok: true, videoId, segments: [] };
-
-  // Privacy-preserving SponsorBlock hash-prefix lookup (sends only first 4 hex chars of SHA-256)
-  const hashPrefix = crypto.createHash('sha256').update(videoId).digest('hex').slice(0, 4);
-  const catJson = encodeURIComponent(JSON.stringify(validCats));
-  const apiUrl = `https://sponsor.ajay.app/api/skipSegments/${hashPrefix}?categories=${catJson}`;
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 7000);
-    const res = await fetch(apiUrl, {
-      signal: ctrl.signal,
-      headers: { 'User-Agent': 'OmniDeckStudio/5.0' }
-    });
-    clearTimeout(timer);
-    if (res.status === 404) return { ok: true, videoId, segments: [] };
-    if (!res.ok) return { ok: false, videoId, segments: [], error: `HTTP ${res.status}` };
-    const payload = await res.json();
-    const match = Array.isArray(payload) ? payload.find((item) => item && item.videoID === videoId) : null;
-    const rawSegs = Array.isArray(match?.segments) ? match.segments : [];
-    const segments = rawSegs
-      .filter((s) => s && Array.isArray(s.segment) && s.segment.length >= 2 && Number(s.segment[1]) > Number(s.segment[0]))
-      .map((s) => ({
-        uuid: String(s.UUID || `${s.category}-${s.segment[0]}`),
-        category: String(s.category || 'sponsor'),
-        label: SPONSORBLOCK_CATEGORIES[s.category]?.label || String(s.category || 'Sponsor'),
-        color: SPONSORBLOCK_CATEGORIES[s.category]?.color || '#00d400',
-        start: Number(s.segment[0]),
-        end: Number(s.segment[1]),
-        actionType: String(s.actionType || 'skip')
-      }))
-      .sort((a, b) => a.start - b.start);
-    return { ok: true, videoId, segments };
-  } catch (err) {
-    return { ok: false, videoId, segments: [], error: err?.message || String(err) };
-  }
-}
-
-const ADBLOCK_NEVER_BLOCK_HOSTS = [
-  'bandcamp.com', 'bcbits.com', 'sponsor.ajay.app', 'github.com',
-  'raw.githubusercontent.com', 'googlevideo.com', 'i.ytimg.com',
-  'yt3.ggpht.com', 'lh3.googleusercontent.com', 'fonts.googleapis.com', 'fonts.gstatic.com'
-];
-
-const ADBLOCK_BLOCKED_HOSTS = [
-  'doubleclick.net', 'googlesyndication.com', 'googleadservices.com',
-  'adservice.google.com', 'adservice.google.co.uk', 'adservice.google.ca',
-  'pagead2.googlesyndication.com', 'tpc.googlesyndication.com',
-  'google-analytics.com', 'googletagmanager.com', 'googletagservices.com',
-  'amazon-adsystem.com', 'taboola.com', 'outbrain.com', 'adnxs.com',
-  'criteo.com', 'criteo.net', 'pubmatic.com', 'rubiconproject.com',
-  'openx.net', 'moatads.com', 'scorecardresearch.com', 'quantserve.com',
-  'ads-twitter.com', 'static.ads-twitter.com', 'ads.yahoo.com',
-  'advertising.com', 'adroll.com', 'zedo.com', 'revcontent.com',
-  'mgid.com', 'popads.net', 'propellerads.com', 'serving-sys.com',
-  '2mdn.net', 'imasdk.googleapis.com'
-];
-
-const ADBLOCK_YT_PATH_PATTERNS = [
-  /^\/api\/stats\/ads/i,
-  /^\/pagead\//i,
-  /^\/ptracking/i,
-  /^\/get_midroll_info/i,
-  /^\/pcs\/activeview/i,
-  /^\/youtubei\/v1\/log_event/i,
-  /^\/api\/stats\/qoe\?.*adformat=/i
-];
-
-function shouldBlockAdRequest(rawUrl) {
-  const s = String(rawUrl || '').trim();
-  if (!/^https?:\/\//i.test(s)) return false;
-  let u;
-  try { u = new URL(s); } catch { return false; }
-  const host = u.hostname.toLowerCase();
-  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return false;
-  if (ADBLOCK_NEVER_BLOCK_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) {
-    return false;
-  }
-  if (ADBLOCK_BLOCKED_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) {
-    return true;
-  }
-  if (host === 'youtube.com' || host.endsWith('.youtube.com')) {
-    const pathAndQuery = `${u.pathname}${u.search}`;
-    if (ADBLOCK_YT_PATH_PATTERNS.some((re) => re.test(pathAndQuery))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function getYouTubeCosmeticAdBlockScript() {
-  return `(() => {
-    if (window.__omnideckAdBlockInstalled) return;
-    window.__omnideckAdBlockInstalled = true;
-    const styleId = 'omnideck-yt-adblock-css';
-    if (!document.getElementById(styleId)) {
-      const style = document.createElement('style');
-      style.id = styleId;
-      style.textContent = \`
-        ytd-ad-slot-renderer,
-        ytd-in-feed-ad-layout-renderer,
-        ytd-promoted-sparkles-web-renderer,
-        ytd-promoted-sparkles-text-search-renderer,
-        ytd-promoted-video-renderer,
-        ytd-display-ad-renderer,
-        ytd-banner-promo-renderer,
-        ytd-statement-banner-renderer,
-        ytd-action-companion-ad-renderer,
-        ytd-companion-slot-renderer,
-        ytd-merch-shelf-renderer,
-        ytm-promoted-sparkles-web-renderer,
-        #masthead-ad,
-        #player-ads,
-        .ytp-ad-module,
-        .ytp-ad-overlay-container,
-        .ytp-ad-image-overlay,
-        .ytp-ad-text-overlay,
-        .ytd-mealbar-promo-renderer,
-        tp-yt-paper-dialog:has(yt-mealbar-promo-renderer),
-        ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"] {
-          display: none !important;
-        }
-      \`;
-      (document.head || document.documentElement).appendChild(style);
-    }
-    const sweepPlayerAds = () => {
-      const skipBtn = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
-      if (skipBtn) { try { skipBtn.click(); } catch {} }
-      const player = document.querySelector('.html5-video-player');
-      if (player && player.classList.contains('ad-showing')) {
-        const v = player.querySelector('video');
-        if (v) {
-          v.muted = true;
-          if (Number.isFinite(v.duration) && v.duration > 0 && v.duration < 300) {
-            try { v.currentTime = v.duration; } catch {}
-          }
-        }
-      }
-    };
-    const obs = new MutationObserver(sweepPlayerAds);
-    obs.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
-    setInterval(sweepPlayerAds, 900);
-    sweepPlayerAds();
-  })();`;
 }
 
 function buildDirectUrlTrack(rawUrl, opts = {}) {
@@ -944,8 +717,6 @@ async function resolveStreamInfoForUrl(webUrl, opts = {}) {
       plan,
       duration: Number.isFinite(Number(info.duration)) ? Number(info.duration) : 0,
       subtitle: pickBestSubtitleEntry(info),
-      audioLangs: extractAvailableAudioLangs(info),
-      chapters: extractChapters(info),
       title: info.title || '',
       artist: info.uploader || info.channel || '',
       artUrl: pickBestThumbnail(info)
@@ -977,7 +748,6 @@ async function fetchWebSubtitleVtt(subEntry) {
 
 module.exports = {
   VALID_QUALITIES,
-  SPONSORBLOCK_CATEGORIES,
   isHttpUrl,
   isDirectMediaUrl,
   isStreamManifestUrl,
@@ -992,12 +762,6 @@ module.exports = {
   installOrUpdateYtDlp,
   pickBestThumbnail,
   pickBestSubtitleEntry,
-  extractAvailableAudioLangs,
-  extractChapters,
-  extractYouTubeVideoId,
-  fetchSponsorBlockSegments,
-  shouldBlockAdRequest,
-  getYouTubeCosmeticAdBlockScript,
   selectPlayableFormats,
   makeWebTrackId,
   buildWebTrackFromEntry,

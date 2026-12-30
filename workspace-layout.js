@@ -745,36 +745,6 @@
         }
       }).catch(() => {});
 
-      let adBlockOn = true;
-      let adBlockCount = 0;
-      const updateAdBlockBtn = (btn) => {
-        if (!btn) return;
-        btn.textContent = adBlockOn
-          ? (adBlockCount > 0 ? `🛡 AdBlock: ON (${adBlockCount})` : '🛡 AdBlock: ON')
-          : '🛡 AdBlock: OFF';
-        btn.classList.toggle('accent', adBlockOn);
-      };
-      const btnAdBlock = mkBtn('🛡 AdBlock: ON', 'Built-in network + YouTube cosmetic Ad & Tracker Blocker (never blocks Bandcamp or media streams)', async () => {
-        adBlockOn = !adBlockOn;
-        updateAdBlockBtn(btnAdBlock);
-        try {
-          const r = await window.deckBridge?.bandcampView?.setAdBlock?.(adBlockOn);
-          if (r && typeof r.enabled === 'boolean') {
-            adBlockOn = r.enabled;
-            adBlockCount = Number(r.blockedCount) || adBlockCount;
-            updateAdBlockBtn(btnAdBlock);
-          }
-        } catch {}
-      });
-      btnAdBlock.classList.add('ws-bc-adblock-btn', 'accent');
-      window.deckBridge?.bandcampView?.getAdBlock?.().then((r) => {
-        if (r && typeof r.enabled === 'boolean') {
-          adBlockOn = r.enabled;
-          adBlockCount = Number(r.blockedCount) || 0;
-          updateAdBlockBtn(btnAdBlock);
-        }
-      }).catch(() => {});
-
       const btnSendVideo = mkBtn('▶ Send to Video', 'Send current page/video to dedicated Video tab with full EQ & DSP', () => sendCurrentPageToVideo(false));
       const btnSendAudio = mkBtn('♪ Audio', 'Stream current page audio-only (Opus) through EQ & DSP', () => sendCurrentPageToVideo(true));
 
@@ -789,7 +759,7 @@
         }
       });
 
-      bar.append(btnBack, btnFwd, btnReload, btnBc, btnYt, btnYtMusic, btnVimeo, urlInput, btnAutoSend, btnAdBlock, btnSendVideo, btnSendAudio, btnPop);
+      bar.append(btnBack, btnFwd, btnReload, btnBc, btnYt, btnYtMusic, btnVimeo, urlInput, btnAutoSend, btnSendVideo, btnSendAudio, btnPop);
 
       const host = document.createElement('div');
       host.className = 'ws-bc-host';
@@ -806,18 +776,6 @@
           if (uEl && st?.url && document.activeElement !== uEl) {
             uEl.value = st.url;
           }
-        });
-      }
-      if (!window.__wsBcAdBlockWired && window.deckBridge?.bandcampView?.onAdBlockStats) {
-        window.__wsBcAdBlockWired = true;
-        window.deckBridge.bandcampView.onAdBlockStats((st) => {
-          if (!st || typeof st !== 'object') return;
-          const bEl = wsRoot.querySelector('.ws-bc-adblock-btn');
-          if (!bEl) return;
-          const on = Boolean(st.enabled);
-          const cnt = Number(st.blockedCount) || 0;
-          bEl.textContent = on ? (cnt > 0 ? `🛡 AdBlock: ON (${cnt})` : '🛡 AdBlock: ON') : '🛡 AdBlock: OFF';
-          bEl.classList.toggle('accent', on);
         });
       }
 

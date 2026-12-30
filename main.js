@@ -113,7 +113,6 @@ const DEFAULT_SETTINGS = {
   disableHardwareAcceleration: false,
   projectmBin: '',
   projectmArgs: [],
-  browserExtensionDirs: [],
   shortcuts: {
     'play-pause': 'CommandOrControl+Alt+P',
     prev: 'CommandOrControl+Alt+Left',
@@ -703,15 +702,6 @@ function loadSettings() {
     } else {
       migrated = true;
     }
-    if (Array.isArray(parsed.browserExtensionDirs)) {
-      const seenExt = new Set();
-      base.browserExtensionDirs = parsed.browserExtensionDirs
-        .filter((x) => typeof x === 'string' && x.trim())
-        .map((x) => path.resolve(x.trim()))
-        .filter((p) => { if (seenExt.has(p)) return false; seenExt.add(p); return true; });
-    } else {
-      migrated = true;
-    }
     if (parsed.shortcuts && typeof parsed.shortcuts === 'object') {
       for (const action of Object.keys(base.shortcuts)) {
         if (typeof parsed.shortcuts[action] === 'string') {
@@ -1289,11 +1279,9 @@ function getPreferredAudioLang() {
   }
 }
 
-async function getOrResolveWebPlan(webUrl, quality, lowSpec, langOverride) {
+async function getOrResolveWebPlan(webUrl, quality, lowSpec) {
   const q = webVideoEngine.sanitizeQuality(quality);
-  const lang = (langOverride && String(langOverride).trim() && String(langOverride).trim().toLowerCase() !== 'auto')
-    ? String(langOverride).trim()
-    : getPreferredAudioLang();
+  const lang = getPreferredAudioLang();
   const cacheKey = `${webUrl}|${q}|${lowSpec ? 1 : 0}|${lang}`;
   const cached = webStreamPlanCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
@@ -1311,8 +1299,6 @@ async function getOrResolveWebPlan(webUrl, quality, lowSpec, langOverride) {
     plan: resolved.plan,
     duration: resolved.duration || 0,
     subtitle: resolved.subtitle || null,
-    audioLangs: resolved.audioLangs || [],
-    chapters: resolved.chapters || [],
     expiresAt: Date.now() + 12 * 60 * 1000
   };
   webStreamPlanCache.set(cacheKey, entry);
@@ -1357,9 +1343,8 @@ function registerLocalAudioProtocol() {
         const quality = webVideoEngine.sanitizeQuality(parsed.searchParams.get('q') || 'auto');
         const startSec = Math.max(0, Number(parsed.searchParams.get('t')) || 0);
         const lowSpec = parsed.searchParams.get('low') === '1';
-        const langOverride = String(parsed.searchParams.get('lang') || '').trim();
 
-        const resolved = await getOrResolveWebPlan(webUrl, quality, lowSpec, langOverride);
+        const resolved = await getOrResolveWebPlan(webUrl, quality, lowSpec);
         if (!resolved?.ok || !resolved.plan) {
           return new Response(resolved?.error || 'Could not resolve web stream', { status: 502 });
         }
@@ -1398,8 +1383,6 @@ function registerLocalAudioProtocol() {
         const { resolveFfmpegCommand } = require('./library-manager');
         const ffmpegBin = findExecutable(['ffmpeg']) || resolveFfmpegCommand();
         const reconnectArgs = ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5'];
-        const syncInputArgs = ['-fflags', '+genpts+discardcorrupt'];
-        const syncOutArgs = ['-avoid_negative_ts', 'make_zero'];
         const headerLines = Object.entries(plan.headers || {})
           .filter(([k, v]) => k && v && !/^host|accept-encoding|connection$/i.test(k))
           .map(([k, v]) => `${k}: ${v}`)
@@ -1412,34 +1395,20 @@ function registerLocalAudioProtocol() {
           const srcUrl = plan.audioUrl || plan.videoUrl;
           args = [
             '-hide_banner', '-loglevel', 'error',
-            ...syncInputArgs, ...reconnectArgs, ...headerArgs, ...seekArgs,
+            ...reconnectArgs, ...headerArgs, ...seekArgs,
             '-i', srcUrl,
             '-vn',
             '-c:a', 'libopus', '-b:a', '192k',
-            ...syncOutArgs,
             '-f', 'webm', '-cluster_time_limit', '1000',
             'pipe:1'
           ];
         } else if (plan.mode === 'ffmpeg-remux-webm' && plan.videoUrl && plan.audioUrl) {
           args = [
             '-hide_banner', '-loglevel', 'error',
-            ...syncInputArgs, ...reconnectArgs, ...headerArgs, ...seekArgs, '-i', plan.videoUrl,
-            ...syncInputArgs, ...reconnectArgs, ...headerArgs, ...seekArgs, '-i', plan.audioUrl,
+            ...reconnectArgs, ...headerArgs, ...seekArgs, '-i', plan.videoUrl,
+            ...reconnectArgs, ...headerArgs, ...seekArgs, '-i', plan.audioUrl,
             '-map', '0:v:0', '-map', '1:a:0',
             '-c:v', 'copy', '-c:a', 'copy',
-            ...syncOutArgs,
-            '-f', 'webm', '-cluster_time_limit', '1000', '-cluster_size_limit', '2097152',
-            'pipe:1'
-          ];
-        } else if (plan.mode === 'ffmpeg-remux-video-transcode-audio' && plan.videoUrl && plan.audioUrl) {
-          args = [
-            '-hide_banner', '-loglevel', 'error',
-            ...syncInputArgs, ...reconnectArgs, ...headerArgs, ...seekArgs, '-i', plan.videoUrl,
-            ...syncInputArgs, ...reconnectArgs, ...headerArgs, ...seekArgs, '-i', plan.audioUrl,
-            '-map', '0:v:0', '-map', '1:a:0',
-            '-c:v', 'copy',
-            '-c:a', 'libopus', '-b:a', '192k',
-            ...syncOutArgs,
             '-f', 'webm', '-cluster_time_limit', '1000', '-cluster_size_limit', '2097152',
             'pipe:1'
           ];
@@ -1448,12 +1417,12 @@ function registerLocalAudioProtocol() {
           const vBitrate = lowSpec ? '1200k' : '2500k';
           const inputArgs = (plan.videoUrl && plan.audioUrl)
             ? [
-                ...syncInputArgs, ...reconnectArgs, ...headerArgs, ...seekArgs, '-i', plan.videoUrl,
-                ...syncInputArgs, ...reconnectArgs, ...headerArgs, ...seekArgs, '-i', plan.audioUrl,
+                ...reconnectArgs, ...headerArgs, ...seekArgs, '-i', plan.videoUrl,
+                ...reconnectArgs, ...headerArgs, ...seekArgs, '-i', plan.audioUrl,
                 '-map', '0:v:0', '-map', '1:a:0'
               ]
             : [
-                ...syncInputArgs, ...reconnectArgs, ...headerArgs, ...seekArgs, '-i', plan.videoUrl || plan.audioUrl,
+                ...reconnectArgs, ...headerArgs, ...seekArgs, '-i', plan.videoUrl || plan.audioUrl,
                 '-map', '0:v:0?', '-map', '0:a:0?'
               ];
           args = [
@@ -1463,7 +1432,6 @@ function registerLocalAudioProtocol() {
             '-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '6',
             '-crf', lowSpec ? '32' : '28', '-b:v', vBitrate,
             '-c:a', 'libopus', '-b:a', '192k',
-            ...syncOutArgs,
             '-f', 'webm', '-cluster_time_limit', '1000', '-cluster_size_limit', '2097152',
             'pipe:1'
           ];
@@ -4536,10 +4504,6 @@ function registerIpc() {
   ipcMain.on('deck:save-prefs', (_event, patch) => {
     if (!patch || typeof patch !== 'object') return;
     applyDeckPrefsPatch(windowState.deck, patch);
-    if (typeof patch.adBlockEnabled === 'boolean') {
-      adBlockEnabled = patch.adBlockEnabled;
-      scheduleAdBlockStatsBroadcast();
-    }
     scheduleWindowStateSave();
   });
 
@@ -4847,21 +4811,9 @@ function ensureBandcampView() {
   bandcampView.setVisible(false);
 
   const wc = bandcampView.webContents;
-  const maybeInjectYouTubeAdCleaner = (targetUrl) => {
-    if (!adBlockEnabled || !targetUrl) return;
-    try {
-      const host = new URL(targetUrl).hostname.toLowerCase();
-      if (host === 'youtube.com' || host.endsWith('.youtube.com')) {
-        wc.executeJavaScript(webVideoEngine.getYouTubeCosmeticAdBlockScript(), true).catch(() => {});
-      }
-    } catch {}
-  };
-
   wc.on('did-finish-load', async () => {
     sendBcViewState();
-    const curUrl = wc.getURL();
-    maybeInjectYouTubeAdCleaner(curUrl);
-    if (!isBandcampUrl(curUrl)) return;
+    if (!isBandcampUrl(wc.getURL())) return;
     const scriptInfo = resolveUserscriptInfo();
     if (!scriptInfo) return;
     try {
@@ -4931,7 +4883,6 @@ function ensureBandcampView() {
   });
   wc.on('did-navigate-in-page', (_e, url) => {
     sendBcViewState();
-    maybeInjectYouTubeAdCleaner(url);
     maybeAutoInterceptWebVideo(url, false);
   });
   wc.on('page-title-updated', sendBcViewState);
@@ -4964,23 +4915,6 @@ let autoSendWebVideos = true;
 let lastAutoSentVideoUrl = '';
 let lastAutoSentVideoAt = 0;
 
-let adBlockEnabled = true;
-let adBlockBlockedCount = 0;
-let adBlockStatsTimer = null;
-
-function scheduleAdBlockStatsBroadcast() {
-  if (adBlockStatsTimer) return;
-  adBlockStatsTimer = setTimeout(() => {
-    adBlockStatsTimer = null;
-    if (deckWindow && !deckWindow.isDestroyed()) {
-      deckWindow.webContents.send('deck:adblock-stats', {
-        enabled: adBlockEnabled,
-        blockedCount: adBlockBlockedCount
-      });
-    }
-  }, 350);
-}
-
 ipcMain.handle('deck:bc-view-set-autosend', (_e, enabled) => {
   autoSendWebVideos = Boolean(enabled);
   return { ok: true, enabled: autoSendWebVideos };
@@ -4988,34 +4922,6 @@ ipcMain.handle('deck:bc-view-set-autosend', (_e, enabled) => {
 
 ipcMain.handle('deck:bc-view-get-autosend', () => {
   return { ok: true, enabled: autoSendWebVideos };
-});
-
-ipcMain.handle('deck:bc-view-get-adblock', () => {
-  return { ok: true, enabled: adBlockEnabled, blockedCount: adBlockBlockedCount };
-});
-
-ipcMain.handle('deck:bc-view-set-adblock', (_e, enabled) => {
-  adBlockEnabled = Boolean(enabled);
-  if (windowState && windowState.deck) {
-    windowState.deck.adBlockEnabled = adBlockEnabled;
-    scheduleWindowStateSave();
-  }
-  if (adBlockEnabled && bandcampView && bandcampView.webContents && !bandcampView.webContents.isDestroyed()) {
-    try {
-      const curUrl = bandcampView.webContents.getURL() || '';
-      const host = new URL(curUrl).hostname.toLowerCase();
-      if (host === 'youtube.com' || host.endsWith('.youtube.com')) {
-        bandcampView.webContents.executeJavaScript(webVideoEngine.getYouTubeCosmeticAdBlockScript(), true).catch(() => {});
-      }
-    } catch {}
-  }
-  if (deckWindow && !deckWindow.isDestroyed()) {
-    deckWindow.webContents.send('deck:adblock-stats', {
-      enabled: adBlockEnabled,
-      blockedCount: adBlockBlockedCount
-    });
-  }
-  return { ok: true, enabled: adBlockEnabled, blockedCount: adBlockBlockedCount };
 });
 
 ipcMain.handle('deck:bc-view-set-bounds', (_e, opts = {}) => {
@@ -5097,7 +5003,7 @@ ipcMain.handle('deck:bc-view-get-url', () => {
   };
 });
 
-// Web Video & YouTube Engine IPC (yt-dlp status, one-click installer, URL/playlist resolver, search, subtitles, SponsorBlock)
+// Web Video & YouTube Engine IPC (yt-dlp status, one-click installer, URL/playlist resolver, search, subtitles)
 ipcMain.handle('deck:web-ytdlp-status', async () => {
   return webVideoEngine.getYtDlpStatus(USER_DATA_DIR);
 });
@@ -5133,8 +5039,6 @@ ipcMain.handle('deck:web-resolve-url', async (_e, opts = {}) => {
           plan,
           duration: res.tracks[0].duration || 0,
           subtitle: res.tracks[0].webSubtitle || null,
-          audioLangs: res.tracks[0].webAudioLangs || [],
-          chapters: res.tracks[0].chapters || [],
           expiresAt: Date.now() + 12 * 60 * 1000
         });
       }
@@ -5164,139 +5068,6 @@ ipcMain.handle('deck:web-fetch-subtitle', async (_e, opts = {}) => {
   }
   if (!subEntry) return { ok: false };
   return webVideoEngine.fetchWebSubtitleVtt(subEntry);
-});
-
-ipcMain.handle('deck:web-sponsorblock', async (_e, opts = {}) => {
-  return webVideoEngine.fetchSponsorBlockSegments(opts?.url || opts?.videoId || '', opts?.categories);
-});
-
-// Unpacked Chrome Extension Loader (e.g., uBlock Origin Lite MV3 / content-script & DNR extensions)
-const loadedBrowserExtensions = new Map(); // resolvedDir -> { id, name, version, path, loaded, error }
-
-async function loadSingleBrowserExtension(dirPath) {
-  const resolvedDir = path.resolve(String(dirPath || '').trim());
-  const manifestPath = path.join(resolvedDir, 'manifest.json');
-  if (!fs.existsSync(manifestPath)) {
-    const errEntry = { id: '', name: path.basename(resolvedDir), version: '', path: resolvedDir, loaded: false, error: 'manifest.json not found in folder' };
-    loadedBrowserExtensions.set(resolvedDir, errEntry);
-    return { ok: false, error: errEntry.error, extension: errEntry };
-  }
-  try {
-    const ses = session.fromPartition(PARTITION);
-    const loadFn = (ses.extensions && typeof ses.extensions.loadExtension === 'function')
-      ? (p, o) => ses.extensions.loadExtension(p, o)
-      : (typeof ses.loadExtension === 'function' ? (p, o) => ses.loadExtension(p, o) : null);
-    if (!loadFn) {
-      throw new Error('This Electron runtime does not support loading Chrome extensions');
-    }
-    const ext = await loadFn(resolvedDir, { allowFileAccess: true });
-    let manifestName = ext?.name || path.basename(resolvedDir);
-    let manifestVer = ext?.version || '';
-    try {
-      const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-      if (m.name && !String(m.name).startsWith('__MSG_')) manifestName = m.name;
-      if (m.version) manifestVer = m.version;
-    } catch {}
-    const entry = {
-      id: ext?.id || '',
-      name: manifestName,
-      version: manifestVer,
-      path: resolvedDir,
-      loaded: true,
-      error: ''
-    };
-    loadedBrowserExtensions.set(resolvedDir, entry);
-    return { ok: true, extension: entry };
-  } catch (err) {
-    const errMsg = String(err?.message || err || 'Extension failed to load');
-    const errEntry = { id: '', name: path.basename(resolvedDir), version: '', path: resolvedDir, loaded: false, error: errMsg };
-    loadedBrowserExtensions.set(resolvedDir, errEntry);
-    return { ok: false, error: errMsg, extension: errEntry };
-  }
-}
-
-async function loadSavedBrowserExtensions() {
-  const dirs = Array.isArray(settings?.browserExtensionDirs) ? settings.browserExtensionDirs : [];
-  for (const dir of dirs) {
-    try {
-      await loadSingleBrowserExtension(dir);
-    } catch {}
-  }
-}
-
-function listBrowserExtensions() {
-  const dirs = Array.isArray(settings?.browserExtensionDirs) ? settings.browserExtensionDirs : [];
-  return dirs.map((dir) => {
-    const resolvedDir = path.resolve(dir);
-    const known = loadedBrowserExtensions.get(resolvedDir);
-    if (known) return { ...known };
-    return {
-      id: '',
-      name: path.basename(resolvedDir),
-      version: '',
-      path: resolvedDir,
-      loaded: false,
-      error: ''
-    };
-  });
-}
-
-ipcMain.handle('deck:ext-list', () => {
-  return { ok: true, extensions: listBrowserExtensions() };
-});
-
-ipcMain.handle('deck:ext-add', async () => {
-  const parentWin = (deckWindow && !deckWindow.isDestroyed()) ? deckWindow : mainWindow;
-  const pick = await dialog.showOpenDialog(parentWin, {
-    title: 'Select Unpacked Chrome Extension Folder (contains manifest.json)',
-    properties: ['openDirectory']
-  });
-  if (pick.canceled || !pick.filePaths?.length) {
-    return { ok: false, canceled: true, extensions: listBrowserExtensions() };
-  }
-  const resolvedDir = path.resolve(pick.filePaths[0]);
-  const res = await loadSingleBrowserExtension(resolvedDir);
-  if (!res.ok) {
-    return { ok: false, error: res.error, extensions: listBrowserExtensions() };
-  }
-  if (!Array.isArray(settings.browserExtensionDirs)) settings.browserExtensionDirs = [];
-  if (!settings.browserExtensionDirs.includes(resolvedDir)) {
-    settings.browserExtensionDirs.push(resolvedDir);
-    saveSettings();
-  }
-  return { ok: true, extension: res.extension, extensions: listBrowserExtensions() };
-});
-
-ipcMain.handle('deck:ext-remove', async (_e, opts = {}) => {
-  const targetPath = opts?.path ? path.resolve(String(opts.path)) : '';
-  const targetId = String(opts?.id || '').trim();
-  const ses = session.fromPartition(PARTITION);
-  const existing = targetPath ? loadedBrowserExtensions.get(targetPath) : null;
-  const removeId = targetId || existing?.id || '';
-  if (removeId) {
-    try {
-      if (ses.extensions && typeof ses.extensions.removeExtension === 'function') {
-        ses.extensions.removeExtension(removeId);
-      } else if (typeof ses.removeExtension === 'function') {
-        ses.removeExtension(removeId);
-      }
-    } catch {}
-  }
-  if (targetPath) loadedBrowserExtensions.delete(targetPath);
-  if (Array.isArray(settings.browserExtensionDirs)) {
-    settings.browserExtensionDirs = settings.browserExtensionDirs.filter((d) => {
-      const r = path.resolve(d);
-      if (targetPath && r === targetPath) return false;
-      const meta = loadedBrowserExtensions.get(r);
-      if (removeId && meta?.id === removeId) {
-        loadedBrowserExtensions.delete(r);
-        return false;
-      }
-      return true;
-    });
-    saveSettings();
-  }
-  return { ok: true, extensions: listBrowserExtensions() };
 });
 
 ipcMain.handle('bc:pop-in-to-deck', (_e) => {
@@ -6236,23 +6007,6 @@ function installBandcampCorsBypass() {
   );
 }
 
-function installSessionAdBlocker() {
-  adBlockEnabled = windowState?.deck?.adBlockEnabled !== false;
-  const ses = session.fromPartition(PARTITION);
-  ses.webRequest.onBeforeRequest(
-    { urls: ['http://*/*', 'https://*/*'] },
-    (details, callback) => {
-      if (adBlockEnabled && details?.url && webVideoEngine.shouldBlockAdRequest(details.url)) {
-        adBlockBlockedCount += 1;
-        scheduleAdBlockStatsBroadcast();
-        callback({ cancel: true });
-        return;
-      }
-      callback({});
-    }
-  );
-}
-
 function extractLaunchMediaPaths(argv, cwd) {
   if (!Array.isArray(argv)) return [];
   const startIdx = app.isPackaged ? 1 : 2;
@@ -6427,8 +6181,6 @@ if (gotSingleLock) {
     } catch {}
     registerLocalAudioProtocol();
     installBandcampCorsBypass();
-    installSessionAdBlocker();
-    loadSavedBrowserExtensions().catch(() => {});
     registerIpc();
     registerGlobalShortcuts();
     setupMacApplicationMenu();
