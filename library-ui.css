@@ -124,7 +124,7 @@
 
 .lib-panes {
   display: grid;
-  grid-template-columns: 180px 190px 1fr;
+  grid-template-columns: minmax(105px, 165px) minmax(110px, 175px) minmax(0, 1fr);
   gap: 8px;
   flex: 1;
   min-height: 150px;
@@ -133,6 +133,7 @@
 .lib-pane {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   background: var(--bg-panel, #161920);
   border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
   border-radius: var(--radius-sm, 6px);
@@ -147,24 +148,47 @@
   background: var(--bg-elevated, #1e222b);
   border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
   display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
 }
+.lib-pane-head > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.lib-pane-head > span:first-child { flex-shrink: 0; }
 .lib-list {
   overflow-y: auto;
+  overflow-x: hidden;
   flex: 1;
+  min-width: 0;
   background: var(--bg-inset, #0b0d11);
+}
+#lib-tracks {
+  overflow-x: auto;
+  overflow-y: auto;
 }
 .lib-item {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 4px;
   padding: 4px 8px;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
   color: var(--text, #edf0f5);
   border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.04));
+}
+.lib-item > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 .lib-item:hover { background: var(--bg-hover, rgba(255, 255, 255, 0.06)); }
 .lib-item.active {
@@ -172,18 +196,53 @@
   color: var(--text, #edf0f5);
   font-weight: 600;
 }
-.lib-item .cnt { color: var(--text-dim, #626a7a); font-size: 10px; margin-left: 6px; }
+.lib-item .cnt { color: var(--text-dim, #626a7a); font-size: 10px; margin-left: 6px; flex-shrink: 0; }
 
-.lib-track-row > * { min-width: 0; }
+.lib-track-head-wrap {
+  overflow: hidden;
+  flex-shrink: 0;
+  background: rgba(0, 0, 0, 0.22);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+.lib-track-head-wrap .lib-track-head {
+  border-bottom: none;
+  background: transparent;
+}
 .lib-track-row {
   display: grid;
-  grid-template-columns: var(--lib-track-cols, 1fr 125px 105px 44px 44px 36px 108px);
+  grid-template-columns: var(--lib-track-cols, minmax(140px, 1fr) 118px 94px 44px 42px 38px 96px);
   align-items: center;
   gap: 6px;
   padding: 4px 8px;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: var(--lib-track-min-w, 0);
   border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.04));
   color: var(--text, #edf0f5);
   cursor: pointer;
+}
+.lib-track-row > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lib-track-row > [hidden] { display: none !important; }
+.lib-track-row.lib-row-streams {
+  grid-template-columns: minmax(150px, 1fr) minmax(85px, 140px) 70px 56px 50px 42px 98px;
+  min-width: 580px;
+}
+.lib-track-row.lib-row-continue {
+  grid-template-columns: minmax(150px, 1fr) minmax(85px, 140px) 70px 98px 44px 64px;
+  min-width: 540px;
+}
+.lib-track-row.lib-row-playlists {
+  grid-template-columns: minmax(150px, 1fr) minmax(85px, 150px) 64px 58px 42px 100px;
+  min-width: 530px;
+}
+.lib-track-row.lib-row-duplicates {
+  grid-template-columns: minmax(150px, 1fr) minmax(85px, 140px) 56px 46px 60px 80px;
+  min-width: 510px;
 }
 .lib-track-row:hover { background: var(--bg-hover, rgba(255, 255, 255, 0.06)); }
 .lib-track-row.selected {
@@ -192,15 +251,23 @@
 }
 .lib-track-row .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lib-track-row .dim { color: var(--text-muted, #939cad); font-size: 11px; }
-.lib-row-actions { display: flex; gap: 3px; justify-content: flex-end; }
+.lib-row-actions {
+  display: flex;
+  gap: 2px;
+  justify-content: flex-end;
+  overflow: visible;
+  white-space: nowrap;
+}
 .lib-row-actions button {
   background: var(--bg-elevated, #1e222b);
   border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
   color: var(--text, #edf0f5);
   border-radius: var(--radius-sm, 4px);
-  padding: 2px 5px;
+  padding: 2px 4px;
   font-size: 10px;
+  line-height: 1.2;
   cursor: pointer;
+  flex-shrink: 0;
 }
 .lib-row-actions button:hover {
   background: var(--accent, #1da0c3);
