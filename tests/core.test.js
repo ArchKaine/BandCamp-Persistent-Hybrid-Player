@@ -1738,6 +1738,48 @@ test('Video OSD, A/V sync DelayNode, SponsorBlock, AdBlock & Chrome Extension Lo
   }
 });
 
+test('Phase 1 safety net: Linux inotify guard, ESLint no-undef config, and Electron boot smoke script', () => {
+  const { shouldUseRecursiveWatch } = require('../library-manager');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnideck-inotify-test-'));
+  try {
+    // Small tree on Linux stays recursive
+    fs.mkdirSync(path.join(tmpDir, 'ArtistA', 'Album1'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'ArtistB', 'Album2'), { recursive: true });
+    const small = shouldUseRecursiveWatch(tmpDir, 'linux', 10);
+    assert.equal(small.recursive, true);
+    assert.equal(small.reason, 'linux-small-tree');
+    assert.equal(small.subdirs, 4);
+
+    // Large tree exceeding cap on Linux drops to safe top-level watch
+    for (let i = 0; i < 12; i++) {
+      fs.mkdirSync(path.join(tmpDir, `Band_${i}`), { recursive: true });
+    }
+    const capped = shouldUseRecursiveWatch(tmpDir, 'linux', 10);
+    assert.equal(capped.recursive, false);
+    assert.equal(capped.reason, 'linux-inotify-cap');
+
+    // macOS and Windows always keep native 1-handle recursive watch
+    assert.equal(shouldUseRecursiveWatch(tmpDir, 'darwin', 10).recursive, true);
+    assert.equal(shouldUseRecursiveWatch(tmpDir, 'win32', 10).recursive, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // ESLint config & package scripts wiring
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.scripts.lint, 'eslint .');
+  assert.ok(pkg.scripts.check.includes('npm run lint'), 'npm run check must run ESLint');
+  assert.equal(pkg.scripts['test:smoke'], 'node scripts/smoke-test.js');
+  assert.ok(fs.existsSync(path.join(ROOT, 'eslint.config.js')), 'eslint.config.js must exist');
+  assert.ok(fs.existsSync(path.join(ROOT, 'scripts', 'smoke-test.js')), 'scripts/smoke-test.js must exist');
+
+  const eslintCfg = fs.readFileSync(path.join(ROOT, 'eslint.config.js'), 'utf8');
+  assert.ok(eslintCfg.includes("'no-undef': 'error'"), 'eslint.config.js must enforce no-undef');
+  assert.ok(eslintCfg.includes("'no-redeclare': 'error'"), 'eslint.config.js must enforce no-redeclare');
+});
+
+
 
 
 

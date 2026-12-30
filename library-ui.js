@@ -2281,9 +2281,19 @@
     if (views.includes('library') || isLibraryVisible()) render();
   });
 
+  async function loadSnapshot() {
+    if (!lib.getSnapshot) return;
+    const snap = await lib.getSnapshot();
+    if (snap) {
+      snapshot = snap;
+      render();
+    }
+  }
+
   async function openSpectrumModal(filePath) {
     if (!lib.inspectSpectrum || !filePath) return;
-    const trk = (typeof tracks !== 'undefined' && Array.isArray(tracks) ? tracks : []).find((t) => t.path === filePath);
+    const list = Array.isArray(snapshot?.tracks) ? snapshot.tracks : [];
+    const trk = list.find((t) => t.path === filePath);
     const title = trk ? `${trk.artist || 'Unknown'} — ${trk.title || ''}` : filePath.split(/[\\/]/).pop();
     const backdrop = document.createElement('div');
     backdrop.className = 'lib-modal-backdrop';
