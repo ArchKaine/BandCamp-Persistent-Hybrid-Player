@@ -639,17 +639,9 @@
   }
 
   // === SponsorBlock, Chapters, A/V Sync Delay & Pro Video OSD Helpers ===
-  const SB_CAT_META = {
-    sponsor: { label: 'Sponsor', color: '#00d400' },
-    selfpromo: { label: 'Self-Promo', color: '#ffff00' },
-    interaction: { label: 'Interaction', color: '#cc00ff' },
-    intro: { label: 'Intro', color: '#00ffff' },
-    outro: { label: 'Outro', color: '#0202ed' },
-    preview: { label: 'Preview', color: '#008fd6' },
-    music_offtopic: { label: 'Non-Music', color: '#ff9900' },
-    filler: { label: 'Filler', color: '#7300ff' }
-  };
-  const VIDEO_SYNC_STEPS_MS = [0, 50, 100, 150, 200, 300, 400];
+  const VideoUI = window.OmniDeckVideoUI || {};
+  const SB_CAT_META = VideoUI.SB_CAT_META || {};
+  const VIDEO_SYNC_STEPS_MS = VideoUI.VIDEO_SYNC_STEPS_MS || [0, 50, 100, 150, 200, 300, 400];
   let activeSponsorSegments = [];
   let activeSponsorTrackKey = '';
   let sbSkippedUuids = new Set();
@@ -736,17 +728,9 @@
     if (!targets.length) return;
     const { dur } = getPlaybackTiming();
     const enabled = deckPrefs.sponsorBlockEnabled !== false;
-    if (!enabled || !activeSponsorSegments.length || !(dur > 0)) {
-      for (const el of targets) el.innerHTML = '';
-      return;
-    }
-    const html = activeSponsorSegments.map((seg) => {
-      const startPct = Math.max(0, Math.min(100, (seg.start / dur) * 100));
-      const endPct = Math.max(startPct, Math.min(100, (seg.end / dur) * 100));
-      const widthPct = Math.max(0.4, endPct - startPct);
-      const meta = SB_CAT_META[seg.category] || { color: '#00d400' };
-      return `<div class="sb-seg" style="left:${startPct.toFixed(2)}%;width:${widthPct.toFixed(2)}%;background:${meta.color}"></div>`;
-    }).join('');
+    const html = VideoUI.buildSponsorMarkersHtml
+      ? VideoUI.buildSponsorMarkersHtml(activeSponsorSegments, dur, enabled)
+      : '';
     for (const el of targets) el.innerHTML = html;
   }
 
@@ -783,14 +767,13 @@
   function checkSponsorBlockSkip(curTime) {
     if (deckPrefs.sponsorBlockEnabled === false) return;
     if (!activeSponsorSegments.length || !audio || audio.paused) return;
-    for (const seg of activeSponsorSegments) {
-      if (!seg || sbSkippedUuids.has(seg.uuid)) continue;
-      if (curTime >= seg.start && curTime < seg.end - 0.5) {
-        sbSkippedUuids.add(seg.uuid);
-        seekActiveDeck(seg.end);
-        showSponsorUndoPill(seg);
-        return;
-      }
+    const seg = VideoUI.findMatchingSponsorSegment
+      ? VideoUI.findMatchingSponsorSegment(activeSponsorSegments, curTime, sbSkippedUuids)
+      : null;
+    if (seg) {
+      sbSkippedUuids.add(seg.uuid);
+      seekActiveDeck(seg.end);
+      showSponsorUndoPill(seg);
     }
   }
 
@@ -799,12 +782,7 @@
     if (!el) return;
     const track = state?.tracks?.[state.currentIndex];
     const chapters = Array.isArray(track?.chapters) ? track.chapters : [];
-    if (!chapters.length) {
-      if (el.textContent) el.textContent = '';
-      return;
-    }
-    const active = chapters.find((ch) => curTime >= ch.start && (ch.end <= ch.start || curTime < ch.end))
-      || chapters[chapters.length - 1];
+    const active = VideoUI.resolveActiveChapter ? VideoUI.resolveActiveChapter(chapters, curTime) : null;
     const nextText = active?.title ? `📑 ${active.title}` : '';
     if (el.textContent !== nextText) el.textContent = nextText;
   }
@@ -828,7 +806,9 @@
     const speedBtn = $('vid-osd-speed');
     if (speedBtn) {
       const r = Number(prefs.playbackRate || 1.0);
-      speedBtn.textContent = `${r.toFixed(2).replace(/\.00$/, '.0')}×`;
+      speedBtn.textContent = VideoUI.formatPlaybackSpeedLabel
+        ? VideoUI.formatPlaybackSpeedLabel(r)
+        : `${r.toFixed(2).replace(/\.00$/, '.0')}×`;
       speedBtn.classList.toggle('active', Math.abs(r - 1.0) > 0.01);
     }
 
@@ -883,8 +863,9 @@
         const sig = langs.map((l) => l.code).join(',');
         if (langSel.dataset.langsSig !== sig) {
           langSel.dataset.langsSig = sig;
-          langSel.innerHTML = `<option value="auto">🌐 Auto</option>` +
-            langs.map((l) => `<option value="${escapeHtml(l.code)}">🌐 ${escapeHtml(l.label || l.code.toUpperCase())}</option>`).join('');
+          langSel.innerHTML = VideoUI.buildAudioLangOptionsHtml
+            ? VideoUI.buildAudioLangOptionsHtml(langs, escapeHtml)
+            : `<option value="auto">🌐 Auto</option>`;
         }
         langSel.value = curTrack.webAudioLang || 'auto';
         langSel.hidden = false;
@@ -914,32 +895,15 @@
   let lastProgressSaveAt = 0;
 
   function getTrackBookmarkUrl(track) {
-    if (!track) return '';
-    const u = String(track.webUrl || track.pageUrl || track.releaseUrl || '').trim();
-    return /^https?:\/\//i.test(u) ? u : '';
+    return VideoUI.getTrackBookmarkUrl ? VideoUI.getTrackBookmarkUrl(track) : '';
   }
 
   function getTrackMediaKey(track) {
-    if (!track) return '';
-    const web = String(track.webUrl || '').trim();
-    if (/^https?:\/\//i.test(web)) return web;
-    const fp = String(track.localPath || track.filePath || track.path || '').trim();
-    if (fp) return fp;
-    const rel = String(track.pageUrl || track.releaseUrl || '').trim();
-    if (/^https?:\/\//i.test(rel)) return rel;
-    return track.id ? String(track.id) : '';
+    return VideoUI.getTrackMediaKey ? VideoUI.getTrackMediaKey(track) : '';
   }
 
   function getTrackSourceKind(track) {
-    if (!track) return 'local';
-    if (isWebVideoTrack(track)) {
-      const u = String(track.webUrl || '').toLowerCase();
-      if (u.includes('youtube.com') || u.includes('youtu.be')) return 'youtube';
-      if (u.includes('vimeo.com')) return 'vimeo';
-      return 'web';
-    }
-    if (!track.isLocal) return 'bandcamp';
-    return 'local';
+    return VideoUI.getTrackSourceKind ? VideoUI.getTrackSourceKind(track, isWebVideoTrack) : 'local';
   }
 
   async function refreshSavedStreamUrls() {

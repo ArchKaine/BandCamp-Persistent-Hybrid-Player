@@ -166,7 +166,8 @@ module.exports = [
     files: [
       'autodj-core.js',
       'deck-prefs-schema.js',
-      'video-utils.js'
+      'video-utils.js',
+      'video-stage-ui.js'
     ],
     languageOptions: {
       ecmaVersion: 2024,

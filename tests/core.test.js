@@ -2184,6 +2184,47 @@ test('Phase 4: omnideck:// local control protocol & ffmpeg A-B clip exporter', (
   assert.ok(deckJs.includes("cmd.type === 'omnideck-uri'"));
 });
 
+test('video-stage-ui.js: SponsorBlock markers/matching, chapters, speed labels, lang HTML & track metadata', () => {
+  const vui = require('../video-stage-ui');
+
+  const segs = [
+    { uuid: 's1', category: 'sponsor', start: 10, end: 30 },
+    { uuid: 's2', category: 'intro', start: 0, end: 5 }
+  ];
+  const html = vui.buildSponsorMarkersHtml(segs, 100, true);
+  assert.ok(html.includes('left:10.00%;width:20.00%;background:#00d400'));
+  assert.equal(vui.buildSponsorMarkersHtml(segs, 100, false), '');
+  assert.equal(vui.buildSponsorMarkersHtml(segs, 0, true), '');
+
+  const skipped = new Set(['s2']);
+  assert.equal(vui.findMatchingSponsorSegment(segs, 15, skipped)?.uuid, 's1');
+  assert.equal(vui.findMatchingSponsorSegment(segs, 2, skipped), null);
+  assert.equal(vui.findMatchingSponsorSegment(segs, 29.8, new Set()), null);
+
+  const chs = [{ start: 0, end: 60, title: 'Intro' }, { start: 60, end: 180, title: 'Solo' }];
+  assert.equal(vui.resolveActiveChapter(chs, 10)?.title, 'Intro');
+  assert.equal(vui.resolveActiveChapter(chs, 120)?.title, 'Solo');
+  assert.equal(vui.resolveActiveChapter([], 10), null);
+
+  assert.equal(vui.formatPlaybackSpeedLabel(1), '1.0×');
+  assert.equal(vui.formatPlaybackSpeedLabel(1.25), '1.25×');
+  const langHtml = vui.buildAudioLangOptionsHtml([{ code: 'en', label: 'English <US>' }]);
+  assert.ok(langHtml.includes('value="auto"'));
+  assert.ok(langHtml.includes('English &lt;US&gt;'));
+
+  assert.equal(vui.getTrackBookmarkUrl({ webUrl: 'https://youtu.be/xyz' }), 'https://youtu.be/xyz');
+  assert.equal(vui.getTrackBookmarkUrl({ webUrl: 'file:///a.mp4' }), '');
+  assert.equal(vui.getTrackSourceKind({ webUrl: 'https://www.youtube.com/watch?v=1' }), 'youtube');
+  assert.equal(vui.getTrackSourceKind({ webUrl: 'https://vimeo.com/123' }), 'vimeo');
+  assert.equal(vui.getTrackSourceKind({ isLocal: false }), 'bandcamp');
+  assert.equal(vui.getTrackSourceKind({ isLocal: true }), 'local');
+
+  const deckHtml = fs.readFileSync(path.join(ROOT, 'deck.html'), 'utf8');
+  assert.ok(deckHtml.indexOf('src="video-stage-ui.js"') < deckHtml.indexOf('src="deck.js"'));
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.ok(pkg.build.files.includes('video-stage-ui.js'));
+});
+
 
 
 
