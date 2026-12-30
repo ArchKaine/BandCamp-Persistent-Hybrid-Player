@@ -283,6 +283,11 @@ contextBridge.exposeInMainWorld('deckBridge', {
     restoreProfile: (opts) => ipcRenderer.invoke('deck:backup-restore', opts || {})
   },
 
+  // A-B Clip Export (ffmpeg)
+  clip: {
+    exportClip: (opts) => ipcRenderer.invoke('deck:clip-export', opts || {})
+  },
+
   // Plugin Manager
   plugins: {
     list: () => ipcRenderer.invoke('plugins:list'),

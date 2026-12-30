@@ -973,6 +973,117 @@
       : 'Bookmark this stream/video into your Unified Library (Streams tab)';
   }
 
+  let clipMarkerA = null;
+  let clipMarkerB = null;
+  let clipExportBusy = false;
+
+  function syncVideoClipUi() {
+    const btnA = $('video-clip-a-btn');
+    const btnB = $('video-clip-b-btn');
+    const btnExp = $('video-clip-export-btn');
+    const hasA = clipMarkerA !== null && Number.isFinite(clipMarkerA);
+    const hasB = clipMarkerB !== null && Number.isFinite(clipMarkerB);
+    const validRange = hasA && hasB && clipMarkerB > clipMarkerA;
+    if (btnA) {
+      btnA.textContent = hasA ? `A ${formatTime(clipMarkerA)}` : 'A';
+      btnA.classList.toggle('active', hasA);
+    }
+    if (btnB) {
+      btnB.textContent = hasB ? `B ${formatTime(clipMarkerB)}` : 'B';
+      btnB.classList.toggle('active', hasB);
+    }
+    if (btnExp) {
+      btnExp.hidden = !validRange;
+      btnExp.disabled = clipExportBusy || !validRange;
+      btnExp.textContent = clipExportBusy ? '✂ …' : '✂ Clip';
+      if (validRange) {
+        btnExp.title = `Export A–B clip (${formatTime(clipMarkerA)} → ${formatTime(clipMarkerB)}) via ffmpeg`;
+      }
+    }
+  }
+
+  function clearClipMarkers() {
+    clipMarkerA = null;
+    clipMarkerB = null;
+    syncVideoClipUi();
+  }
+
+  function setClipIn(sec) {
+    const { cur } = getPlaybackTiming();
+    const next = sec !== undefined ? Number(sec) : Number(cur || 0);
+    if (!Number.isFinite(next) || next < 0) return false;
+    clipMarkerA = next;
+    if (clipMarkerB !== null && clipMarkerB <= clipMarkerA) clipMarkerB = null;
+    syncVideoClipUi();
+    showToast(`Clip In (A): ${formatTime(clipMarkerA)}`);
+    return true;
+  }
+
+  function setClipOut(sec) {
+    const { cur } = getPlaybackTiming();
+    const next = sec !== undefined ? Number(sec) : Number(cur || 0);
+    if (!Number.isFinite(next) || next < 0) return false;
+    if (clipMarkerA === null) clipMarkerA = 0;
+    if (next <= clipMarkerA) {
+      showToast('Clip Out (B) must be after In (A)');
+      return false;
+    }
+    clipMarkerB = next;
+    syncVideoClipUi();
+    showToast(`Clip Out (B): ${formatTime(clipMarkerB)}`);
+    return true;
+  }
+
+  async function exportCurrentClip(opts = {}) {
+    const track = state?.tracks?.[state.currentIndex];
+    const inputPath = String(track?.localPath || track?.filePath || track?.path || '').trim();
+    if (!inputPath || !track?.isLocal) {
+      showToast('A–B clip export currently supports local files');
+      return { ok: false, error: 'Local file required.' };
+    }
+    if (clipMarkerA === null || clipMarkerB === null || clipMarkerB <= clipMarkerA) {
+      showToast('Set A and B clip markers first');
+      return { ok: false, error: 'Invalid A-B markers.' };
+    }
+    if (!bridge?.clip?.exportClip) {
+      showToast('Clip exporter unavailable');
+      return { ok: false, error: 'Bridge unavailable.' };
+    }
+    clipExportBusy = true;
+    syncVideoClipUi();
+    try {
+      const isVid = isTrackVideoCandidate(track);
+      const res = await bridge.clip.exportClip({
+        inputPath,
+        startSec: clipMarkerA,
+        endSec: clipMarkerB,
+        title: track.title || '',
+        isVideo: isVid,
+        format: opts.format || (isVid ? 'mp4' : 'wav'),
+        reencodeVideo: Boolean(opts.reencodeVideo),
+        reveal: opts.reveal !== false
+      });
+      if (res?.canceled) return res;
+      if (res?.ok) {
+        showToast(`Exported clip (${formatTime(res.durationSec)})`);
+      } else {
+        showToast(`Clip export failed: ${res?.error || 'error'}`);
+      }
+      return res;
+    } finally {
+      clipExportBusy = false;
+      syncVideoClipUi();
+    }
+  }
+
+  window.OmniDeckClip = {
+    getState: () => ({ a: clipMarkerA, b: clipMarkerB, busy: clipExportBusy }),
+    setIn: setClipIn,
+    setOut: setClipOut,
+    clear: clearClipMarkers,
+    exportClip: exportCurrentClip
+  };
+
   function saveCurrentMediaProgress(force = false) {
     if (!bridge?.library?.saveProgress) return;
     const track = state?.tracks?.[state.currentIndex];
@@ -4609,6 +4720,7 @@
       loadSubtitlesForTrack(track);
       loadSponsorSegmentsForTrack(track);
       syncVideoSaveBtn(track);
+      clearClipMarkers();
       syncVideoStageUi();
       if (deckPrefs.autoAnalyzeOnPlay !== false && !isTrackVideoCandidate(track) && bridge?.library?.analyzeSingleIfMissing) {
         const _fp = track?.localPath || track?.filePath || track?.path || '';
@@ -7639,6 +7751,12 @@
       }
     });
 
+    $('video-clip-a-btn')?.addEventListener('click', () => setClipIn());
+    $('video-clip-b-btn')?.addEventListener('click', () => setClipOut());
+    $('video-clip-a-btn')?.addEventListener('contextmenu', (e) => { e.preventDefault(); clearClipMarkers(); });
+    $('video-clip-b-btn')?.addEventListener('contextmenu', (e) => { e.preventDefault(); clearClipMarkers(); });
+    $('video-clip-export-btn')?.addEventListener('click', () => { exportCurrentClip(); });
+
     $('vid-sb-pill-btn')?.addEventListener('click', () => {
       if (!sbUndoSegment) return;
       const target = Math.max(0, Number(sbUndoSegment.start) || 0);
@@ -10433,6 +10551,66 @@
               showToast(`Playing ${resolved.length} local track${resolved.length === 1 ? '' : 's'} from Library`);
             }
           })();
+        } else if (cmd.type === 'omnideck-uri') {
+          const act = String(cmd.action || '').toLowerCase();
+          if (act === 'toggle') togglePlayPause();
+          else if (act === 'play') { if (audio && audio.paused) togglePlayPause(); }
+          else if (act === 'pause') { if (audio && !audio.paused) togglePlayPause(); }
+          else if (act === 'stop') stopPlayback();
+          else if (act === 'next') playNextTrack();
+          else if (act === 'prev') playPreviousTrack();
+          else if (act === 'mute') toggleMute();
+          else if (act === 'open-prefs') window.openDeckPreferences?.();
+          else if (act === 'export-clip') exportCurrentClip();
+          else if (act === 'seek' && typeof cmd.sec === 'number' && audio && audio.src) {
+            const dur = Number.isFinite(audio.duration) ? audio.duration : (state?.tracks?.[state.currentIndex]?.duration || Infinity);
+            audio.currentTime = Math.max(0, Math.min(dur, cmd.sec));
+            emitPlaybackMirror();
+          } else if (act === 'volume' && typeof cmd.level === 'number') {
+            setVolume(cmd.level);
+          } else if (act === 'open' && cmd.url) {
+            window.dispatchEvent(new CustomEvent('omnideck:send-web-url', {
+              detail: { url: cmd.url, audioOnly: Boolean(cmd.audioOnly) }
+            }));
+          } else if (act === 'search' && cmd.query) {
+            window.dispatchEvent(new CustomEvent('omnideck:search-youtube', {
+              detail: { query: cmd.query }
+            }));
+          } else if (act === 'workspace' && cmd.name) {
+            const list = window.OmniDeckPanels?.listWorkspaces?.() || [];
+            const q = String(cmd.name).toLowerCase();
+            const match = list.find((w) => String(w.id).toLowerCase() === q || String(w.name).toLowerCase() === q);
+            if (match && window.OmniDeckPanels?.activateWorkspace?.(match.id)) {
+              showToast(`Workspace: ${match.name}`);
+            } else {
+              showToast(`Workspace not found: ${cmd.name}`);
+            }
+          } else if (act === 'eq' && cmd.preset) {
+            const ok = window.OmniDeckDSP?.setEqPreset?.(cmd.preset);
+            showToast(ok ? `EQ Preset: ${cmd.preset}` : `EQ preset not found: ${cmd.preset}`);
+          } else if (act === 'play-file' && cmd.filePath) {
+            (async () => {
+              let resolved = [];
+              if (bridge?.library?.resolveTracks) {
+                try { resolved = await bridge.library.resolveTracks([cmd.filePath]); } catch {}
+              }
+              if ((!resolved || !resolved.length) && bridge?.registerDroppedPaths) {
+                try { resolved = await bridge.registerDroppedPaths([cmd.filePath]); } catch {}
+              }
+              if (resolved?.length) {
+                if (!state) state = { tracks: [], currentIndex: 0, currentTime: 0, playing: false, shuffle: false, repeat: 'off' };
+                state.tracks = resolved;
+                state.currentIndex = 0;
+                state.currentTime = 0;
+                loadTrack(0, true, 0);
+                saveState(true, false);
+                renderAll();
+                showToast(`Playing: ${resolved[0].title || cmd.filePath}`);
+              } else {
+                showToast('Could not open file from omnideck:// URI');
+              }
+            })();
+          }
         }
         return;
       }
