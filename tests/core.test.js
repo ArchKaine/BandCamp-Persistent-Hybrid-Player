@@ -305,7 +305,7 @@ test('plugin-manager: seeds bundled plugins once and respects user edits & unins
 
 test('auto-updater config: package.json publish block, version bump, and CI metadata', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '5.0.1');
+  assert.equal(pkg.version, '5.0.2');
   assert.ok(pkg.dependencies && pkg.dependencies['electron-updater'], 'electron-updater missing from dependencies');
   assert.ok(Array.isArray(pkg.build?.publish) && pkg.build.publish.length >= 1, 'build.publish missing');
   const ghPub = pkg.build.publish.find((p) => p.provider === 'github');

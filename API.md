@@ -1,4 +1,4 @@
-# OmniDeck Studio v5.0.1 — Developer & Plugin API Reference
+# OmniDeck Studio v5.0.2 — Developer & Plugin API Reference
 
 OmniDeck Studio v5 exposes six modular runtime surfaces and a zero-build local plugin format for extending the workstation without modifying core layout or playback internals:
 
