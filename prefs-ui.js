@@ -856,6 +856,10 @@
             <input type="checkbox" id="p-video-autopause-viz" ${dPrefs.videoAutoPauseViz !== false ? 'checked' : ''} />
             <span>Auto-pause Hero Visualizer, EQ RTA &amp; MilkDrop while video is playing</span>
           </label>
+          <div class="prefs-row" style="margin-top:4px;gap:6px;flex-wrap:wrap;">
+            <span id="p-ytdlp-status" class="prefs-hint" style="margin:0;">Web Video Engine (yt-dlp): checking…</span>
+            <button class="lib-btn" id="p-ytdlp-install-btn">Install / Update yt-dlp</button>
+          </div>
           <label class="prefs-check">
             <input type="checkbox" id="p-disable-hw-accel" ${desktopSettings[hwAccelOffKey] ? 'checked' : ''} />
             <span>Disable Hardware Acceleration (forces software rendering · requires restart)</span>
@@ -932,6 +936,35 @@
         }
       };
       updateGpuHwReadout();
+      const updateYtDlpReadout = async () => {
+        const el = pane.querySelector('#p-ytdlp-status');
+        const btn = pane.querySelector('#p-ytdlp-install-btn');
+        if (!el || !bridge?.webVideo?.getStatus) return;
+        try {
+          const st = await bridge.webVideo.getStatus();
+          if (st?.installed) {
+            el.textContent = `Web Video Engine (yt-dlp): Ready · v${st.version || 'installed'}${st.managed ? ' (managed)' : ' (system)'}`;
+            if (btn) btn.textContent = 'Update yt-dlp';
+          } else {
+            el.textContent = 'Web Video Engine (yt-dlp): Not installed (required for YouTube / web sites)';
+            if (btn) btn.textContent = 'Install yt-dlp';
+          }
+        } catch {
+          el.textContent = 'Web Video Engine (yt-dlp): unavailable';
+        }
+      };
+      updateYtDlpReadout();
+      pane.querySelector('#p-ytdlp-install-btn')?.addEventListener('click', async () => {
+        const btn = pane.querySelector('#p-ytdlp-install-btn');
+        if (!bridge?.webVideo?.installYtDlp) return;
+        if (btn) { btn.disabled = true; btn.textContent = 'Installing…'; }
+        setStatus('Downloading official yt-dlp binary…');
+        const res = await bridge.webVideo.installYtDlp();
+        if (btn) btn.disabled = false;
+        await updateYtDlpReadout();
+        window.dispatchEvent(new CustomEvent('omnideck:ytdlp-updated', { detail: res }));
+        setStatus(res?.ok ? `yt-dlp ready (v${res.version || 'latest'}).` : `yt-dlp install failed: ${res?.error || 'Error'}`);
+      });
       pane.querySelector('#p-low-spec-mode')?.addEventListener('change', (e) => {
         const val = e.target.value || 'auto';
         if (window.OmniDeckPerf?.setMode) window.OmniDeckPerf.setMode(val);
