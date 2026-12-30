@@ -156,6 +156,16 @@ if [[ "$SKIP_CHECKS" == false ]]; then
     echo "Error: checks or tests failed; aborting build." >&2
     exit 1
   fi
+  if [[ -n "${DISPLAY:-}" ]] || command -v xvfb-run >/dev/null 2>&1; then
+    echo ""
+    echo "==> Running npm run test:smoke..."
+    if ! npm run test:smoke; then
+      echo "Error: boot smoke test failed; aborting build." >&2
+      exit 1
+    fi
+  else
+    echo "Note: skipping npm run test:smoke (no DISPLAY or xvfb-run detected)."
+  fi
 fi
 
 STATUS_LINUX="SKIPPED"
@@ -212,6 +222,7 @@ if [[ -d dist ]]; then
     dist/*"${APP_VERSION}"*.AppImage
     dist/*"${APP_VERSION}"*.rpm
     dist/*"${APP_VERSION}"*.exe
+    dist/*"${APP_VERSION}"*.dmg
     dist/*"${APP_VERSION}"*.zip
     dist/*.yml
     dist/*"${APP_VERSION}"*.blockmap

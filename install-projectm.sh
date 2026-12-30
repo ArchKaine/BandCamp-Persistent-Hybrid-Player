@@ -100,7 +100,7 @@ fi
 # Mode: build4 — Compile libprojectM 4.x + frontend-sdl-cpp (projectMSDL)
 # -----------------------------------------------------------------------------
 echo "=================================================================="
-echo "  Bandcamp Studio Deck — Building libprojectM 4.x + projectMSDL"
+echo "  OmniDeck Studio — Building libprojectM 4.x + projectMSDL"
 echo "=================================================================="
 
 INSTALL_PREFIX="$HOME/.local/opt/projectm"
@@ -111,10 +111,23 @@ TEXTURE_DIR="$DATA_ROOT/textures"
 CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/projectM"
 WRAPPER_BIN="$HOME/.local/bin/projectMSDL"
 
-echo "==> Step 1/5: Installing Fedora/Nobara build dependencies via dnf..."
-run_root dnf install -y \
-  git cmake ninja-build gcc-c++ make pkgconf-pkg-config \
-  mesa-libGL-devel SDL2-devel poco-devel freetype-devel
+echo "==> Step 1/5: Installing build dependencies..."
+if command -v dnf >/dev/null 2>&1; then
+  run_root dnf install -y \
+    git cmake ninja-build gcc-c++ make pkgconf-pkg-config \
+    mesa-libGL-devel SDL2-devel poco-devel freetype-devel
+elif command -v apt-get >/dev/null 2>&1; then
+  run_root apt-get update
+  run_root apt-get install -y \
+    git cmake ninja-build g++ make pkg-config \
+    libgl1-mesa-dev libsdl2-dev libpoco-dev libfreetype-dev
+elif command -v pacman >/dev/null 2>&1; then
+  run_root pacman -S --needed --noconfirm \
+    git cmake ninja gcc make pkgconf \
+    mesa sdl2 poco freetype2
+else
+  echo "Warning: unknown package manager; ensure git, cmake, ninja, g++, pkg-config, OpenGL, SDL2, Poco, and FreeType dev headers are installed." >&2
+fi
 
 mkdir -p "$BUILD_ROOT" "$INSTALL_PREFIX" "$DATA_ROOT" "$CFG_DIR" "$HOME/.local/bin"
 
