@@ -8,7 +8,10 @@
 
   const SEEK_IDS = new Set(['seek', 'shade-seek', 'th-seek']);
   const lastRightClick = new WeakMap();
+  const wheelAccum = new WeakMap();
   const DBL_RCLICK_MS = 420;
+  const FINE_WHEEL_THRESHOLD = 24;
+  const FINE_WHEEL_RESET_MS = 200;
 
   function getDecimals(num) {
     const s = String(num);
@@ -52,6 +55,9 @@
       wheelFineMod: 'shift'
     };
     if (!mcfg.wheelEnabled) return;
+    const dx = Number(e.deltaX) || 0;
+    const dy = Number(e.deltaY) || 0;
+    if (!dy || Math.abs(dy) < Math.abs(dx)) return;
 
     e.preventDefault();
 
@@ -62,7 +68,24 @@
     const cur = Number(el.value);
     if (!Number.isFinite(cur) || !Number.isFinite(min) || !Number.isFinite(max) || max <= min) return;
 
-    const dir = (e.deltaY < 0 ? 1 : -1) * (mcfg.wheelInvert ? -1 : 1);
+    let effDeltaY = dy;
+    if ((e.deltaMode === 0 || e.deltaMode === undefined) && Math.abs(dy) < 20) {
+      const now = performance.now();
+      const prev = wheelAccum.get(el) || { acc: 0, ts: 0 };
+      let acc = (now - prev.ts > FINE_WHEEL_RESET_MS || (prev.acc !== 0 && Math.sign(prev.acc) !== Math.sign(dy)))
+        ? 0
+        : prev.acc;
+      acc += dy;
+      if (Math.abs(acc) < FINE_WHEEL_THRESHOLD) {
+        wheelAccum.set(el, { acc, ts: now });
+        return;
+      }
+      effDeltaY = Math.sign(acc);
+      acc -= FINE_WHEEL_THRESHOLD * Math.sign(acc);
+      wheelAccum.set(el, { acc, ts: now });
+    }
+
+    const dir = (effDeltaY < 0 ? 1 : -1) * (mcfg.wheelInvert ? -1 : 1);
     const fineHeld = mcfg.wheelFineMod === 'ctrl'
       ? (e.ctrlKey || e.metaKey)
       : mcfg.wheelFineMod === 'alt'

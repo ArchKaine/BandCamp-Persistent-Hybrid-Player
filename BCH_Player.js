@@ -4134,14 +4134,26 @@
     }
     if (!e.altKey || e.ctrlKey || e.metaKey) return;
 
-    const key = e.key.toLowerCase();
+    let key = (e.key || '').toLowerCase();
+    if (key === 'dead' || (key.length === 1 && key.charCodeAt(0) > 127)) {
+      const codeMap = {
+        KeyP: 'p',
+        BracketLeft: '[',
+        BracketRight: ']',
+        KeyM: 'm',
+        KeyS: 's',
+        KeyR: 'r',
+        KeyB: 'b'
+      };
+      if (codeMap[e.code]) key = codeMap[e.code];
+    }
     if (key === 'p') {
       e.preventDefault();
       togglePlayPause();
-    } else if (e.key === '[') {
+    } else if (key === '[') {
       e.preventDefault();
       playPreviousTrack();
-    } else if (e.key === ']') {
+    } else if (key === ']') {
       e.preventDefault();
       playNextTrack();
     } else if (key === 'm') {

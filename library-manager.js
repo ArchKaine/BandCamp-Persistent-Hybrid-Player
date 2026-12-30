@@ -73,7 +73,7 @@ function walkLibraryFiles(dir, audioOut = [], playlistOut = [], visitedDirs = ne
     return;
   }
   for (const ent of entries) {
-    if (ent.name.startsWith('.')) continue;
+    if (ent.name.startsWith('.') || ent.name === '__MACOSX') continue;
     if (process.platform === 'win32' && WIN_SKIP_DIRS.has(ent.name.toLowerCase())) continue;
     const full = path.join(dir, ent.name);
     let isDir = ent.isDirectory();
@@ -190,7 +190,7 @@ function resolveFfmpegCommand() {
   if (cachedFfmpegCmd) return cachedFfmpegCmd;
   const candidates = [];
   if (process.platform === 'darwin') {
-    candidates.push('/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', 'ffmpeg');
+    candidates.push('/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/opt/local/bin/ffmpeg', 'ffmpeg');
   } else if (process.platform === 'win32') {
     const localAppData = process.env.LOCALAPPDATA || '';
     const programFiles = process.env.ProgramFiles || process.env.PROGRAMFILES || 'C:\\Program Files';
@@ -682,7 +682,7 @@ class LibraryManager {
 
   setWindowLayout({ libraryOpen }) {
     const win = this.getDeckWindow();
-    if (!win || win.isDestroyed() || this.isShaded()) return false;
+    if (!win || win.isDestroyed() || this.isShaded() || win.isFullScreen?.() || win.isMaximized?.()) return false;
     const b = win.getBounds();
     const wa = screen.getDisplayMatching(b).workArea;
 
@@ -1466,7 +1466,7 @@ class LibraryManager {
     return new Promise((resolve) => {
       const id = this._lufsWorkerSeq++;
       this._lufsWorkerPending.set(id, resolve);
-      this._lufsWorker.postMessage({ id, filePath });
+      this._lufsWorker.postMessage({ id, filePath, ffmpegBin: _resolveAnalysisFfmpeg() });
     });
   }
 
@@ -1832,9 +1832,11 @@ class LibraryManager {
           .join(path.sep);
         const dest = path.resolve(root, `${relRendered}${ext}`);
         const changed = path.resolve(src) !== dest;
-        const conflict = changed && (seenTargets.has(dest.toLowerCase()) || fs.existsSync(dest));
+        const isCaseOnlyRename = changed && (process.platform === 'darwin' || process.platform === 'win32')
+          && path.resolve(src).toLowerCase() === dest.toLowerCase();
+        const conflict = changed && (seenTargets.has(dest.toLowerCase()) || (!isCaseOnlyRename && fs.existsSync(dest)));
         seenTargets.add(dest.toLowerCase());
-        items.push({ from: src, to: dest, changed, conflict });
+        items.push({ from: src, to: dest, changed, conflict, isCaseOnlyRename });
       }
       return { ok: true, baseDir: root, items };
     };
@@ -1858,14 +1860,20 @@ class LibraryManager {
         }
         try {
           fs.mkdirSync(path.dirname(item.to), { recursive: true });
-          try {
-            fs.renameSync(item.from, item.to);
-          } catch (err) {
-            if (err && err.code === 'EXDEV') {
-              fs.copyFileSync(item.from, item.to);
-              fs.unlinkSync(item.from);
-            } else {
-              throw err;
+          if (item.isCaseOnlyRename) {
+            const tmpPath = `${item.to}.omnideck-case-${process.pid}-${Date.now()}`;
+            fs.renameSync(item.from, tmpPath);
+            fs.renameSync(tmpPath, item.to);
+          } else {
+            try {
+              fs.renameSync(item.from, item.to);
+            } catch (err) {
+              if (err && err.code === 'EXDEV') {
+                fs.copyFileSync(item.from, item.to);
+                fs.unlinkSync(item.from);
+              } else {
+                throw err;
+              }
             }
           }
           moved.push({ from: item.from, to: item.to });
@@ -2155,7 +2163,8 @@ class LibraryManager {
         const res = await new Promise((resolve) => {
           let errTail = '';
           const args = ['-y', '-hide_banner', '-loglevel', 'error', '-i', inPath, ...cfg.args, outPath];
-          const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+          const ffmpegBin = resolveFfmpegCommand();
+          const proc = spawn(ffmpegBin, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
           this._transcodeProc = proc;
           proc.stderr.on('data', (d) => { errTail = (errTail + d.toString()).slice(-600); });
           proc.on('error', (err) => {
@@ -2184,4 +2193,4 @@ class LibraryManager {
   }
 }
 
-module.exports = { LibraryManager, walkLibraryFiles, parseWindowsLibraryMsUrls, decodeXmlBuffer };
+module.exports = { LibraryManager, walkLibraryFiles, parseWindowsLibraryMsUrls, decodeXmlBuffer, resolveFfmpegCommand };
