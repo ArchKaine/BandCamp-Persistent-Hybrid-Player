@@ -39,6 +39,8 @@ const { createWebStreamManager } = require('./main/web-stream-protocol');
 const { createBandcampViewManager } = require('./main/bandcamp-view');
 const { createLauncherManager } = require('./main/launcher-manager');
 const { createProfileBackupManager } = require('./main/profile-backup');
+const { createOmnideckProtocolManager } = require('./main/omnideck-protocol');
+const { createClipExporterManager } = require('./main/clip-exporter');
 
 const PARTITION = 'persist:bandcamp';
 const BANDCAMP_HOME = 'https://bandcamp.com/';
@@ -4581,6 +4583,7 @@ ipcMain.handle('lyrics:set-aot', (_e, flag) => {
   webStreamManager.registerIpc(ipcMain);
   launcherManager.registerIpc(ipcMain);
   profileBackupManager.registerIpc(ipcMain);
+  clipExporterManager.registerIpc(ipcMain);
 
 ipcMain.handle('deck:get-app-update', () => {
     appUpdateState.dismissedVersion = String(settings?.dismissedAppUpdateVersion || '');
@@ -5531,6 +5534,22 @@ const profileBackupManager = createProfileBackupManager({
   getOwnerWindow: () => deckWindow || mainWindow || null
 });
 
+const omnideckProtocolManager = createOmnideckProtocolManager({
+  createDeckWindow,
+  getDeckWindow: () => deckWindow
+});
+
+const clipExporterManager = createClipExporterManager({
+  app,
+  dialog,
+  shell,
+  resolveFfmpeg: () => {
+    const { resolveFfmpegCommand } = require('./library-manager');
+    return findExecutable(['ffmpeg']) || resolveFfmpegCommand();
+  },
+  getOwnerWindow: () => deckWindow || mainWindow || null
+});
+
 function installSessionAdBlocker() {
   adblockExtensionsManager.installSessionAdBlocker();
 }
@@ -5583,12 +5602,23 @@ function dispatchOpenFiles(paths) {
 }
 
 app.on('second-instance', (_event, commandLine, workingDirectory) => {
+  if (omnideckProtocolManager.handleArgv(commandLine)) return;
   const mediaPaths = extractLaunchMediaPaths(commandLine, workingDirectory);
   if (mediaPaths.length) {
     dispatchOpenFiles(mediaPaths);
   } else {
     focusPreferredWindow();
   }
+});
+
+app.on('open-url', (event, rawUrl) => {
+  event.preventDefault();
+  if (!rawUrl || typeof rawUrl !== 'string') return;
+  if (!app.isReady()) {
+    setTimeout(() => omnideckProtocolManager.dispatchUri(rawUrl), 500);
+    return;
+  }
+  omnideckProtocolManager.dispatchUri(rawUrl);
 });
 
 function dispatchMacOpenFiles() {
@@ -5806,6 +5836,8 @@ if (gotSingleLock) {
     if (pendingMacOpenFiles.length) {
       dispatchMacOpenFiles();
     }
+    omnideckProtocolManager.handleArgv(process.argv);
+    omnideckProtocolManager.flushPending();
   });
 }
 

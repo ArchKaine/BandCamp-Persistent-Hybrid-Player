@@ -2115,6 +2115,75 @@ test('Profile Backup & Restore: round-trip zip, SQLite snapshot, cache exclusion
   assert.ok(prefsJs.includes('p-backup-restore'));
 });
 
+test('Phase 4: omnideck:// local control protocol & ffmpeg A-B clip exporter', () => {
+  const { parseOmnideckUri, extractOmnideckUris } = require('../main/omnideck-protocol');
+  const { buildFfmpegClipArgs, sanitizeBaseName } = require('../main/clip-exporter');
+
+  assert.deepEqual(parseOmnideckUri('omnideck://play')?.action, 'play');
+  assert.equal(parseOmnideckUri('omnideck://play-pause')?.action, 'toggle');
+  assert.equal(parseOmnideckUri('omnideck://seek?sec=95.5')?.sec, 95.5);
+  assert.equal(parseOmnideckUri('omnideck://volume?level=75')?.level, 0.75);
+  assert.equal(parseOmnideckUri('omnideck://volume?level=0.4')?.level, 0.4);
+  assert.equal(parseOmnideckUri('omnideck://open?url=https%3A%2F%2Fyoutu.be%2Fabc&audio=1')?.audioOnly, true);
+  assert.equal(parseOmnideckUri('omnideck://search?q=live%20jazz')?.query, 'live jazz');
+  assert.equal(parseOmnideckUri('omnideck://workspace?name=Video')?.name, 'Video');
+  assert.equal(parseOmnideckUri('omnideck://eq?preset=Rock')?.preset, 'Rock');
+  assert.equal(parseOmnideckUri('omnideck://export-clip')?.action, 'export-clip');
+  assert.equal(parseOmnideckUri('omnideck://play-file?path=%2Ftmp%2Fsong.flac')?.filePath, '/tmp/song.flac');
+
+  // Security & validation rejections
+  assert.equal(parseOmnideckUri('https://example.com'), null);
+  assert.equal(parseOmnideckUri('omnideck://open?url=javascript%3Aalert(1)'), null);
+  assert.equal(parseOmnideckUri('omnideck://seek?sec=-5'), null);
+  assert.equal(parseOmnideckUri('omnideck://volume?level=150'), null);
+  assert.equal(parseOmnideckUri('omnideck://play-file?path=relative/song.flac'), null);
+  assert.equal(parseOmnideckUri('omnideck://unknown-action'), null);
+
+  assert.deepEqual(extractOmnideckUris(['electron', '.', 'omnideck://next', '--flag']), ['omnideck://next']);
+
+  // ffmpeg clip exporter args & sanitization
+  assert.equal(sanitizeBaseName('Artist: Live? / 2026'), 'Artist_ Live_ _ 2026');
+  const wavArgs = buildFfmpegClipArgs({
+    inputPath: '/in/song.flac',
+    outputPath: '/out/clip.wav',
+    startSec: 12.5,
+    endSec: 42.5,
+    format: 'wav'
+  });
+  assert.ok(wavArgs.includes('-ss') && wavArgs.includes('12.500'));
+  assert.ok(wavArgs.includes('-t') && wavArgs.includes('30.000'));
+  assert.ok(wavArgs.includes('pcm_s24le'));
+
+  const mp4CopyArgs = buildFfmpegClipArgs({
+    inputPath: '/in/video.mkv',
+    outputPath: '/out/clip.mp4',
+    startSec: 5,
+    endSec: 20,
+    format: 'mp4'
+  });
+  assert.ok(mp4CopyArgs.includes('-c') && mp4CopyArgs.includes('copy'));
+  assert.throws(() => buildFfmpegClipArgs({ inputPath: '/a', outputPath: '/b', startSec: 10, endSec: 5, format: 'wav' }));
+
+  const clipSrc = fs.readFileSync(path.join(ROOT, 'main', 'clip-exporter.js'), 'utf8');
+  assert.ok(clipSrc.includes('windowsHide: true'), 'clip-exporter.js must pass windowsHide: true to spawn()');
+
+  const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  assert.ok(mainJs.includes("app.on('open-url'"));
+  assert.ok(mainJs.includes('omnideckProtocolManager.handleArgv(commandLine)'));
+  assert.ok(mainJs.includes('clipExporterManager.registerIpc(ipcMain)'));
+
+  const preloadJs = fs.readFileSync(path.join(ROOT, 'deck-preload.js'), 'utf8');
+  assert.ok(preloadJs.includes('exportClip:'));
+
+  const deckHtml = fs.readFileSync(path.join(ROOT, 'deck.html'), 'utf8');
+  for (const id of ['video-clip-a-btn', 'video-clip-b-btn', 'video-clip-export-btn']) {
+    assert.ok(deckHtml.includes(`id="${id}"`), `deck.html must include #${id}`);
+  }
+  const deckJs = fs.readFileSync(path.join(ROOT, 'deck.js'), 'utf8');
+  assert.ok(deckJs.includes('window.OmniDeckClip = {'));
+  assert.ok(deckJs.includes("cmd.type === 'omnideck-uri'"));
+});
+
 
 
 
