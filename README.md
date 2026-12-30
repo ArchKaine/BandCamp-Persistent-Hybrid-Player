@@ -4,7 +4,7 @@
 
 **OmniDeck Studio** *(formerly Bandcamp Persistent Hybrid Player / BCH Player)* keeps your music and video playing uninterrupted while you browse Bandcamp or the web—embedded inside a workspace tab or popped out on a second monitor—while doubling as a full local media library, real-time mastering EQ/DSP rack, Audio Lab, Smart Auto-DJ workstation, and extensible plugin host.
 
-* **OmniDeck Studio (Desktop):** `v5.0.2` (Linux, Windows, macOS)
+* **OmniDeck Studio (Desktop):** `v5.0.3` (Linux, Windows, macOS)
 * **Bundled Browser Userscript:** `BCH_Player.js` `v1.9.0`
 * **Documentation:** **[User Manual (`MANUAL.md`)](MANUAL.md)** · **[Developer & Plugin API (`API.md`)](API.md)** · **[Release Notes (`RELEASE_NOTES.md`)](RELEASE_NOTES.md)**
 
@@ -130,8 +130,8 @@ Zero analytics, telemetry, or tracking. Network access is limited to Bandcamp st
 | File | Audience | Contents |
 | --- | --- | --- |
 | **[README.md](README.md)** | Everyone | Quick start, highlights, 13 bundled plugins, and essential shortcuts |
-| **[README.txt](README.txt)** | Plain-text readers | Compact `v5.0.2` setup, launch, and troubleshooting guide |
-| **[RELEASE_NOTES.md](RELEASE_NOTES.md)** | Upgraders | Release notes for `v5.0.2` plus post-release updates on `main` (PRs #4–#19) |
+| **[README.txt](README.txt)** | Plain-text readers | Compact `v5.0.3` setup, launch, and troubleshooting guide |
+| **[RELEASE_NOTES.md](RELEASE_NOTES.md)** | Upgraders | Release notes for `v5.0.3` (rolling up PRs #4–#20 plus `v5.0.2` hardening) |
 | **[MANUAL.md](MANUAL.md)** | Everyday & power users | Complete guide: install, workspaces, Video Stage/AdBlock/SponsorBlock, dual-deck DSP & Context-Aware profiles, 13 plugins, Unified Library v3, `omnideck://`, backups, shortcuts & troubleshooting |
 | **[API.md](API.md)** | Plugin authors & contributors | Reference for `OmniDeckPanels`, `OmniDeckDSP`, `OmniDeckContextDSP`, `OmniDeckClip`, `OmniDeckQueue`, `OmniDeckVideoUI`, `OmniDeckAutoDJ`, `deckBridge`, `main/` modules, SQLite schema v3, and plugin lifecycle |
 | **[docs/index.html](docs/index.html)** | Web / GitHub Pages | Landing page showcasing OmniDeck Studio & `BCH_Player.js` |

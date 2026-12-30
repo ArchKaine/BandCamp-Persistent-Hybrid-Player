@@ -1,4 +1,4 @@
-# OmniDeck Studio v5.0.2 — Complete User Manual
+# OmniDeck Studio v5.0.3 — Complete User Manual
 
 > **Everything you need to install, customize, master, and get the most out of OmniDeck Studio across Linux, Windows, and macOS.**
 
