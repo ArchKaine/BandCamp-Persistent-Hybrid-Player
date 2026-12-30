@@ -1,10 +1,10 @@
-# OmniDeck Studio v5.0.2 — Release Notes
+# OmniDeck Studio v5.0.3 — Release Notes
 
-**OmniDeck Studio v5.0.2** is a cross-platform hardening release combining the zero-setup pure-JS media engine, hybrid auto-updater, bundled plugins, and comprehensive **macOS (`darwin`)** and **Windows (`win32`)** stability, packaging, filesystem, and UI bugfix passes since `v5.0.0`—plus ongoing media-studio upgrades on `main` (PRs #4–#19).
+**OmniDeck Studio v5.0.3** rolls up all major upgrades on `main` since `v5.0.2` (PRs #4–#20): local & web video routed through the Web Audio DSP chain, Pro On-Video OSD, SponsorBlock, built-in AdBlock, unpacked Chrome Extension Loader, Low-Performance / No-GPU Mode, 13 upgraded bundled plugins, Phase 1 safety net (ESLint v10 + boot smoke test + Linux `inotify` guard), Phase 2 modularization & cross-platform OS launcher manager, Unified Media Library v3 (`Streams` & `Continue`), Universal `Ctrl+K` Omnibar `v1.1.0`, opt-in Context-Aware Music vs. Video/Speech DSP auto-profiles, Unified Profile Backup & Restore (`.zip`), `omnideck://` local control protocol, `ffmpeg` A–B clip export, `video-stage-ui.js` extraction, and Media Library / Preferences UI overlap fixes—alongside all prior `v5.0.2` Windows and macOS hardening.
 
 ---
 
-## Post-v5.0.2 Updates on `main` (PRs #4–#19)
+## What's New in v5.0.3 (PRs #4–#20)
 
 ### Video Studio, SponsorBlock, AdBlock & Extensions (PRs #5–#10)
 * **Local Video Through the Web Audio DSP Chain (PR #5, #6):** Added local video playback routed through EQ/DSP/Limiter/Analog Glue, drag-and-drop auto-play with `uri-list` fallback, `.srt`/`.vtt` subtitles, Theater Mode takeover, BSP video layout, and MilkDrop auto-pause during video playback.

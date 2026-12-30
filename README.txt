@@ -1,4 +1,4 @@
-OmniDeck Studio v5.0.2 (Desktop) — with BCH_Player.js v1.9.0
+OmniDeck Studio v5.0.3 (Desktop) — with BCH_Player.js v1.9.0
 Cross-platform media studio, mastering DSP bench, local/web video player, and persistent Bandcamp player.
 
 Quick Start (from source):
