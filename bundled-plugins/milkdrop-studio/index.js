@@ -247,14 +247,27 @@
     let bcAllowLowSpecOverride = false;
     let bcResizeObs = null;
 
+    function isVideoPaused() {
+      return Boolean(window.OmniDeckPerf?.shouldPauseVizForVideo?.());
+    }
+
     function isLowSpecPaused() {
-      return Boolean(window.OmniDeckPerf?.isLowSpec?.() && !bcAllowLowSpecOverride);
+      return isVideoPaused() || Boolean(window.OmniDeckPerf?.isLowSpec?.() && !bcAllowLowSpecOverride);
     }
 
     function showLowSpecPauseOverlay() {
       const msgEl = el('#mds-bc-msg');
       if (!msgEl) return;
       msgEl.hidden = false;
+      if (isVideoPaused()) {
+        msgEl.style.pointerEvents = 'none';
+        msgEl.innerHTML = `
+          <div style="display:flex;flex-direction:column;align-items:center;gap:6px;max-width:340px;">
+            <div><strong>Embedded MilkDrop auto-paused</strong><br><span style="opacity:0.8;font-size:11px;">Video playback is active — MilkDrop will resume automatically when video stops.</span></div>
+          </div>
+        `;
+        return;
+      }
       msgEl.style.pointerEvents = 'auto';
       msgEl.innerHTML = `
         <div style="display:flex;flex-direction:column;align-items:center;gap:8px;max-width:340px;">
@@ -751,6 +764,20 @@
     };
     window.addEventListener('omnideck:perf-mode-changed', onPerfChanged);
 
+    const onVideoStateChanged = () => {
+      if (destroyed || activeTab !== 'embedded') return;
+      if (isLowSpecPaused()) {
+        stopBcLoop();
+        showLowSpecPauseOverlay();
+      } else {
+        const msgEl = el('#mds-bc-msg');
+        if (msgEl && bcViz) { msgEl.style.pointerEvents = 'none'; msgEl.hidden = true; }
+        stopBcLoop();
+        startBcLoop();
+      }
+    };
+    window.addEventListener('omnideck:video-state', onVideoStateChanged);
+
     // Pre-populate MilkDrop preset list even before playback initializes AudioContext
     if (!isLowSpecPaused()) {
       ensureButterchurnLoaded().then(({ presets }) => {
@@ -770,6 +797,7 @@
       destroyed = true;
       stopBcLoop();
       window.removeEventListener('omnideck:perf-mode-changed', onPerfChanged);
+      window.removeEventListener('omnideck:video-state', onVideoStateChanged);
       if (bcResizeObs) { try { bcResizeObs.disconnect(); } catch {} }
       if (typeof offPmStatus === 'function') offPmStatus();
       if (typeof offPmState === 'function') offPmState();

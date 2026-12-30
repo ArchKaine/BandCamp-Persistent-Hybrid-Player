@@ -8,6 +8,8 @@ const DEFAULT_DECK_PREFS = {
   eqOpen: false,
   queueOpen: true,
   lyricsOpen: false,
+  videoOpen: false,
+  videoAutoPauseViz: true,
   gapless: true,
   crossfadeSec: 0,
   crossfadeBpmSync: false,
@@ -121,6 +123,8 @@ function applyDeckPrefsPatch(target, patch) {
   if (typeof patch.eqOpen === 'boolean') target.eqOpen = patch.eqOpen;
   if (typeof patch.queueOpen === 'boolean') target.queueOpen = patch.queueOpen;
   if (typeof patch.lyricsOpen === 'boolean') target.lyricsOpen = patch.lyricsOpen;
+  if (typeof patch.videoOpen === 'boolean') target.videoOpen = patch.videoOpen;
+  if (typeof patch.videoAutoPauseViz === 'boolean') target.videoAutoPauseViz = patch.videoAutoPauseViz;
   if (typeof patch.gapless === 'boolean') target.gapless = patch.gapless;
   if (typeof patch.crossfadeSec === 'number' && Number.isFinite(patch.crossfadeSec)) {
     target.crossfadeSec = Math.round(Math.max(0, Math.min(10, patch.crossfadeSec)) * 2) / 2;

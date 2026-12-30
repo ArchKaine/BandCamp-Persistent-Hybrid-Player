@@ -8,6 +8,7 @@ const {
   writeReplayGainTags
 } = require('./tag-engine');
 const { inspectAudioZip, extractAudioZip } = require('./zip-utils');
+const { VIDEO_EXTENSIONS, isVideoPath } = require('./video-utils');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -17,7 +18,8 @@ const { app, dialog, shell, screen, BrowserWindow, ipcMain } = require('electron
 
 const AUDIO_EXTS = new Set([
   '.mp3', '.flac', '.ogg', '.oga', '.opus', '.wav', '.m4a', '.aac', '.webm',
-  '.mp4', '.m4b', '.aiff', '.aif', '.alac', '.wma', '.wv', '.ape'
+  '.mp4', '.m4b', '.aiff', '.aif', '.alac', '.wma', '.wv', '.ape',
+  ...VIDEO_EXTENSIONS
 ]);
 const PLAYLIST_EXTS = new Set(['.m3u', '.m3u8']);
 
@@ -1049,6 +1051,7 @@ class LibraryManager {
                   rgAlbumPeak: typeof m.rgAlbumPeak === 'number' ? m.rgAlbumPeak : null,
                   bitrate: Number(m.bitrate) || 0,
                   codec: m.codec || path.extname(f).slice(1).toUpperCase(),
+                  mediaType: isVideoPath(f) ? 'video' : 'audio',
                   hasArt: !!m.hasArt,
                   size: st ? st.size : 0,
                   mtimeMs: st ? st.mtimeMs : 0,
@@ -1121,6 +1124,7 @@ class LibraryManager {
         rgAlbumPeak: typeof m.rgAlbumPeak === 'number' ? m.rgAlbumPeak : null,
         bitrate: Number(m.bitrate) || 0,
         codec: m.codec || path.extname(filePath).slice(1).toUpperCase(),
+        mediaType: isVideoPath(filePath) ? 'video' : 'audio',
         hasArt: !!m.hasArt,
         size: st.size,
         mtimeMs: st.mtimeMs,
@@ -1380,6 +1384,7 @@ class LibraryManager {
 
   async analyzeSingleIfMissing(filePath, opts = {}) {
     if (!filePath) return { ok: false, error: 'Missing filePath' };
+    if (isVideoPath(filePath) && !opts.force) return { ok: true, changed: false, skipped: true };
     const { lookup } = this._getTrackStore();
     const t = lookup(filePath);
     if (!t) return { ok: false, error: 'Track not in library' };
@@ -1425,9 +1430,10 @@ class LibraryManager {
     const { allTracks, lookup } = this._getTrackStore();
     const candidates = paths.length
       ? paths.map((p) => lookup(p)).filter(Boolean)
-      : allTracks.filter((t) => t && t.path);
+      : allTracks.filter((t) => t && t.path && !isVideoPath(t.path));
 
     const targets = candidates.filter((t) => {
+      if (isVideoPath(t.path) && !paths.length) return false;
       if (force) return true;
       const isLossless = LOSSLESS_EXTS.has(path.extname(t.path || '').toLowerCase());
       const needDR = runDR && t.drScore == null;
@@ -1512,7 +1518,7 @@ class LibraryManager {
     const { allTracks, lookup } = this._getTrackStore();
     const targets = paths.length
       ? paths.map((p) => lookup(p)).filter(Boolean)
-      : allTracks.filter((t) => t && t.path && (t.bpm == null || !t.camelot));
+      : allTracks.filter((t) => t && t.path && !isVideoPath(t.path) && (t.bpm == null || !t.camelot));
     let done = 0, updated = 0, failed = 0, lastError = '';
     for (const t of targets) {
       const res = await analyzeTrackBpmKey(t.path);
@@ -1630,7 +1636,7 @@ class LibraryManager {
     const { allTracks, lookup } = this._getTrackStore();
     const targets = paths.length
       ? paths.map((p) => lookup(p)).filter(Boolean)
-      : allTracks.filter((t) => t && t.path && t.drScore == null);
+      : allTracks.filter((t) => t && t.path && !isVideoPath(t.path) && t.drScore == null);
     let done = 0, updated = 0, failed = 0, lastError = '';
     for (const t of targets) {
       const res = await analyzeTrackDR(t.path);
@@ -1666,7 +1672,7 @@ class LibraryManager {
 
     let targets = reqPaths
       ? Array.from(reqPaths).map((p) => lookup(p)).filter(Boolean)
-      : allTracks.filter((t) => t && t.path);
+      : allTracks.filter((t) => t && t.path && !isVideoPath(t.path));
 
     if (!force) {
       targets = targets.filter((t) => typeof t.rgTrackGain !== 'number');

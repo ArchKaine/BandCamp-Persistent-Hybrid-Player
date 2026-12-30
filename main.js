@@ -26,6 +26,13 @@ const { DEFAULT_DECK_PREFS, applyDeckPrefsPatch } = require('./deck-prefs-schema
 
 const { extractEmbeddedArt, extractEmbeddedLyrics } = require('./tag-engine');
 const { inspectAudioZip, parseWszSkin } = require('./zip-utils');
+const {
+  VIDEO_EXTENSIONS,
+  VIDEO_EXT_SET,
+  isVideoPath,
+  convertSrtToVtt,
+  parseFfmpegDurationSec
+} = require('./video-utils');
 
 const PARTITION = 'persist:bandcamp';
 const BANDCAMP_HOME = 'https://bandcamp.com/';
@@ -54,7 +61,8 @@ const ALLOWED_XHR_HOSTS = [
 
 const AUDIO_EXTENSIONS = new Set([
   '.mp3', '.flac', '.ogg', '.oga', '.opus', '.wav', '.m4a', '.aac', '.webm',
-  '.mp4', '.m4b', '.aiff', '.aif', '.alac'
+  '.mp4', '.m4b', '.aiff', '.aif', '.alac',
+  ...VIDEO_EXTENSIONS
 ]);
 
 const MIME_MAP = {
@@ -69,12 +77,18 @@ const MIME_MAP = {
   '.wav': 'audio/wav',
   '.m4a': 'audio/mp4',
   '.m4b': 'audio/mp4',
-  '.mp4': 'audio/mp4',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mkv': 'video/x-matroska',
+  '.mov': 'video/quicktime',
+  '.avi': 'video/x-msvideo',
+  '.ogv': 'video/ogg',
+  '.ts': 'video/mp2t',
   '.alac': 'audio/mp4',
   '.aiff': 'audio/aiff',
   '.aif': 'audio/aiff',
   '.aac': 'audio/aac',
-  '.webm': 'audio/webm',
+  '.webm': 'video/webm',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.png': 'image/png',
@@ -1240,6 +1254,15 @@ async function resolveTrackArtOnDemand(audioPath) {
   return job;
 }
 
+const activeVideoTranscodes = new Set();
+
+function stopAllVideoTranscodes() {
+  for (const proc of [...activeVideoTranscodes]) {
+    try { proc.kill('SIGKILL'); } catch {}
+    activeVideoTranscodes.delete(proc);
+  }
+}
+
 function registerLocalAudioProtocol() {
   const localProtocolHandler = async (request) => {
     try {
@@ -1256,6 +1279,64 @@ function registerLocalAudioProtocol() {
 
       const parsed = new URL(request.url);
       const id = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+
+      // Live ffmpeg WebM (VP8 + Opus) fallback transcode stream for codecs Electron cannot decode natively (e.g. H.264/HEVC/MKV/AC-3)
+      if (parsed.hostname === 'video-transcode') {
+        const srcPath = localTrackMap.get(id) || null;
+        if (!srcPath || !fs.existsSync(srcPath)) {
+          return new Response('Not found', { status: 404 });
+        }
+        const startSec = Math.max(0, Number(parsed.searchParams.get('t')) || 0);
+        const lowSpec = parsed.searchParams.get('low') === '1';
+        const { resolveFfmpegCommand } = require('./library-manager');
+        const ffmpegBin = findExecutable(['ffmpeg']) || resolveFfmpegCommand();
+        const scaleExpr = lowSpec ? "scale='min(854,iw)':-2" : "scale='min(1280,iw)':-2";
+        const vBitrate = lowSpec ? '1200k' : '2500k';
+        const args = [
+          '-hide_banner',
+          '-loglevel', 'error',
+          ...(startSec > 0.05 ? ['-ss', startSec.toFixed(2)] : []),
+          '-i', srcPath,
+          '-map', '0:v:0?',
+          '-map', '0:a:0?',
+          '-vf', scaleExpr,
+          '-c:v', 'libvpx',
+          '-deadline', 'realtime',
+          '-cpu-used', '6',
+          '-crf', lowSpec ? '32' : '28',
+          '-b:v', vBitrate,
+          '-c:a', 'libopus',
+          '-b:a', '192k',
+          '-f', 'webm',
+          '-cluster_time_limit', '1000',
+          '-cluster_size_limit', '2097152',
+          'pipe:1'
+        ];
+        const proc = spawn(ffmpegBin, args, {
+          stdio: ['ignore', 'pipe', 'ignore'],
+          windowsHide: true
+        });
+        activeVideoTranscodes.add(proc);
+        const cleanupProc = () => {
+          activeVideoTranscodes.delete(proc);
+          try { if (!proc.killed) proc.kill('SIGKILL'); } catch {}
+        };
+        proc.once('close', () => activeVideoTranscodes.delete(proc));
+        proc.once('error', cleanupProc);
+        if (request.signal) {
+          request.signal.addEventListener('abort', cleanupProc, { once: true });
+        }
+        const webStream = Readable.toWeb(proc.stdout);
+        return new Response(webStream, {
+          status: 200,
+          headers: {
+            'Content-Type': 'video/webm',
+            'Cache-Control': 'no-store',
+            'Access-Control-Allow-Origin': '*'
+          }
+        });
+      }
+
       let filePath = null;
       if (parsed.hostname === 'track') {
         filePath = localTrackMap.get(id) || null;
@@ -1371,7 +1452,7 @@ function registerLocalAudioProtocol() {
   };
 
   // Register on both defaultSession and persist:bandcamp so Studio Deck (on PARTITION)
-  // can stream local FLAC/MP3 files and cover art cleanly.
+  // can stream local FLAC/MP3/video files and cover art cleanly.
   protocol.handle('bc-local', localProtocolHandler);
   session.fromPartition(PARTITION).protocol.handle('bc-local', localProtocolHandler);
 }
@@ -1936,6 +2017,7 @@ function buildLocalTracksFromPaths(rawPaths, overrideMap = new Map()) {
     const meta = parseLocalFilenameMetadata(resolved, metaOverride.title, metaOverride.duration);
     dirty = true;
 
+    const isVideo = isVideoPath(resolved);
     tracks.push({
       id: `local-${id}`,
       trackId: null,
@@ -1952,6 +2034,8 @@ function buildLocalTracksFromPaths(rawPaths, overrideMap = new Map()) {
       pageUrl: '',
       releaseUrl: '',
       isLocal: true,
+      isVideo,
+      mediaType: isVideo ? 'video' : 'audio',
       localPath: resolved,
       format: meta.format
     });
@@ -4792,16 +4876,125 @@ ipcMain.handle('deck:get-app-update', () => {
 
   ipcMain.handle('deck:pick-audio-files', async () => {
     const res = await dialog.showOpenDialog(getDialogParent(), {
-      title: 'Add Local Audio Files',
+      title: 'Add Local Audio & Video Files',
       defaultPath: (() => { try { return app.getPath('music'); } catch { return path.join(app.getPath('home'), 'Music'); } })(),
       properties: ['openFile', 'multiSelections'],
       filters: [
-        { name: 'Audio Files', extensions: ['mp3', 'flac', 'ogg', 'oga', 'opus', 'wav', 'm4a', 'aac', 'webm', 'mp4', 'm4b', 'aiff', 'aif', 'alac'] },
+        { name: 'Media Files (Audio & Video)', extensions: ['mp3', 'flac', 'ogg', 'oga', 'opus', 'wav', 'm4a', 'aac', 'webm', 'mp4', 'm4b', 'aiff', 'aif', 'alac', 'mkv', 'mov', 'm4v', 'avi', 'ogv', 'ts'] },
+        { name: 'Audio Files', extensions: ['mp3', 'flac', 'ogg', 'oga', 'opus', 'wav', 'm4a', 'aac', 'm4b', 'aiff', 'aif', 'alac'] },
+        { name: 'Video Files', extensions: ['mp4', 'm4v', 'mkv', 'webm', 'mov', 'avi', 'ogv', 'ts'] },
         { name: 'All Files', extensions: ['*'] }
       ]
     });
     if (res.canceled || !res.filePaths.length) return [];
     return buildLocalTracksFromPaths(res.filePaths);
+  });
+
+  ipcMain.handle('deck:find-subtitles', async (_event, videoPath) => {
+    if (!videoPath || typeof videoPath !== 'string') return { ok: false };
+    try {
+      const resolved = path.resolve(videoPath);
+      const dir = path.dirname(resolved);
+      const base = path.basename(resolved, path.extname(resolved));
+      if (!fs.existsSync(dir)) return { ok: false };
+      const exactCandidates = [
+        path.join(dir, `${base}.vtt`),
+        path.join(dir, `${base}.srt`),
+        path.join(dir, `${base}.en.vtt`),
+        path.join(dir, `${base}.en.srt`)
+      ];
+      let hit = exactCandidates.find((p) => fs.existsSync(p)) || null;
+      if (!hit) {
+        const baseLower = base.toLowerCase();
+        const entries = fs.readdirSync(dir);
+        const fuzzy = entries.find((f) => {
+          const low = f.toLowerCase();
+          return (low.endsWith('.vtt') || low.endsWith('.srt')) && low.startsWith(baseLower);
+        });
+        if (fuzzy) hit = path.join(dir, fuzzy);
+      }
+      if (!hit) return { ok: false };
+      const raw = fs.readFileSync(hit, 'utf8');
+      return {
+        ok: true,
+        path: hit,
+        label: path.basename(hit),
+        vtt: convertSrtToVtt(raw)
+      };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('deck:pick-subtitle-file', async () => {
+    const res = await dialog.showOpenDialog(getDialogParent(), {
+      title: 'Load Subtitle File (.srt / .vtt)',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Subtitle Files', extensions: ['vtt', 'srt'] },
+        { name: 'All Files', extensions: ['*'] }
+      ]
+    });
+    if (res.canceled || !res.filePaths.length) return { ok: false, canceled: true };
+    try {
+      const subPath = res.filePaths[0];
+      const raw = fs.readFileSync(subPath, 'utf8');
+      return {
+        ok: true,
+        path: subPath,
+        label: path.basename(subPath),
+        vtt: convertSrtToVtt(raw)
+      };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('deck:probe-media', async (_event, filePath) => {
+    if (!filePath || typeof filePath !== 'string' || !fs.existsSync(filePath)) {
+      return { ok: false };
+    }
+    try {
+      const { resolveFfmpegCommand } = require('./library-manager');
+      const ffmpegBin = findExecutable(['ffmpeg']) || resolveFfmpegCommand();
+      return await new Promise((resolve) => {
+        const proc = spawn(ffmpegBin, ['-hide_banner', '-i', filePath], {
+          stdio: ['ignore', 'ignore', 'pipe'],
+          windowsHide: true
+        });
+        let stderr = '';
+        let settled = false;
+        const done = (payload) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(payload);
+        };
+        const timer = setTimeout(() => {
+          try { proc.kill('SIGKILL'); } catch {}
+          done({ ok: false, error: 'probe timeout' });
+        }, 6000);
+        proc.stderr.on('data', (d) => {
+          stderr += d.toString('utf8');
+          if (stderr.length > 32768) stderr = stderr.slice(-32768);
+        });
+        proc.on('error', (err) => done({ ok: false, error: err?.message || String(err) }));
+        proc.on('close', () => {
+          const duration = parseFfmpegDurationSec(stderr);
+          const hasVideo = /Stream\s+#\d+:\d+[^:\n]*:\s*Video:/i.test(stderr);
+          const resMatch = stderr.match(/Video:[^\n]*?,\s*(\d{2,5})x(\d{2,5})/);
+          done({
+            ok: true,
+            duration,
+            hasVideo,
+            width: resMatch ? parseInt(resMatch[1], 10) : 0,
+            height: resMatch ? parseInt(resMatch[2], 10) : 0
+          });
+        });
+      });
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
   });
 
   ipcMain.handle('deck:pick-audio-folder', async () => {
@@ -5813,6 +6006,7 @@ app.on('before-quit', () => {
   flushWindowState();
   isQuitting = true;
   stopProjectM();
+  stopAllVideoTranscodes();
   stopSystemVolumeWatcher();
   if (powerBlockerId !== null && powerSaveBlocker.isStarted(powerBlockerId)) {
     powerSaveBlocker.stop(powerBlockerId);
