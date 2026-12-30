@@ -211,6 +211,13 @@ contextBridge.exposeInMainWorld('deckBridge', {
     getCurrentUrl: () => ipcRenderer.invoke('deck:bc-view-get-url'),
     setAutoSend: (enabled) => ipcRenderer.invoke('deck:bc-view-set-autosend', Boolean(enabled)),
     getAutoSend: () => ipcRenderer.invoke('deck:bc-view-get-autosend'),
+    setAdBlock: (enabled) => ipcRenderer.invoke('deck:bc-view-set-adblock', Boolean(enabled)),
+    getAdBlock: () => ipcRenderer.invoke('deck:bc-view-get-adblock'),
+    onAdBlockStats: (cb) => {
+      const handler = (_e, st) => cb(st);
+      ipcRenderer.on('deck:adblock-stats', handler);
+      return () => ipcRenderer.removeListener('deck:adblock-stats', handler);
+    },
     popOut: () => ipcRenderer.invoke('deck:bc-view-popout'),
     onActivate: (cb) => {
       const handler = () => cb();
@@ -224,13 +231,14 @@ contextBridge.exposeInMainWorld('deckBridge', {
     }
   },
 
-  // Web Video & YouTube Engine (yt-dlp + Direct URLs + Subtitles)
+  // Web Video & YouTube Engine (yt-dlp + Direct URLs + Subtitles + SponsorBlock)
   webVideo: {
     getStatus: () => ipcRenderer.invoke('deck:web-ytdlp-status'),
     installYtDlp: () => ipcRenderer.invoke('deck:web-ytdlp-install'),
     resolveUrl: (opts) => ipcRenderer.invoke('deck:web-resolve-url', opts),
     search: (opts) => ipcRenderer.invoke('deck:web-search', opts),
     fetchSubtitle: (opts) => ipcRenderer.invoke('deck:web-fetch-subtitle', opts),
+    getSponsorSegments: (opts) => ipcRenderer.invoke('deck:web-sponsorblock', opts),
     onAutoSend: (cb) => {
       const handler = (_e, payload) => cb(payload);
       ipcRenderer.on('deck:web-auto-send', handler);
@@ -241,6 +249,13 @@ contextBridge.exposeInMainWorld('deckBridge', {
       ipcRenderer.on('deck:web-ytdlp-progress', handler);
       return () => ipcRenderer.removeListener('deck:web-ytdlp-progress', handler);
     }
+  },
+
+  // Unpacked Chrome Extensions (e.g. uBlock Origin Lite)
+  browserExtensions: {
+    list: () => ipcRenderer.invoke('deck:ext-list'),
+    add: () => ipcRenderer.invoke('deck:ext-add'),
+    remove: (opts) => ipcRenderer.invoke('deck:ext-remove', opts)
   },
 
   // Plugin Manager

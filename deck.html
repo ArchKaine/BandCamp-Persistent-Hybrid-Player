@@ -116,6 +116,7 @@
             <div class="seek-wrap">
               <canvas class="seek-waveform" id="seek-waveform" width="420" height="26" hidden></canvas>
               <div class="seek-fill" id="seek-fill"></div>
+              <div class="seek-sb-markers" id="seek-sb-markers"></div>
               <div class="seek-ab-range" id="seek-ab-range" hidden></div>
               <input type="range" class="seek-input" id="seek" min="0" max="1" step="0.25" value="0" aria-label="Seek position" />
               <div class="seek-tooltip mono" id="seek-tooltip" hidden>0:00</div>
@@ -343,6 +344,7 @@
                   <option value="480p">480p</option>
                   <option value="audio">Audio Only</option>
                 </select>
+                <button class="mini-pill active" id="video-sb-btn" type="button" title="SponsorBlock: auto-skip sponsors, intros, outros &amp; self-promo on YouTube">SB</button>
                 <button class="mini-pill" id="video-ytdlp-btn" type="button" title="Check or install yt-dlp for YouTube &amp; 1,000+ web video sites">yt-dlp…</button>
                 <button class="mini-pill" id="video-aspect-btn" type="button" title="Toggle video framing (Fit / Fill)">Fit</button>
                 <button class="mini-pill" id="video-cc-btn" type="button" title="Toggle subtitles (CC)" disabled>CC</button>
@@ -367,7 +369,49 @@
               <div class="video-search-results" id="video-search-results"></div>
             </div>
             <div class="video-stage" id="video-stage-slot">
-              <div class="video-stage-inner" id="video-stage-inner"></div>
+              <div class="video-stage-inner" id="video-stage-inner">
+                <div class="video-osd" id="video-osd">
+                  <div class="vid-osd-flash mono" id="vid-osd-flash" hidden></div>
+                  <div class="vid-sb-pill" id="vid-sb-pill" hidden>
+                    <span id="vid-sb-pill-text">⏭ Skipped Sponsor</span>
+                    <button class="vid-sb-pill-btn" id="vid-sb-pill-btn" type="button">Undo</button>
+                  </div>
+                  <div class="vid-osd-bar" id="vid-osd-bar">
+                    <div class="vid-osd-scrub-row">
+                      <div class="vid-osd-chapter mono" id="vid-osd-chapter"></div>
+                      <div class="vid-osd-seek-wrap" id="vid-osd-seek-wrap">
+                        <div class="vid-osd-track"></div>
+                        <div class="vid-osd-fill" id="vid-osd-fill"></div>
+                        <div class="vid-sb-markers" id="vid-sb-markers"></div>
+                        <input type="range" class="vid-osd-seek" id="vid-osd-seek" min="0" max="1" step="0.25" value="0" aria-label="Video seek position" />
+                        <div class="vid-osd-tooltip mono" id="vid-osd-tooltip" hidden>0:00</div>
+                      </div>
+                    </div>
+                    <div class="vid-osd-controls">
+                      <div class="vid-osd-left">
+                        <button class="vid-osd-btn" id="vid-osd-play" type="button" title="Play / Pause (K / Space)">▶</button>
+                        <button class="vid-osd-btn" id="vid-osd-prev" type="button" title="Previous track">⏮</button>
+                        <button class="vid-osd-btn" id="vid-osd-back10" type="button" title="Back 10s (J / Left)">-10s</button>
+                        <button class="vid-osd-btn" id="vid-osd-fwd10" type="button" title="Forward 10s (L / Right)">+10s</button>
+                        <button class="vid-osd-btn" id="vid-osd-next" type="button" title="Next track">⏭</button>
+                        <button class="vid-osd-btn" id="vid-osd-mute" type="button" title="Mute / Unmute (M)">🔊</button>
+                        <input type="range" class="vid-osd-vol" id="vid-osd-vol" min="0" max="1" step="0.01" value="0.85" aria-label="Video audio volume" />
+                        <span class="vid-osd-time mono" id="vid-osd-time">0:00 / 0:00</span>
+                      </div>
+                      <div class="vid-osd-right">
+                        <button class="vid-osd-btn mono" id="vid-osd-speed" type="button" title="Cycle playback speed">1.0×</button>
+                        <select class="vid-osd-select" id="vid-osd-lang" title="Audio Track Language" hidden></select>
+                        <button class="vid-osd-btn mono" id="vid-osd-sync" type="button" title="A/V Audio Sync Delay (for Bluetooth / wireless latency)">Sync 0ms</button>
+                        <button class="vid-osd-btn" id="vid-osd-eq" type="button" title="Toggle Studio EQ / DSP">EQ</button>
+                        <button class="vid-osd-btn active" id="vid-osd-sb" type="button" title="Toggle SponsorBlock auto-skip">SB</button>
+                        <button class="vid-osd-btn" id="vid-osd-cc" type="button" title="Toggle Subtitles (C)" disabled>CC</button>
+                        <button class="vid-osd-btn" id="vid-osd-pip" type="button" title="Picture-in-Picture">PiP</button>
+                        <button class="vid-osd-btn" id="vid-osd-fs" type="button" title="Video Fullscreen (F)">⛶</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
               <div class="video-empty" id="video-empty">
                 <div>No video playing</div>
                 <div class="video-empty-sub">Drop local videos (.mp4, .mkv, .webm, .mov), paste a YouTube / web URL above, or click ▶ Send to Video from the Web / BC tab</div>

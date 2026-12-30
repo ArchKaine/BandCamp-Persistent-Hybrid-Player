@@ -1567,5 +1567,177 @@ test('web video & hybrid browser invariants: schema, main proxy, preload, Video 
   assert.ok(prefsJs.includes('id="p-ytdlp-install-btn"'), 'prefs-ui.js must expose #p-ytdlp-install-btn');
 });
 
+test('audio sync remux, SponsorBlock, AdBlock, and chapters helpers in web-video-engine.js', () => {
+  const wve = require('../web-video-engine');
+
+  // YouTube ID extraction
+  assert.equal(wve.extractYouTubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+  assert.equal(wve.extractYouTubeVideoId('https://youtu.be/dQw4w9WgXcQ?t=42'), 'dQw4w9WgXcQ');
+  assert.equal(wve.extractYouTubeVideoId('https://www.youtube.com/shorts/AbCdEf12345'), 'AbCdEf12345');
+  assert.equal(wve.extractYouTubeVideoId('https://bandcamp.com/album/demo'), '');
+
+  // VP9 video + M4A/AAC audio -> fast video-copy + Opus audio transcode mode
+  const hybridPlan = wve.selectPlayableFormats({
+    language: 'en',
+    formats: [
+      { url: 'https://v.example/vp9.webm', ext: 'webm', vcodec: 'vp9', acodec: 'none', height: 1080, fps: 30, tbr: 2800 },
+      { url: 'https://a.example/en.m4a', ext: 'm4a', vcodec: 'none', acodec: 'mp4a.40.2', language: 'en', abr: 128 }
+    ]
+  }, 'auto', false, 'en-US');
+  assert.equal(hybridPlan.mode, 'ffmpeg-remux-video-transcode-audio');
+  assert.equal(hybridPlan.videoUrl, 'https://v.example/vp9.webm');
+  assert.equal(hybridPlan.audioUrl, 'https://a.example/en.m4a');
+
+  // Audio languages & chapters extraction
+  const langs = wve.extractAvailableAudioLangs({
+    formats: [
+      { url: 'https://a.example/es.webm', vcodec: 'none', acodec: 'opus', language: 'es' },
+      { url: 'https://a.example/en.webm', vcodec: 'none', acodec: 'opus', language: 'en-US', format_note: 'English (original)' },
+      { url: 'https://a.example/en2.webm', vcodec: 'none', acodec: 'opus', language: 'en-US' },
+      { url: 'https://a.example/fr.webm', vcodec: 'none', acodec: 'opus', language: 'fr' }
+    ]
+  });
+  assert.equal(langs.length, 3);
+  assert.equal(langs[0].code, 'en-US');
+  assert.equal(langs[0].original, true);
+
+  const chs = wve.extractChapters({
+    chapters: [
+      { start_time: 0, end_time: 90, title: 'Intro Jam' },
+      { start_time: 90, end_time: 210, title: 'Main Groove' }
+    ]
+  });
+  assert.equal(chs.length, 2);
+  assert.equal(chs[1].title, 'Main Groove');
+
+  // Built-in AdBlock: blocks ad/tracker URLs, NEVER blocks Bandcamp, media CDNs, or SponsorBlock
+  assert.equal(wve.shouldBlockAdRequest('https://googleads.g.doubleclick.net/pagead/id'), true);
+  assert.equal(wve.shouldBlockAdRequest('https://www.youtube.com/pagead/adview?ai=123'), true);
+  assert.equal(wve.shouldBlockAdRequest('https://www.youtube.com/api/stats/ads?v=abc'), true);
+  assert.equal(wve.shouldBlockAdRequest('https://www.youtube.com/ptracking?video_id=abc'), true);
+  assert.equal(wve.shouldBlockAdRequest('https://cdn.taboola.com/libtrc/impl.js'), true);
+
+  assert.equal(wve.shouldBlockAdRequest('https://bandcamp.com/discover'), false);
+  assert.equal(wve.shouldBlockAdRequest('https://t4.bcbits.com/stream/abc/mp3-128'), false);
+  assert.equal(wve.shouldBlockAdRequest('https://rr3---sn-abc.googlevideo.com/videoplayback?id=1'), false);
+  assert.equal(wve.shouldBlockAdRequest('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg'), false);
+  assert.equal(wve.shouldBlockAdRequest('https://yt3.ggpht.com/avatar=s88'), false);
+  assert.equal(wve.shouldBlockAdRequest('https://sponsor.ajay.app/api/skipSegments/abcd'), false);
+  assert.equal(wve.shouldBlockAdRequest('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), false);
+
+  const ytScript = wve.getYouTubeCosmeticAdBlockScript();
+  assert.ok(ytScript.includes('ytd-ad-slot-renderer'), 'cosmetic script must hide YouTube ad slots');
+  assert.ok(ytScript.includes('ytp-ad-skip-button'), 'cosmetic script must auto-click skip button');
+});
+
+test('Video OSD, A/V sync DelayNode, SponsorBlock, AdBlock & Chrome Extension Loader invariants', () => {
+  const { DEFAULT_DECK_PREFS, applyDeckPrefsPatch } = require('../deck-prefs-schema');
+  assert.equal(DEFAULT_DECK_PREFS.sponsorBlockEnabled, true);
+  assert.equal(DEFAULT_DECK_PREFS.adBlockEnabled, true);
+  assert.equal(DEFAULT_DECK_PREFS.videoAudioDelayMs, 0);
+  assert.ok(DEFAULT_DECK_PREFS.sponsorBlockCategories.includes('sponsor'));
+
+  const patched = applyDeckPrefsPatch({ ...DEFAULT_DECK_PREFS }, {
+    sponsorBlockEnabled: false,
+    sponsorBlockCategories: ['sponsor', 'outro', 'bogus_cat'],
+    adBlockEnabled: false,
+    videoAudioDelayMs: 999
+  });
+  assert.equal(patched.sponsorBlockEnabled, false);
+  assert.deepEqual(patched.sponsorBlockCategories, ['sponsor', 'outro']);
+  assert.equal(patched.adBlockEnabled, false);
+  assert.equal(patched.videoAudioDelayMs, 500);
+
+  const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  for (const token of [
+    '-avoid_negative_ts',
+    'ffmpeg-remux-video-transcode-audio',
+    'installSessionAdBlocker',
+    'onBeforeRequest',
+    'getYouTubeCosmeticAdBlockScript',
+    "ipcMain.handle('deck:bc-view-get-adblock'",
+    "ipcMain.handle('deck:bc-view-set-adblock'",
+    "ipcMain.handle('deck:web-sponsorblock'",
+    "ipcMain.handle('deck:ext-list'",
+    "ipcMain.handle('deck:ext-add'",
+    "ipcMain.handle('deck:ext-remove'",
+    'browserExtensionDirs'
+  ]) {
+    assert.ok(mainJs.includes(token), `main.js must include ${token}`);
+  }
+
+  const preloadJs = fs.readFileSync(path.join(ROOT, 'deck-preload.js'), 'utf8');
+  for (const token of [
+    'setAdBlock:',
+    'getAdBlock:',
+    'onAdBlockStats:',
+    'getSponsorSegments:',
+    'browserExtensions:'
+  ]) {
+    assert.ok(preloadJs.includes(token), `deck-preload.js must include ${token}`);
+  }
+
+  const wsJs = fs.readFileSync(path.join(ROOT, 'workspace-layout.js'), 'utf8');
+  assert.ok(wsJs.includes('ws-bc-adblock-btn'), 'workspace-layout.js must include AdBlock toolbar button');
+
+  const deckHtml = fs.readFileSync(path.join(ROOT, 'deck.html'), 'utf8');
+  for (const token of [
+    'id="video-osd"',
+    'id="vid-osd-seek"',
+    'id="vid-sb-markers"',
+    'id="seek-sb-markers"',
+    'id="vid-sb-pill"',
+    'id="vid-osd-lang"',
+    'id="vid-osd-sync"',
+    'id="vid-osd-fs"',
+    'id="video-sb-btn"'
+  ]) {
+    assert.ok(deckHtml.includes(token), `deck.html must include ${token}`);
+  }
+
+  const deckJs = fs.readFileSync(path.join(ROOT, 'deck.js'), 'utf8');
+  for (const token of [
+    'videoAudioDelayNode = audioCtx.createDelay',
+    'function applyVideoAudioDelay(',
+    'function loadSponsorSegmentsForTrack(',
+    'function checkSponsorBlockSkip(',
+    'function renderSponsorBlockMarkers(',
+    'function syncVideoOsdState(',
+    'toggleVideoFullscreen',
+    'pauseMedia'
+  ]) {
+    assert.ok(deckJs.includes(token), `deck.js must include ${token}`);
+  }
+  assert.ok(!/\beqEnabled\b/.test(deckJs), 'deck.js must not reference undeclared eqEnabled (use eqState.enabled)');
+
+  // Scope regression guard: startup helpers called from app.whenReady()/installSessionAdBlocker()
+  // must be defined at top-level module scope, NOT trapped inside function registerIpc()
+  const regStart = mainJs.indexOf('function registerIpc()');
+  const trayStart = mainJs.indexOf('\nfunction createTray()');
+  assert.ok(regStart > 0 && trayStart > regStart, 'main.js must contain registerIpc() before createTray()');
+  const regBody = mainJs.slice(regStart, trayStart);
+  for (const topLevelDecl of [
+    'let adBlockEnabled =',
+    'function scheduleAdBlockStatsBroadcast(',
+    'const loadedBrowserExtensions =',
+    'async function loadSavedBrowserExtensions(',
+    'function listBrowserExtensions('
+  ]) {
+    assert.ok(!regBody.includes(topLevelDecl), `${topLevelDecl} must NOT be declared inside registerIpc()`);
+    assert.ok(mainJs.includes(topLevelDecl), `main.js must declare ${topLevelDecl} at top-level module scope`);
+  }
+
+  const prefsJs = fs.readFileSync(path.join(ROOT, 'prefs-ui.js'), 'utf8');
+  for (const token of [
+    'id="p-sb-enabled"',
+    'id="p-adblock-enabled"',
+    'id="p-ext-add"',
+    'id="p-ext-list"'
+  ]) {
+    assert.ok(prefsJs.includes(token), `prefs-ui.js must include ${token}`);
+  }
+});
+
+
 
 
