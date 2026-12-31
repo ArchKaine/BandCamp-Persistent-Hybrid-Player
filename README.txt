@@ -16,7 +16,7 @@ Key Features:
   - A-B clip markers & ffmpeg clip export (WAV, FLAC, MP3, MP4, MKV)
   - Context-Aware Music vs. Video/Speech DSP auto-profiles (opt-in in Preferences -> DSP)
   - Unified Media Library v3 (SQLite WAL): local tracks, Saved Streams, Continue/resume positions
-  - 13 pre-bundled plugins including Universal Ctrl+K Omnibar v1.1.0, Auto-DJ Cockpit & MilkDrop
+  - 14 pre-bundled plugins including Universal Ctrl+K Omnibar v1.1.0, Auto-DJ Cockpit, MilkDrop & Coyote V3
   - Cross-platform App Launcher registration, Start at Login, and omnideck:// local control URIs
   - Unified Profile Backup & Restore (.zip) with SQLite VACUUM INTO snapshot & rollback copy
   - Zero Python required (pure-JS music-metadata, node-taglib-sharp, adm-zip)

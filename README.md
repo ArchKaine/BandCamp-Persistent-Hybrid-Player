@@ -20,7 +20,7 @@ Grab the latest release for your OS from [GitHub Releases](https://github.com/Ar
 * **Windows 10/11:** `...-setup.exe` *(NSIS, in-app delta auto-updates)* or `...-portable.exe`
 * **macOS 12+:** `.dmg` or `.zip`
 
-All **13 bundled plugins** ship inside `bundled-plugins/` and auto-seed on first launch—no extra downloads required.
+All **14 bundled plugins** ship inside `bundled-plugins/` and auto-seed on first launch—no extra downloads required.
 
 ### Option 2 — Run from Source
 
@@ -56,7 +56,7 @@ See **[Installation & Dependencies](MANUAL.md#1-getting-started--installation)**
 
 ---
 
-## Pre-Bundled Plugins (13)
+## Pre-Bundled Plugins (14)
 
 Shipped in `bundled-plugins/` and automatically seeded into `<userData>/plugins/` on first launch (and auto-upgraded when a newer bundled version ships, while preserving same-version user edits and respecting uninstalls):
 
@@ -75,6 +75,7 @@ Shipped in `bundled-plugins/` and automatically seeded into `<userData>/plugins/
 | **Playback Macros & Sleep Timer** | `v1.1.0` | `Macros` | One-click playback sequences, fade-outs, and sleep timers |
 | **Rig Profile Switcher** | `v1.1.0` | `Rig Profiles` | Named rig presets spanning DSP, output device, and monitoring preferences |
 | **Smart Crates** | `v1.1.0` | `Smart Crates` | Dynamic rule-based crates synced against your SQLite library |
+| **Coyote V3 (App Relay)** | `v1.5.0` | `Coyote V3` | Local Wi-Fi WebSocket relay (`main/coyote-ws.js`, QR pairing) for DG-LAB Coyote V3 with Music Reactive DSP (Stereo/Bass-Split, Beat Focus, Sustain Relief, Boost/Limiter), Kegel Trainer, Relax, Tease & Edge, Milking Wave & Roulette |
 
 Learn more in **[MANUAL.md §6](MANUAL.md#6-smart-auto-dj--bundled-plugins)**, or build your own using **[API.md](API.md)**.
 
@@ -129,7 +130,7 @@ Zero analytics, telemetry, or tracking. Network access is limited to Bandcamp st
 
 | File | Audience | Contents |
 | --- | --- | --- |
-| **[README.md](README.md)** | Everyone | Quick start, highlights, 13 bundled plugins, and essential shortcuts |
+| **[README.md](README.md)** | Everyone | Quick start, highlights, 14 bundled plugins, and essential shortcuts |
 | **[README.txt](README.txt)** | Plain-text readers | Compact `v5.0.3` setup, launch, and troubleshooting guide |
 | **[RELEASE_NOTES.md](RELEASE_NOTES.md)** | Upgraders | Release notes for `v5.0.3` (rolling up PRs #4–#20 plus `v5.0.2` hardening) |
 | **[MANUAL.md](MANUAL.md)** | Everyday & power users | Complete guide: install, workspaces, Video Stage/AdBlock/SponsorBlock, dual-deck DSP & Context-Aware profiles, 13 plugins, Unified Library v3, `omnideck://`, backups, shortcuts & troubleshooting |

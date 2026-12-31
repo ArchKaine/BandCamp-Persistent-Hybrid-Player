@@ -32,6 +32,7 @@ Registered panels automatically appear in every BSP pane's view dropdown, suppor
 | `true-peak-meter` | Peak & Bypass | Bundled plugin | 4× oversampled dBTP meter, ISP clip counter, limiter GR, Master A/B Bypass |
 | `device-dsp-profiles` | Device DSP | Bundled plugin | Per-output-device EQ/AutoEQ/Crossfeed/Convolver profiles with auto-switch |
 | `milkdrop-studio` | MilkDrop | Bundled plugin | Embedded WebGL2 Butterchurn + native `libprojectM 4.x` remote & `.milk` browser |
+| `coyote-v3-ble` | Coyote V3 | Bundled plugin | Local Wi-Fi WebSocket relay for DG-LAB Coyote V3 (Music Reactive DSP + 5 standalone/hybrid modes) |
 | *(headless)* | Command Palette | Bundled plugin | `command-palette` registers no BSP panel; exposes `window.OmniDeckCommandPalette` (`Ctrl+K` / `Cmd+K`) |
 
 ### Methods
@@ -664,6 +665,23 @@ closeAllDbs(); // Called automatically on app 'will-quit'
 
 OmniDeck Studio plugins are **local-first, zero-build directories** (or `.zip` / `.odplugin` archives unpacked into `<userData>/plugins/`).
 
+### Coyote V3 Local WebSocket Relay (`main/coyote-ws.js` & `deckBridge.coyoteWs`)
+
+OmniDeck includes a zero-dependency RFC 6455 WebSocket server (`main/coyote-ws.js`) implementing the **DG-LAB Socket Control V3** protocol so the `coyote-v3-ble` plugin can pair with the DG-LAB mobile app over local Wi-Fi via QR code (`qrcode` npm dependency) without OS BLE stack issues.
+
+* **LAN Discovery (`listLanIps()`):** Enumerates non-internal IPv4 addresses and deprioritizes virtual interfaces (`lo`, `virbr*`, `docker*`, `br-*`, `veth*`, `vmnet*`, `vboxnet*`, `tun*`, `tap*`, `tailscale*`, `wg*`, `192.168.122.*`).
+* **Protocol Flow:** Listens on `0.0.0.0:<port>` (default `9999`), generates `https://www.dungeon-lab.com/app-download.php#DGLAB-SOCKET#ws://<host>:<port>/<clientId>`, completes the `bind` → `targetId` → `DGLAB` → `200` handshake, maintains a 25 s `heartbeat`, parses `strength-A+B+maxA+maxB` telemetry, and enforces the 1950-byte message cap.
+
+| Preload Method (`window.deckBridge.coyoteWs`) | IPC Channel | Direction | Description |
+|---|---|---|---|
+| `start({ host, port })` | `coyote-ws:start` | `invoke` | Starts (or restarts) the local WS relay and returns state including `ips`, `qrUrl`, and `qrDataUrl`. |
+| `stop()` | `coyote-ws:stop` | `invoke` | Sends `break` (`209`), closes sockets, and stops the HTTP/WS server. |
+| `getState()` | `coyote-ws:get-state` | `invoke` | Returns current relay state (`running`, `bound`, `host`, `port`, `ips`, `qrDataUrl`, `strength`). |
+| `sendStrength(ch, value, mode = 2)` | `coyote-ws:strength` | `send` | Sends `strength-<1\|2>+<mode>+<clampedValue>` clamped against the app's reported `maxA`/`maxB`. |
+| `sendPulse(ch, frames)` | `coyote-ws:pulse` | `send` | Sends `pulse-<A\|B>:[...]` with 8-byte (16-hex-char) V3 waveform frames. |
+| `clear(ch)` | `coyote-ws:clear` | `send` | Sends `clear-<1\|2>` to flush the channel pulse queue immediately. |
+| `onEvent(cb)` | `coyote-ws:event` | `on` | Subscribes to relay state/bind/strength updates; returns an unsubscribe function. |
+
 ### 6.1 Install Locations & Bundled Plugin Seeding
 
 | Platform | Default Plugins Directory |
@@ -672,8 +690,8 @@ OmniDeck Studio plugins are **local-first, zero-build directories** (or `.zip` /
 | **macOS** | `~/Library/Application Support/bandcamp-hybrid-desktop/plugins/` |
 | **Windows** | `%APPDATA%\bandcamp-hybrid-desktop\plugins\` |
 
-OmniDeck ships **13 bundled plugins** inside `bundled-plugins/` in the repo (packaged into `app.asar` via `package.json` `build.files`):
-`auto-dj-cockpit` (`v1.1.0`), `camelot-wheel` (`v1.1.0`), `collection-stats` (`v1.1.0`), `command-palette` (`v1.1.0`), `crate-digger` (`v1.1.0`), `device-dsp-profiles` (`v1.0.1`), `library-health` (`v1.1.0`), `milkdrop-studio` (`v1.2.0`), `playback-macros` (`v1.1.0`), `rig-profiles` (`v1.1.0`), `smart-crates` (`v1.1.0`), `true-peak-meter` (`v1.1.0`), and `vu-meter` (`v1.2.0`).
+OmniDeck ships **14 bundled plugins** inside `bundled-plugins/` in the repo (packaged into `app.asar` via `package.json` `build.files`):
+`auto-dj-cockpit` (`v1.1.0`), `camelot-wheel` (`v1.1.0`), `collection-stats` (`v1.1.0`), `command-palette` (`v1.1.0`), `coyote-v3-ble` (`v1.5.0`), `crate-digger` (`v1.1.0`), `device-dsp-profiles` (`v1.0.1`), `library-health` (`v1.1.0`), `milkdrop-studio` (`v1.2.0`), `playback-macros` (`v1.1.0`), `rig-profiles` (`v1.1.0`), `smart-crates` (`v1.1.0`), `true-peak-meter` (`v1.1.0`), and `vu-meter` (`v1.2.0`).
 
 On startup, `PluginManager.seedBundledPlugins()` copies each bundled plugin into `<userData>/plugins/<id>/` using recursive `fs.readFileSync`/`fs.writeFileSync` (safe inside `app.asar`) and records its ID in SQLite `meta.plugins_bundled_seeded_json`:
 - **Preserves same-version user edits:** If `<userData>/plugins/<id>/` already exists at the same or newer version, it is left untouched and marked as seeded.

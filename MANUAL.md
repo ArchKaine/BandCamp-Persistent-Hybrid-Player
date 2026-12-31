@@ -13,7 +13,7 @@ Looking for a quick overview? See **[README.md](README.md)**. Building plugins o
 3. [Workspaces, BSP Tiling, Window Modes & Bandcamp Integration](#3-workspaces-bsp-tiling-window-modes--bandcamp-integration)
 4. [Playback Engine: Queues, Video Stage, Dual-Deck Crossfade, Waveform & Lyrics](#4-playback-engine-queues-video-stage-waveform--lyrics)
 5. [Mastering 10-Band EQ, Shaper Bar, Pedalboard DSP Rack & Master A/B Bypass](#5-mastering-10-band-eq-shaper-bar-pedalboard-dsp-rack--master-ab-bypass)
-6. [Smart Auto-DJ & Bundled Plugins (13)](#6-smart-auto-dj--bundled-plugins)
+6. [Smart Auto-DJ & Bundled Plugins (14)](#6-smart-auto-dj--bundled-plugins)
 7. [Unified Media Library v3, Audio Lab & Library Tools](#7-media-library-audio-lab--library-tools)
 8. [System Integration, `omnideck://` Protocol, Backups & Browser Userscript](#8-system-integration-omnideck-protocol-backups--browser-userscript)
 9. [Complete Keyboard Shortcuts & Mouse Gestures](#9-complete-keyboard-shortcuts--mouse-gestures)
@@ -296,7 +296,7 @@ Configure defaults under **Preferences (`Ctrl+P`) → Audio & Sync**:
 * **Repeat Cooldown:** Prevents replaying the same track—or alternate remasters/live versions via normalized `artist::title` matching—within a configurable window (default 24 hours), followed by gentle recency decay.
 * **Continuity & Learning:** Adaptive Era Continuity, ReplayGain Loudness Continuity, Real-Time Session Learning (downweights skipped Auto-DJ picks), and 24-hour Time-of-Day Vibe Nudging.
 
-### The 13 Pre-Bundled Plugins
+### The 14 Pre-Bundled Plugins
 
 OmniDeck ships 13 modular plugins inside `bundled-plugins/` and seeds them once into `<userData>/plugins/` on startup (same-version user edits are preserved, newer bundled semver versions auto-upgrade, and uninstalled plugins are never resurrected). Manage them in **Preferences → Plugins**.
 
@@ -305,6 +305,7 @@ OmniDeck ships 13 modular plugins inside `bundled-plugins/` and seeds them once 
 3. **True-Peak Meter & Master Bypass (`v1.1.0`, `Peak & Bypass` panel):** Stereo **4× Catmull-Rom oversampled True-Peak (dBTP)** meters, peak hold, latchable ISP clip counter, limiter GR bar, headroom readout, and click-free **Master A/B Bypass**.
 4. **Per-Device DSP Profiles (`v1.0.1`, `Device DSP` panel):** Save and auto-switch EQ, AutoEQ, Crossfeed, Mono, Balance, De-Fizz, Convolver, and Master Bypass profiles per audio output device.
 5. **MilkDrop & projectM Studio (`v1.2.0`, `MilkDrop` panel):** Embedded **WebGL2 MilkDrop 2 (Butterchurn)** tile (zero setup, auto-pauses during video) *plus* a Winamp-style remote & searchable `.milk` browser for native `libprojectM 4.x` (`build-projectm-host.sh` / `install-projectm.sh` on Linux).
+6. **Coyote V3 (App Relay) (`v1.5.0`, `Coyote V3` panel):** Local LAN WebSocket relay (`main/coyote-ws.js`, TCP port `9999`) for the DG-LAB Coyote V3 via QR pairing in the DG-LAB mobile app—featuring real-time Music Reactive DSP, Kegel Trainer (NMES), Relax/Down-Train, Tease & Edge, Milking Wave, and Surprise/Roulette modes.
 6. **Analog VU Meter (`v1.2.0`, `VU Meter` panel):** Dual-needle ballistics VU meter with peak hold and low-spec frame throttling.
 7. **Camelot Wheel (`v1.1.0`, `Camelot` panel):** Interactive harmonic-mixing wheel synced to the active track and library.
 8. **Collection Stats (`v1.1.0`, `Stats` panel):** Offline listening, format, bitrate, and Dynamic Range breakdown charts.
@@ -320,6 +321,34 @@ OmniDeck ships 13 modular plugins inside `bundled-plugins/` and seeds them once 
 * Full plugin authoring guide, `manifest.json` spec, load/unload lifecycle, and code examples: **[API.md](API.md)**.
 
 ---
+
+
+### Coyote V3 (App Relay) — Setup, Calibration & Modes
+
+The **Coyote V3** plugin (`bundled-plugins/coyote-v3-ble`, `v1.5.0`) bypasses OS/Electron Bluetooth limitations by running a local RFC 6455 WebSocket server (`main/coyote-ws.js`) speaking the **DG-LAB Socket Control V3** protocol on your local Wi-Fi network (default TCP port `9999`, zero cloud relay).
+
+#### Pairing via QR Code
+1. Connect your **Coyote V3** to the official **DG-LAB** app on your phone (on the same Wi-Fi network as your computer).
+2. Open the **Coyote V3** panel in OmniDeck Studio, confirm your LAN IPv4 address in the dropdown, and click **Start Relay**. *(Virtual interfaces like `virbr0`/`docker` are deprioritized automatically; if your phone times out, allow TCP `9999` in your local firewall.)*
+3. In the DG-LAB mobile app, open **Socket Control** and scan the QR code shown in OmniDeck.
+4. Once the badge switches to **BOUND**, OmniDeck displays your phone's active channel limits (`App maxA/maxB`). Output remains **Disarmed** until you click **Disarmed → ARMED (Live)**.
+
+#### Calibration & Safety Layers
+* **Per-Channel Floor, Cap & Test Pulses:** While **Disarmed**, adjust **Floor** (minimum sensation threshold) and **Cap** (soft maximum) on Channel A and Channel B, then tap **Test A** / **Test B** to fire a safe 0.6 s calibration pulse until both channels feel balanced.
+* **Triple-Layer Safety:** Every output frame is clamped to your local **Soft Cap**, your **Limiter Ceiling**, and the DG-LAB app's real-time hardware max. Clicking **STOP / Clear**, disarming, switching modes, closing the panel, or pausing/ending audio (in Music mode) immediately sends `clear-1`/`clear-2` and zeroes strength on both channels.
+* **Saved Profiles:** Your current settings auto-save to `localStorage`. Enter a name in the inline profile box and click **Save** to store reusable presets (ships with *Chill / Smooth*, *Bass Punch*, *Kegel Endurance*, and *Plug Milking*).
+
+#### Operating Modes
+* **Music Reactive (25 ms sampling → 100 ms pulse frames):**
+  * **Routing & Cutoff:** Choose **Stereo (`L → A`, `R → B`)** or **Freq Split (`Bass → A`, `Mids/Highs → B`)** with an adjustable **Bass Cutoff (`60–350 Hz`)** to isolate kick drums from vocals and guitars.
+  * **Anti-Buzz Controls:** **Beat Focus (`0–100%`)** extracts rhythmic transients above the rolling 750 ms average so dense/compressed mixes stay punchy instead of buzzing flat; **Breathe / Sustain Relief (`Off` / `Gentle` / `Deep`)** gently ducks and pulses channels pinned high for >0.9 s; **Release (`40–400 ms`)** tunes decay speed; **Feel** selects pulse-period range (*Smooth Buzz*, *Balanced*, *Deep Thump*, *Full Sweep*); **Curve** shapes dynamics (*Gentle*, *Linear*, *Punchy*).
+  * **Boost, Gate & Limiter:** Up to **4.0× Boost** for quiet passages, **Noise Gate (`0–25%`)** for true-zero silence, and a **Soft-Knee + Slew-Rate Limiter** with a live `LIM` indicator.
+* **Standalone & Hybrid Modes** *(run even while audio is paused; route to `Ch A Only`, `Ch B Only`, `Both Sync`, or `Both 180° Alt`)*:
+  * **Kegel Trainer (NMES):** 4-phase contraction envelope (*Ramp Up → Squeeze → Release → Rest*) locked to the 35–50 Hz muscle-recruitment band with *Endurance (5s/10s · 10)*, *Strength (8s/12s · 10)*, *Quick Flicks (2s/4s · 15)*, and *Pyramid (2→8→2s · 7)* programs plus automatic stop on completion.
+  * **Relax / Down-Train:** Slow 4–6.5 Hz massage swells with adjustable **Pace** for warm-up or post-session cool-down.
+  * **Tease & Edge:** Slow climbs, peak hovers, occasional fake-out half-ramps, and abrupt drops into randomized denied pauses.
+  * **Milking Wave:** Rhythmic frequency-sweeping wave (`85 → 16`) with optional **180° A↔B alternation** and an optional **Music Bass Sync** toggle.
+  * **Surprise / Roulette:** Holds silent suspense and fires brief, punchy bursts at randomized intervals up to **Max Wait (`10–90 s`)**.
 
 ## 7. Media Library, Audio Lab & Library Tools
 
@@ -490,7 +519,7 @@ Default userscript shortcuts: `Alt+P` (Play/Pause), `Alt+[` (Previous), `Alt+]` 
 | File / Folder | Purpose |
 | --- | --- |
 | `omnideck.db` | Native SQLite database (WAL mode, **schema v3**) storing the Media Library, watched folders, play statistics, audiophile analysis results (LUFS, True Peak, LRA, DR, BPM/Key, Spectral), Smart Playlists, **`saved_streams`** bookmarks, **`media_progress`** resume positions, plugin flags (`plugins_disabled_json`, `plugins_bundled_seeded_json`), and up to 15,000 cached waveforms. |
-| `plugins/` | Local user & auto-seeded bundled plugins (13 pre-bundled; see [API.md](API.md#6-plugin-architecture-bundled-seeding--loadunload-lifecycle)). |
+| `plugins/` | Local user & auto-seeded bundled plugins (14 pre-bundled; see [API.md](API.md#6-plugin-architecture-bundled-seeding--loadunload-lifecycle)). |
 | `gm-store.json` | Playback queues, saved mixes, user preferences, EQ presets, mastering shaper state, Auto-EQ rules, album pins, and update metadata. |
 | `desktop-settings.json` | Desktop settings including projectM binary path, launcher registration, global shortcuts, notification/suspend flags, and dismissed app update version. |
 | `window-state.json` | Window sizes, positions, drawer state, and persisted deck preferences (`deck-prefs-schema.js`). |
