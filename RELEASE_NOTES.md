@@ -32,6 +32,11 @@
 * **Music Reactive DSP Engine:** 25 ms audio sampling into 100 ms V3 pulse frames with **Stereo (`L→A`, `R→B`)** and **Bass-Split (`60–350 Hz` adjustable Cutoff)** routing, **Beat Focus** transient extraction, **Sustain Relief / Breathe**, tunable **Release (`40–400 ms`)**, **Feel** presets, **Boost (`1.0×–4.0×`)**, **Noise Gate**, and a **Soft-Knee + Slew-Rate Limiter**.
 * **Standalone & Hybrid Modes:** Adds **Kegel Trainer (NMES)** (*Endurance*, *Strength*, *Quick Flicks*, *Pyramid* + auto-stop rep counter), **Relax / Down-Train**, **Tease & Edge**, **Milking Wave** (with optional 180° A↔B alternation and Music Bass Sync), and **Surprise / Roulette**, plus `Test A`/`Test B` calibration pulses and `localStorage` named user profiles.
 
+### Hardened MusicBrainz Auto-Tagger & AcoustID Fingerprinting (`main/musicbrainz.js`)
+* **API-Compliant Client:** Extracted `main/musicbrainz.js` with a shared 1.1 s rate-limiting queue, `503`/`429` retry backoff, dynamic `OmniDeckStudio/<version>` `User-Agent`, full Lucene query escaping, Release + Recording search, Release-Group cover/original-year fallback, and smart title/track#/duration matching.
+* **Chromaprint (`fpcalc`) + AcoustID:** Added `lib:mb-fpcalc-status` / `lib:mb-fingerprint` IPCs and an **Identify Audio (`fpcalc`)** workflow inside the MusicBrainz modal with one-click full-album loading.
+* **Expanded Tag Writing (`tag-engine.js`):** Added `albumArtist`, `discNumber`, `label`/`publisher`, `trackNumber` alias, and MusicBrainz ID frames (`musicBrainzReleaseId`, `musicBrainzReleaseGroupId`, `musicBrainzTrackId`).
+
 ### UI & Layout Fixes (PR #19)
 * **Media Library Column-Overlap & Smart-View Fixes (PR #19):** Fixed Artist/Title column overlap at default `820px` width by making `.lib-panes` responsive, giving Title a `minmax(140px, 1fr)` floor with computed `--lib-track-min-w`, enabling horizontal scroll with synced headers (`#lib-track-head-wrap`), adding dedicated smart-view grids/headers (`Streams`, `Continue`, `Playlists`, `Duplicates`), fixing progressive scroll row rendering & stale closure, adding ellipsis truncation on sort headers, and preventing Preferences modal overflow (`minmax(145px, 180px) minmax(0, 1fr)`, `overflow-wrap: anywhere`).
 

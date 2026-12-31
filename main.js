@@ -42,6 +42,7 @@ const { CoyoteWsRelay } = require('./main/coyote-ws');
 const { createProfileBackupManager } = require('./main/profile-backup');
 const { createOmnideckProtocolManager } = require('./main/omnideck-protocol');
 const { createClipExporterManager } = require('./main/clip-exporter');
+const musicbrainz = require('./main/musicbrainz');
 
 const PARTITION = 'persist:bandcamp';
 const BANDCAMP_HOME = 'https://bandcamp.com/';
@@ -4462,22 +4463,8 @@ function registerIpc() {
       return added;
     };
 
-    const primaryMbQ = (artist && album && rawQuery.toLowerCase() === `${artist} ${album}`.toLowerCase())
-      ? `releasegroup:(${album.replace(/[()"]/g, '')}) AND artist:(${artist.replace(/[()"]/g, '')})`
-      : rawQuery;
-    const d1 = await fetchJson(
-      `https://musicbrainz.org/ws/2/release-group/?query=${encodeURIComponent(primaryMbQ)}&fmt=json&limit=6`,
-      { Accept: 'application/json' }
-    );
-    const n1 = parseMb(d1);
-
-    if (n1 === 0 && asciiQuery && asciiQuery.toLowerCase() !== primaryMbQ.toLowerCase()) {
-      const d2 = await fetchJson(
-        `https://musicbrainz.org/ws/2/release-group/?query=${encodeURIComponent(asciiQuery)}&fmt=json&limit=6`,
-        { Accept: 'application/json' }
-      );
-      parseMb(d2);
-    }
+    const groups = await musicbrainz.searchReleaseGroups({ artist, album, rawQuery, asciiQuery, limit: 6 });
+    parseMb({ 'release-groups': groups });
   })();
 
   await Promise.allSettled([itunesTask, mbTask]);

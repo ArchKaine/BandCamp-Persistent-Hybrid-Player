@@ -618,6 +618,7 @@ Handled in `library-manager.js`.
 | `main/profile-backup.js` | Atomic `.zip` profile export (`VACUUM INTO` SQLite snapshot), zip-slip guard, and rollback-protected restore. |
 | `main/omnideck-protocol.js` | Strict `omnideck://` URI parser (`play`, `pause`, `toggle`, `stop`, `next`, `prev`, `mute`, `seek`, `volume`, `open`, `search`, `workspace`, `eq`, `play-file`, `export-clip`, `open-prefs`, `focus`) wired to `open-url`, `second-instance`, and cold start. |
 | `main/clip-exporter.js` | `buildFfmpegClipArgs`, `exportMediaClip`, `createClipExporterManager` (`windowsHide: true`). |
+| `main/musicbrainz.js` | Shared 1.1 s rate-limited MusicBrainz & Cover Art Archive client (`503`/`429` backoff, Lucene escaping, Release + Recording search, Release-Group cover/original-year fallback) plus Chromaprint (`fpcalc`) & AcoustID audio fingerprinting (`lib:mb-search`, `lib:mb-release-details`, `lib:mb-download-cover`, `lib:mb-fpcalc-status`, `lib:mb-fingerprint`). |
 
 ---
 

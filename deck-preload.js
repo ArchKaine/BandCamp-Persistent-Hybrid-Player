@@ -166,6 +166,8 @@ contextBridge.exposeInMainWorld('deckBridge', {
     mbSearch: (opts) => ipcRenderer.invoke('lib:mb-search', opts),
     mbReleaseDetails: (releaseId) => ipcRenderer.invoke('lib:mb-release-details', releaseId),
     mbDownloadCover: (releaseId) => ipcRenderer.invoke('lib:mb-download-cover', releaseId),
+    mbFpcalcStatus: () => ipcRenderer.invoke('lib:mb-fpcalc-status'),
+    mbFingerprint: (opts) => ipcRenderer.invoke('lib:mb-fingerprint', opts),
     pickOutputDir: () => ipcRenderer.invoke('lib:pick-output-dir'),
     transcodeFiles: (opts) => ipcRenderer.invoke('lib:transcode-files', opts),
     cancelTranscode: () => ipcRenderer.invoke('lib:cancel-transcode'),

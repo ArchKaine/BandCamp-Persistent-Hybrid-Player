@@ -2223,100 +2223,52 @@ class LibraryManager {
     });
 
     // --- MusicBrainz & Cover Art Archive Auto-Tagger ---
-    const MB_HEADERS = {
-      'User-Agent': 'BandcampPersistentHybridPlayer/3.4.0 (https://github.com/ArchKaine/BandCamp-Persistent-Hybrid-Player)',
-      'Accept': 'application/json'
-    };
+    const musicbrainz = require('./main/musicbrainz');
 
-    ipcMain.handle('lib:mb-search', async (_e, { artist, album, title }) => {
+    ipcMain.handle('lib:mb-search', async (_e, opts = {}) => {
       try {
-        const parts = [];
-        if (album) parts.push(`release:"${String(album).replace(/"/g, '')}"`);
-        if (artist) parts.push(`artist:"${String(artist).replace(/"/g, '')}"`);
-        if (!parts.length && title) parts.push(`"${String(title).replace(/"/g, '')}"`);
-        if (!parts.length) return { ok: false, error: 'Provide an artist or album name to search.' };
-
-        const q = encodeURIComponent(parts.join(' AND '));
-        const url = `https://musicbrainz.org/ws/2/release/?query=${q}&fmt=json&limit=8`;
-        const resp = await fetch(url, { headers: MB_HEADERS });
-        if (!resp.ok) return { ok: false, error: `MusicBrainz HTTP ${resp.status}` };
-        const json = await resp.json();
-        const releases = (json.releases || []).map((r) => ({
-          id: r.id,
-          title: r.title || '',
-          artist: (r['artist-credit'] || []).map((a) => `${a.name || a.artist?.name || ''}${a.joinphrase || ''}`).join('').trim(),
-          date: r.date || '',
-          year: (r.date || '').slice(0, 4),
-          country: r.country || '',
-          trackCount: r['track-count'] || 0,
-          score: r.score || 0,
-          coverUrl: `https://coverartarchive.org/release/${r.id}/front-250`
-        }));
-        return { ok: true, releases };
+        if (opts && opts.mode === 'recording') {
+          return await musicbrainz.searchRecordings(opts);
+        }
+        return await musicbrainz.searchReleases(opts || {});
       } catch (err) {
         return { ok: false, error: String(err?.message || err) };
       }
     });
 
     ipcMain.handle('lib:mb-release-details', async (_e, releaseId) => {
-      if (!releaseId) return { ok: false, error: 'Missing release ID' };
       try {
-        const url = `https://musicbrainz.org/ws/2/release/${encodeURIComponent(releaseId)}?inc=recordings+artist-credits+genres+tags&fmt=json`;
-        const resp = await fetch(url, { headers: MB_HEADERS });
-        if (!resp.ok) return { ok: false, error: `MusicBrainz HTTP ${resp.status}` };
-        const r = await resp.json();
-        const artist = (r['artist-credit'] || []).map((a) => `${a.name || a.artist?.name || ''}${a.joinphrase || ''}`).join('').trim();
-        const genreList = (r.genres && r.genres.length ? r.genres : (r.tags || []))
-          .sort((a, b) => (b.count || 0) - (a.count || 0))
-          .slice(0, 3)
-          .map((g) => g.name)
-          .filter(Boolean);
-        const tracks = [];
-        let runningNum = 1;
-        for (const medium of (r.media || [])) {
-          for (const tr of (medium.tracks || [])) {
-            tracks.push({
-              number: Number(tr.position || runningNum),
-              title: tr.title || tr.recording?.title || '',
-              lengthMs: tr.length || tr.recording?.length || 0
-            });
-            runningNum += 1;
-          }
-        }
-        return {
-          ok: true,
-          release: {
-            id: r.id,
-            album: r.title || '',
-            artist,
-            year: (r.date || '').slice(0, 4),
-            genre: genreList.join(', '),
-            coverUrl: `https://coverartarchive.org/release/${r.id}/front-500`,
-            tracks
-          }
-        };
+        return await musicbrainz.getReleaseDetails(releaseId);
       } catch (err) {
         return { ok: false, error: String(err?.message || err) };
       }
     });
 
-    ipcMain.handle('lib:mb-download-cover', async (_e, releaseId) => {
-      if (!releaseId) return { ok: false, error: 'Missing release ID' };
+    ipcMain.handle('lib:mb-download-cover', async (_e, arg) => {
       try {
-        const os = require('node:os');
-        const url = `https://coverartarchive.org/release/${encodeURIComponent(releaseId)}/front-500`;
-        const resp = await fetch(url, { headers: MB_HEADERS, redirect: 'follow' });
-        if (!resp.ok) return { ok: false, error: `No cover art found (HTTP ${resp.status})` };
-        const ct = resp.headers.get('content-type') || 'image/jpeg';
-        const ext = ct.includes('png') ? '.png' : (ct.includes('webp') ? '.webp' : '.jpg');
-        const buf = Buffer.from(await resp.arrayBuffer());
-        const outPath = path.join(os.tmpdir(), `bch-mb-cover-${releaseId}${ext}`);
-        fs.writeFileSync(outPath, buf);
-        return { ok: true, filePath: outPath };
+        const releaseId = typeof arg === 'string' ? arg : (arg?.releaseId || arg?.id || '');
+        const releaseGroupId = typeof arg === 'object' && arg ? (arg.releaseGroupId || '') : '';
+        return await musicbrainz.downloadCoverArt(releaseId, releaseGroupId);
       } catch (err) {
         return { ok: false, error: String(err?.message || err) };
       }
     });
+    ipcMain.handle('lib:mb-fpcalc-status', async () => {
+      try {
+        return await musicbrainz.detectFpcalc();
+      } catch (err) {
+        return { available: false, path: '', version: '', error: String(err?.message || err) };
+      }
+    });
+
+    ipcMain.handle('lib:mb-fingerprint', async (_e, opts = {}) => {
+      try {
+        return await musicbrainz.lookupAcoustId(opts || {});
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+
     // --- Local-Only Browser Lookup ("Owned Locally" Badges) & Downloads Unzipper ---
     const normMeta = (s) => String(s || '')
       .toLowerCase()

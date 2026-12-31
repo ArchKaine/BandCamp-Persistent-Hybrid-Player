@@ -438,13 +438,43 @@ function applyTagsToFile(filePath, tags = {}, artAction = 'keep', imgBytes = nul
         tag.year = 0;
       }
     }
-    if ('trackNo' in tags) {
-      const val = String(tags.trackNo ?? '').trim();
+    if ('trackNo' in tags || 'trackNumber' in tags) {
+      const val = String(tags.trackNo ?? tags.trackNumber ?? '').trim();
       if (val) {
         const n = parseInt(val.split('/')[0], 10);
         if (Number.isFinite(n) && n >= 0) tag.track = n;
       } else if (allowClearBlank) {
         tag.track = 0;
+      }
+    }
+    if ('discNo' in tags || 'discNumber' in tags) {
+      const val = String(tags.discNo ?? tags.discNumber ?? '').trim();
+      if (val) {
+        const d = parseInt(val.split('/')[0], 10);
+        if (Number.isFinite(d) && d >= 0) tag.disc = d;
+      } else if (allowClearBlank) {
+        tag.disc = 0;
+      }
+    }
+    if ('albumArtist' in tags) {
+      const val = String(tags.albumArtist ?? '').trim();
+      if (val) tag.albumArtists = [val];
+      else if (allowClearBlank) tag.albumArtists = [];
+    }
+    if ('label' in tags || 'publisher' in tags) {
+      const val = String(tags.label ?? tags.publisher ?? '').trim();
+      try {
+        if (val) tag.publisher = val;
+        else if (allowClearBlank) tag.publisher = '';
+      } catch { /* format may not support publisher */ }
+    }
+    for (const mbKey of ['musicBrainzReleaseId', 'musicBrainzReleaseGroupId', 'musicBrainzTrackId']) {
+      if (mbKey in tags) {
+        const val = String(tags[mbKey] ?? '').trim();
+        try {
+          if (val) tag[mbKey] = val;
+          else if (allowClearBlank) tag[mbKey] = '';
+        } catch { /* format may not support MBID frame */ }
       }
     }
 

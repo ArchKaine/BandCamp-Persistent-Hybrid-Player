@@ -414,6 +414,11 @@ Right-click any Artist, Album, or selection → **🔄 Transcode Format (ffmpeg)
 
 ---
 
+### MusicBrainz Auto-Tagger & AcoustID Audio Fingerprinting
+* **Rate-Limited Release & Recording Search:** Right-click any track or album in the Media Library and open **MusicBrainz Auto-Tagger** to search full **Releases (Album)** or single **Recordings** with automatic Lucene escaping, 1.1 s API throttling, Release-Group cover art fallback, original release year, and record label lookup.
+* **Audio Fingerprinting (`fpcalc` + AcoustID):** For untagged or mangled files, install Chromaprint (`libchromaprint-tools` / `chromaprint`), paste a free AcoustID API key (`acoustid.org/new-application`), and click **Identify Audio (fpcalc)**—then apply the single recording or click **Load Full Album Tracklist**.
+* **Smart Track Matching & Full Tag Writing:** Matches local files by normalized title → track number → duration proximity (±4 s), writing Title, Artist, Album Artist, Album, Original Year, Genre, Track #, Disc #, Label, Front Cover Art, and MusicBrainz IDs (`musicBrainzReleaseId`, `musicBrainzReleaseGroupId`, `musicBrainzTrackId`).
+
 ## 8. System Integration, `omnideck://` Protocol, Backups & Browser Userscript
 
 ### Native Media Controls, Launcher Registration & Low-Spec Mode

@@ -351,9 +351,18 @@
         </div>
         <div class="lib-tool-body">
           <div class="lib-tool-row">
+            <select class="lib-tool-input" id="mb-mode" style="max-width:130px;">
+              <option value="release">Releases (Album)</option>
+              <option value="recording"${paths.length === 1 && !seed.album ? ' selected' : ''}>Recordings (Single)</option>
+            </select>
             <input class="lib-tool-input" id="mb-artist" placeholder="Artist" value="${esc(seed.artist || '')}" />
             <input class="lib-tool-input" id="mb-album" placeholder="Album / Release" value="${esc(seed.album || '')}" />
+            <input class="lib-tool-input" id="mb-title" placeholder="Track Title (optional)" value="${esc(seed.title || '')}" />
             <button class="lib-btn" id="mb-search-btn">Search</button>
+          </div>
+          <div class="lib-tool-row" style="font-size:11px;">
+            <input class="lib-tool-input" id="mb-acoustid-key" type="password" placeholder="AcoustID API Key (free @ acoustid.org/new-application)" style="flex:1;" />
+            <button class="lib-btn" id="mb-fp-btn" title="Fingerprint audio with Chromaprint (fpcalc) + AcoustID">🎵 Identify Audio (fpcalc)</button>
           </div>
           <div id="mb-status" style="font-size:11px;color:var(--text-muted);">Searching MusicBrainz…</div>
           <div class="lib-mb-list" id="mb-results"></div>
@@ -378,8 +387,10 @@
     const close = () => backdrop.remove();
     backdrop.addEventListener('click', (e) => { if (e.target === backdrop || e.target.closest('[data-close]')) close(); });
 
+    const modeIn = backdrop.querySelector('#mb-mode');
     const artistIn = backdrop.querySelector('#mb-artist');
     const albumIn = backdrop.querySelector('#mb-album');
+    const titleIn = backdrop.querySelector('#mb-title');
     const statusEl = backdrop.querySelector('#mb-status');
     const resEl = backdrop.querySelector('#mb-results');
     const detailWrap = backdrop.querySelector('#mb-detail');
@@ -387,28 +398,79 @@
     const applyBtn = backdrop.querySelector('#mb-apply-btn');
     let selectedRelease = null;
 
+    const normTitle = (s) => String(s || '').toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+
     const doSearch = async () => {
       selectedRelease = null;
       detailWrap.hidden = true;
       applyBtn.disabled = true;
-      statusEl.textContent = 'Searching MusicBrainz…';
+      const mode = modeIn.value || 'release';
+      statusEl.textContent = mode === 'recording' ? 'Searching MusicBrainz recordings…' : 'Searching MusicBrainz releases…';
       resEl.innerHTML = '';
-      const res = await lib.mbSearch({ artist: artistIn.value.trim(), album: albumIn.value.trim(), title: seed.title || '' });
+      const res = await lib.mbSearch({
+        mode,
+        artist: artistIn.value.trim(),
+        album: albumIn.value.trim(),
+        title: titleIn.value.trim() || seed.title || ''
+      });
       if (!res?.ok) {
         statusEl.textContent = res?.error || 'Search failed.';
         return;
       }
-      if (!res.releases.length) {
+
+      if (mode === 'recording') {
+        const recs = res.recordings || [];
+        if (!recs.length) {
+          statusEl.textContent = 'No matching recordings found. Try broadening Title or Artist.';
+          return;
+        }
+        statusEl.textContent = `Found ${recs.length} recording(s) — click one to preview tags:`;
+        resEl.innerHTML = recs.map((rec, idx) => `
+          <div class="lib-mb-card" data-rec-idx="${idx}">
+            <img class="lib-mb-thumb" src="${esc(rec.coverUrl || '')}" onerror="this.style.opacity='0.15'" />
+            <div style="min-width:0;flex:1;">
+              <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(rec.title)}</div>
+              <div style="font-size:11px;color:var(--text-muted);">${esc(rec.artist)} · ${esc(rec.album || 'Single')} · ${esc(rec.year || '—')}</div>
+            </div>
+          </div>
+        `).join('');
+        resEl.querySelectorAll('.lib-mb-card').forEach((card) => {
+          card.addEventListener('click', () => {
+            resEl.querySelectorAll('.lib-mb-card').forEach((c) => c.classList.remove('active'));
+            card.classList.add('active');
+            const rec = recs[Number(card.dataset.recIdx)];
+            selectedRelease = {
+              id: rec.releaseId || '',
+              releaseGroupId: rec.releaseGroupId || '',
+              album: rec.album || '',
+              artist: rec.artist || '',
+              year: rec.year || '',
+              genre: rec.genre || '',
+              tracks: [{ number: 1, title: rec.title, lengthMs: rec.lengthMs || 0 }]
+            };
+            detailWrap.hidden = false;
+            applyBtn.disabled = false;
+            statusEl.textContent = `Selected Recording: ${rec.artist} — ${rec.title}`;
+            detailPre.innerHTML = `
+              <div><b>Title:</b> ${esc(rec.title)} | <b>Artist:</b> ${esc(rec.artist)}</div>
+              <div><b>Album:</b> ${esc(rec.album || '—')} | <b>Year:</b> ${esc(rec.year || '—')} | <b>Genre:</b> ${esc(rec.genre || '—')}</div>
+            `;
+          });
+        });
+        return;
+      }
+
+      if (!res.releases?.length) {
         statusEl.textContent = 'No matching releases found. Try broadening Artist or Album.';
         return;
       }
       statusEl.textContent = `Found ${res.releases.length} release(s) — click one to preview tags:`;
       resEl.innerHTML = res.releases.map((r) => `
         <div class="lib-mb-card" data-rid="${esc(r.id)}">
-          <img class="lib-mb-thumb" src="${esc(r.coverUrl)}" onerror="this.style.opacity='0.15'" />
+          <img class="lib-mb-thumb" src="${esc(r.coverUrl)}" onerror="if(this.dataset.fb&&this.src!==this.dataset.fb){this.src=this.dataset.fb;}else{this.style.opacity='0.15';}" data-fb="${esc(r.fallbackCoverUrl || '')}" />
           <div style="min-width:0;flex:1;">
             <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(r.title)}</div>
-            <div style="font-size:11px;color:var(--text-muted);">${esc(r.artist)} · ${esc(r.year || '—')} · ${r.trackCount || '?'} tracks ${r.country ? `(${esc(r.country)})` : ''}</div>
+            <div style="font-size:11px;color:var(--text-muted);">${esc(r.artist)} · ${esc(r.year || '—')} · ${r.trackCount || '?'} tracks ${r.country ? `(${esc(r.country)})` : ''} ${r.format ? `· ${esc(r.format)}` : ''}</div>
           </div>
         </div>
       `).join('');
@@ -424,9 +486,12 @@
           detailWrap.hidden = false;
           applyBtn.disabled = false;
           statusEl.textContent = `Selected: ${selectedRelease.artist} — ${selectedRelease.album} (${selectedRelease.year || '—'})`;
+          const yrLabel = (selectedRelease.originalYear && selectedRelease.pressingYear && selectedRelease.originalYear !== selectedRelease.pressingYear)
+            ? `${esc(selectedRelease.originalYear)} (pressing: ${esc(selectedRelease.pressingYear)})`
+            : esc(selectedRelease.year || '—');
           detailPre.innerHTML = `
             <div><b>Artist:</b> ${esc(selectedRelease.artist)} | <b>Album:</b> ${esc(selectedRelease.album)}</div>
-            <div><b>Year:</b> ${esc(selectedRelease.year || '—')} | <b>Genre:</b> ${esc(selectedRelease.genre || '—')}</div>
+            <div><b>Year:</b> ${yrLabel} | <b>Genre:</b> ${esc(selectedRelease.genre || '—')}${selectedRelease.label ? ` | <b>Label:</b> ${esc(selectedRelease.label)}` : ''}</div>
             <div style="margin-top:6px;"><b>Tracks (${selectedRelease.tracks.length}):</b></div>
             ${selectedRelease.tracks.slice(0, 30).map((tr) => `<div>${String(tr.number).padStart(2, '0')}. ${esc(tr.title)}</div>`).join('')}
           `;
@@ -434,36 +499,159 @@
       });
     };
 
+    const ACOUSTID_STORAGE_KEY = 'omnideck:acoustid:key:v1';
+    const acoustKeyIn = backdrop.querySelector('#mb-acoustid-key');
+    const fpBtn = backdrop.querySelector('#mb-fp-btn');
+    try { acoustKeyIn.value = window.localStorage?.getItem(ACOUSTID_STORAGE_KEY) || ''; } catch { /* ignore */ }
+    acoustKeyIn.addEventListener('input', () => {
+      try { window.localStorage?.setItem(ACOUSTID_STORAGE_KEY, acoustKeyIn.value.trim()); } catch { /* ignore */ }
+    });
+
+    const loadReleaseById = async (releaseId) => {
+      if (!releaseId) return;
+      statusEl.textContent = 'Fetching full release tracklist & genres…';
+      const det = await lib.mbReleaseDetails(releaseId);
+      if (!det?.ok) { statusEl.textContent = det?.error || 'Could not load release details.'; return; }
+      selectedRelease = det.release;
+      detailWrap.hidden = false;
+      applyBtn.disabled = false;
+      statusEl.textContent = `Loaded Album: ${selectedRelease.artist} — ${selectedRelease.album} (${selectedRelease.year || '—'})`;
+      detailPre.innerHTML = `
+        <div><b>Artist:</b> ${esc(selectedRelease.artist)} | <b>Album:</b> ${esc(selectedRelease.album)}</div>
+        <div><b>Year:</b> ${esc(selectedRelease.year || '—')} | <b>Genre:</b> ${esc(selectedRelease.genre || '—')}${selectedRelease.label ? ` | <b>Label:</b> ${esc(selectedRelease.label)}` : ''}</div>
+        <div style="margin-top:6px;"><b>Tracks (${selectedRelease.tracks.length}):</b></div>
+        ${selectedRelease.tracks.slice(0, 30).map((tr) => `<div>${String(tr.number).padStart(2, '0')}. ${esc(tr.title)}</div>`).join('')}
+      `;
+    };
+
+    const doFingerprint = async () => {
+      if (!lib.mbFingerprint) { statusEl.textContent = 'Fingerprint bridge unavailable.'; return; }
+      selectedRelease = null;
+      detailWrap.hidden = true;
+      applyBtn.disabled = true;
+      fpBtn.disabled = true;
+      statusEl.textContent = 'Fingerprinting audio with fpcalc & querying AcoustID…';
+      resEl.innerHTML = '';
+      try {
+        const res = await lib.mbFingerprint({ filePath: paths[0], apiKey: acoustKeyIn.value.trim() });
+        if (!res?.ok) {
+          statusEl.textContent = res?.error || 'Audio fingerprint lookup failed.';
+          return;
+        }
+        const recs = res.recordings || [];
+        if (!recs.length) {
+          statusEl.textContent = 'No AcoustID fingerprint matches found for this audio file.';
+          return;
+        }
+        statusEl.textContent = `AcoustID found ${recs.length} match(es) — click one to preview:`;
+        resEl.innerHTML = recs.map((rec, idx) => `
+          <div class="lib-mb-card" data-fp-idx="${idx}">
+            <img class="lib-mb-thumb" src="${esc(rec.coverUrl || '')}" onerror="this.style.opacity='0.15'" />
+            <div style="min-width:0;flex:1;">
+              <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(rec.title)} <span style="font-size:10px;opacity:0.75;">(${rec.score}% match)</span></div>
+              <div style="font-size:11px;color:var(--text-muted);">${esc(rec.artist || 'Unknown')} · ${esc(rec.album || 'Single')} · ${esc(rec.year || '—')}</div>
+            </div>
+          </div>
+        `).join('');
+
+        resEl.querySelectorAll('.lib-mb-card').forEach((card) => {
+          card.addEventListener('click', () => {
+            resEl.querySelectorAll('.lib-mb-card').forEach((c) => c.classList.remove('active'));
+            card.classList.add('active');
+            const rec = recs[Number(card.dataset.fpIdx)];
+            selectedRelease = {
+              id: rec.releaseId || '',
+              releaseGroupId: rec.releaseGroupId || '',
+              album: rec.album || '',
+              artist: rec.artist || '',
+              year: rec.year || '',
+              genre: rec.genre || '',
+              tracks: [{ number: 1, title: rec.title, lengthMs: rec.lengthMs || 0 }]
+            };
+            detailWrap.hidden = false;
+            applyBtn.disabled = false;
+            statusEl.textContent = `Fingerprint Match (${rec.score}%): ${rec.artist} — ${rec.title}`;
+            detailPre.innerHTML = `
+              <div><b>Title:</b> ${esc(rec.title)} | <b>Artist:</b> ${esc(rec.artist || '—')}</div>
+              <div><b>Album:</b> ${esc(rec.album || '—')} | <b>Year:</b> ${esc(rec.year || '—')}</div>
+              ${rec.releaseId ? '<div style="margin-top:6px;"><button class="lib-btn" id="mb-load-full-album">Load Full Album Tracklist</button></div>' : ''}
+            `;
+            const loadBtn = detailPre.querySelector('#mb-load-full-album');
+            if (loadBtn) loadBtn.addEventListener('click', () => loadReleaseById(rec.releaseId));
+          });
+        });
+      } finally {
+        fpBtn.disabled = false;
+      }
+    };
+
+    fpBtn.addEventListener('click', doFingerprint);
+    modeIn.addEventListener('change', doSearch);
     backdrop.querySelector('#mb-search-btn').addEventListener('click', doSearch);
     applyBtn.addEventListener('click', async () => {
       if (!selectedRelease) return;
       applyBtn.disabled = true;
       applyBtn.textContent = 'Applying…';
       let coverPath = '';
-      if (backdrop.querySelector('#mb-apply-cover').checked && lib.mbDownloadCover) {
-        statusEl.textContent = 'Downloading front cover art…';
-        const cRes = await lib.mbDownloadCover(selectedRelease.id);
+      if (backdrop.querySelector('#mb-apply-cover').checked && lib.mbDownloadCover && (selectedRelease.id || selectedRelease.releaseGroupId)) {
+        statusEl.textContent = 'Downloading front cover art (with Release-Group fallback)…';
+        const cRes = await lib.mbDownloadCover({
+          releaseId: selectedRelease.id || '',
+          releaseGroupId: selectedRelease.releaseGroupId || ''
+        });
         if (cRes?.ok && cRes.filePath) coverPath = cRes.filePath;
       }
       const basePatch = {};
-      if (backdrop.querySelector('#mb-apply-artist').checked && selectedRelease.artist) basePatch.artist = selectedRelease.artist;
+      if (backdrop.querySelector('#mb-apply-artist').checked && selectedRelease.artist) {
+        basePatch.artist = selectedRelease.artist;
+        basePatch.albumArtist = selectedRelease.artist;
+      }
       if (backdrop.querySelector('#mb-apply-album').checked && selectedRelease.album) basePatch.album = selectedRelease.album;
       if (backdrop.querySelector('#mb-apply-year').checked && selectedRelease.year) basePatch.year = selectedRelease.year;
       if (backdrop.querySelector('#mb-apply-genre').checked && selectedRelease.genre) basePatch.genre = selectedRelease.genre;
+      if (selectedRelease.label) basePatch.label = selectedRelease.label;
+      if (selectedRelease.id) basePatch.musicBrainzReleaseId = selectedRelease.id;
+      if (selectedRelease.releaseGroupId) basePatch.musicBrainzReleaseGroupId = selectedRelease.releaseGroupId;
       if (coverPath) basePatch.coverPath = coverPath;
 
       const matchTracks = backdrop.querySelector('#mb-apply-tracks').checked && selectedRelease.tracks.length > 0;
       if (matchTracks) {
+        const usedIdx = new Set();
+        const pickTrack = (localTr, idx) => {
+          const nl = normTitle(localTr?.title);
+          let found = nl ? selectedRelease.tracks.findIndex((m, k) => !usedIdx.has(k) && normTitle(m.title) === nl) : -1;
+          if (found === -1) {
+            const tn = parseInt(String(localTr?.trackNo ?? ''), 10);
+            if (Number.isFinite(tn) && tn > 0) {
+              found = selectedRelease.tracks.findIndex((m, k) => !usedIdx.has(k) && Number(m.number) === tn);
+            }
+          }
+          if (found === -1 && Number(localTr?.duration) > 5) {
+            let bestDiff = 4.1;
+            for (let k = 0; k < selectedRelease.tracks.length; k++) {
+              if (usedIdx.has(k)) continue;
+              const mbSec = Number(selectedRelease.tracks[k].lengthMs || 0) / 1000;
+              if (mbSec > 0 && Math.abs(mbSec - localTr.duration) < bestDiff) {
+                bestDiff = Math.abs(mbSec - localTr.duration);
+                found = k;
+              }
+            }
+          }
+          if (found === -1 && idx < selectedRelease.tracks.length && !usedIdx.has(idx)) found = idx;
+          if (found !== -1) { usedIdx.add(found); return selectedRelease.tracks[found]; }
+          return null;
+        };
         for (let i = 0; i < paths.length; i++) {
           const p = paths[i];
           const localTr = byPath.get(p);
-          const mbTr = selectedRelease.tracks.find((m) =>
-            localTr?.title && m.title.toLowerCase() === localTr.title.toLowerCase()
-          ) || selectedRelease.tracks[i];
+          const mbTr = pickTrack(localTr, i);
           const payload = { filePath: p, ...basePatch };
           if (mbTr) {
             payload.title = mbTr.title;
+            payload.trackNo = String(mbTr.number);
             payload.trackNumber = String(mbTr.number);
+            if (mbTr.discNumber) payload.discNumber = String(mbTr.discNumber);
+            if (mbTr.recordingId) payload.musicBrainzTrackId = mbTr.recordingId;
           }
           await lib.writeTags(payload);
         }
