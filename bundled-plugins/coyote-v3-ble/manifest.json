@@ -1,0 +1,16 @@
+{
+  "id": "coyote-v3-ble",
+  "name": "Coyote V3 (App Relay)",
+  "version": "1.2.0",
+  "description": "Local Wi-Fi WebSocket relay for DG-LAB Coyote V3 via QR pairing in the DG-LAB mobile app.",
+  "author": "OmniDeck Studio",
+  "main": "index.js",
+  "style": "style.css",
+  "panels": [
+    {
+      "id": "coyote-v3-ble",
+      "label": "Coyote V3",
+      "pref": "compact"
+    }
+  ]
+}

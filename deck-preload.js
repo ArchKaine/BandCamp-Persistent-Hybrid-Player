@@ -298,6 +298,29 @@ contextBridge.exposeInMainWorld('deckBridge', {
     uninstall: (id) => ipcRenderer.invoke('plugins:uninstall', { id })
   },
 
+  // Web Bluetooth Device Picker (Coyote V3 BLE)
+  onBleDevices: (cb) => {
+    const handler = (_e, list) => cb(list);
+    ipcRenderer.on('deck:ble-devices', handler);
+    return () => ipcRenderer.removeListener('deck:ble-devices', handler);
+  },
+  selectBleDevice: (deviceId) => ipcRenderer.send('deck:ble-select', deviceId || ''),
+
+  // DG-LAB Coyote V3 App-Relay WebSocket
+  coyoteWs: {
+    start: (opts) => ipcRenderer.invoke('coyote-ws:start', opts || {}),
+    stop: () => ipcRenderer.invoke('coyote-ws:stop'),
+    getState: () => ipcRenderer.invoke('coyote-ws:get-state'),
+    sendStrength: (ch, value, mode = 2) => ipcRenderer.send('coyote-ws:strength', { ch, value, mode }),
+    sendPulse: (ch, frames) => ipcRenderer.send('coyote-ws:pulse', { ch, frames }),
+    clear: (ch) => ipcRenderer.send('coyote-ws:clear', { ch }),
+    onEvent: (cb) => {
+      const handler = (_e, payload) => cb(payload);
+      ipcRenderer.on('coyote-ws:event', handler);
+      return () => ipcRenderer.removeListener('coyote-ws:event', handler);
+    }
+  },
+
   // Album Art Lookup
   searchAlbumArt: (opts) => ipcRenderer.invoke('deck:search-album-art', opts),
   saveAlbumArt: (opts) => ipcRenderer.invoke('deck:save-album-art', opts),

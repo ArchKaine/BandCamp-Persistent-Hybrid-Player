@@ -1,7 +1,7 @@
 {
   "id": "vu-meter",
   "name": "Analog VU Meter",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Compact backlit L/R dual-needle VU & PPM meter driven by the live audio analyser.",
   "author": "OmniDeck Wave 2",
   "main": "index.js",

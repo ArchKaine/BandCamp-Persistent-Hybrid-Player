@@ -247,12 +247,13 @@ test('static invariants: deckPrefs parity & preload bridge coverage', () => {
   }
 });
 
-test('bundled-plugins: all 13 bundled plugins have valid manifests, stylesheets, and syntax-checked entry scripts', () => {
+test('bundled-plugins: all 14 bundled plugins have valid manifests, stylesheets, and syntax-checked entry scripts', () => {
   const expected = [
     'auto-dj-cockpit',
     'camelot-wheel',
     'collection-stats',
     'command-palette',
+    'coyote-v3-ble',
     'crate-digger',
     'device-dsp-profiles',
     'library-health',
@@ -297,10 +298,10 @@ test('plugin-manager: seeds bundled plugins once, auto-upgrades on semver bump, 
     const dbm = getDbManager(tmpDir);
     const bundledDir = path.join(ROOT, 'bundled-plugins');
 
-    // First launch seeds all 13 bundled plugins
+    // First launch seeds all 14 bundled plugins
     const pm1 = new PluginManager({ configDir: tmpDir, bundledDir, getDb: () => dbm });
     const list1 = pm1.listForRenderer();
-    assert.equal(list1.length, 13);
+    assert.equal(list1.length, 14);
     assert.ok(list1.every((p) => p.valid && p.enabled));
 
     // User modifies one plugin at same version — re-instantiating must NOT overwrite it
@@ -326,7 +327,7 @@ test('plugin-manager: seeds bundled plugins once, auto-upgrades on semver bump, 
     const pm3 = new PluginManager({ configDir: tmpDir, bundledDir, getDb: () => dbm });
     const idsAfter = pm3.listForRenderer().map((p) => p.id);
     assert.equal(idsAfter.includes('true-peak-meter'), false);
-    assert.equal(idsAfter.length, 12);
+    assert.equal(idsAfter.length, 13);
   } finally {
     closeAllDbs();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -443,7 +444,8 @@ test('windows UI/perf invariants: safe CSS containment, resilient library scan, 
 
   const deckJs = fs.readFileSync(path.join(ROOT, 'deck.js'), 'utf8');
   assert.ok(deckJs.includes("const inBsp = document.body.classList.contains('ws-bsp-active');"), 'renderPanelsAndChrome must not toggle .hidden in BSP mode');
-  assert.ok(deckJs.includes('if (!fromRtaTick || eqCurveCachedW < 10 || eqCurveCachedH < 10)'), 'drawEqCurve must cache size across RTA ticks');
+  const deckVisualsJs = fs.readFileSync(path.join(__dirname, '..', 'deck-visuals.js'), 'utf8');
+  assert.ok((deckJs + '\n' + deckVisualsJs).includes('if (!fromRtaTick || eqCurveCachedW < 10 || eqCurveCachedH < 10)'), 'drawEqCurve must cache size across RTA ticks');
   assert.ok(deckJs.includes('function isEqPanelVisible()'), 'deck.js must define isEqPanelVisible()');
   assert.ok(!/eqRtaLastAt\s*<\s*32|vizLastFrameAt\s*<\s*32|analysisLastFrameAt\s*<\s*32/.test(deckJs), 'deck.js must NOT throttle rAF with 32ms frame-skip caps');
 

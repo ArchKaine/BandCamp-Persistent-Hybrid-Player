@@ -62,9 +62,9 @@
         border: 1px solid rgba(168,85,247,0.4);
       }
       .alab-mode-pill.play {
-        background: rgba(56,189,248,0.18);
+        background: var(--accent-tint, rgba(56,189,248,0.18));
         color: #7dd3fc;
-        border: 1px solid rgba(56,189,248,0.4);
+        border: 1px solid var(--accent-border, rgba(56,189,248,0.4));
       }
       .alab-sub {
         font-size: 11px;

@@ -38,6 +38,7 @@ const { createAdblockExtensionsManager } = require('./main/adblock-extensions');
 const { createWebStreamManager } = require('./main/web-stream-protocol');
 const { createBandcampViewManager } = require('./main/bandcamp-view');
 const { createLauncherManager } = require('./main/launcher-manager');
+const { CoyoteWsRelay } = require('./main/coyote-ws');
 const { createProfileBackupManager } = require('./main/profile-backup');
 const { createOmnideckProtocolManager } = require('./main/omnideck-protocol');
 const { createClipExporterManager } = require('./main/clip-exporter');
@@ -242,6 +243,8 @@ if (process.platform === 'linux' && typeof app.setDesktopName === 'function') {
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('disk-cache-size', String(512 * 1024 * 1024));
 app.commandLine.appendSwitch('media-cache-size', String(512 * 1024 * 1024));
+app.commandLine.appendSwitch('enable-features', 'WebBluetooth');
+app.commandLine.appendSwitch('enable-experimental-web-platform-features');
 
 // Single-instance lock prevents two processes from fighting over gm-store.json or audio
 const gotSingleLock = app.requestSingleInstanceLock();
@@ -3587,6 +3590,45 @@ function createDeckWindow() {
   deckWindow.on('blur', () => { lastDeckBlurAt = Date.now(); });
 
   attachDiagnostics(deckWindow, 'StudioDeck');
+
+  // Web Bluetooth device picker bridge (Coyote V3 BLE)
+  let pendingBleCallback = null;
+  const resolvePendingBle = (deviceId) => {
+    if (typeof pendingBleCallback === 'function') {
+      const cb = pendingBleCallback;
+      pendingBleCallback = null;
+      try { cb(deviceId || ''); } catch { /* ignore */ }
+    }
+  };
+  deckWindow.webContents.on('select-bluetooth-device', (event, deviceList, callback) => {
+    event.preventDefault();
+    pendingBleCallback = callback;
+    if (deckWindow && !deckWindow.isDestroyed()) {
+      const list = Array.isArray(deviceList)
+        ? deviceList.map((d) => ({ deviceId: d.deviceId, deviceName: d.deviceName || 'Unknown BLE Device' }))
+        : [];
+      deckWindow.webContents.send('deck:ble-devices', list);
+    }
+  });
+  deckWindow.on('closed', () => resolvePendingBle(''));
+  ipcMain.removeAllListeners('deck:ble-select');
+  ipcMain.on('deck:ble-select', (_e, deviceId) => resolvePendingBle(String(deviceId || '')));
+
+  // DG-LAB Coyote V3 App-Relay WebSocket Server
+  if (!global.__coyoteWsRelay) {
+    global.__coyoteWsRelay = new CoyoteWsRelay((payload) => {
+      if (deckWindow && !deckWindow.isDestroyed()) {
+        deckWindow.webContents.send('coyote-ws:event', payload);
+      }
+    });
+    ipcMain.handle('coyote-ws:start', (_e, opts) => global.__coyoteWsRelay.start(opts));
+    ipcMain.handle('coyote-ws:stop', () => global.__coyoteWsRelay.stop());
+    ipcMain.handle('coyote-ws:get-state', () => global.__coyoteWsRelay.getState());
+    ipcMain.on('coyote-ws:strength', (_e, { ch, value, mode }) => global.__coyoteWsRelay.sendStrength(ch, value, mode));
+    ipcMain.on('coyote-ws:pulse', (_e, { ch, frames }) => global.__coyoteWsRelay.sendPulse(ch, frames));
+    ipcMain.on('coyote-ws:clear', (_e, { ch }) => global.__coyoteWsRelay.clearChannel(ch));
+    app.on('before-quit', () => { global.__coyoteWsRelay?.stop().catch(() => {}); });
+  }
 
   let shownOnce = false;
   const revealDeck = () => {

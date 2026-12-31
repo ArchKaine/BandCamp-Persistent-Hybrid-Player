@@ -2,12 +2,12 @@
   "name": "bandcamp-hybrid-desktop",
   "version": "5.0.3",
   "desktopName": "io.github.archkaine.BandcampPlayer.desktop",
-  "description": "OmniDeck Studio — cross-platform (Linux, Windows, macOS) media studio with BSP tiling workspaces, local & web video (SponsorBlock, AdBlock, Chrome extensions, A-B clip export), mastering 10-band EQ & Context-Aware DSP, Unified SQLite Library v3, portable .zip backups, omnideck:// control, 13 bundled plugins, and persistent Bandcamp bridge",
+  "description": "OmniDeck Studio \u2014 cross-platform (Linux, Windows, macOS) media studio with BSP tiling workspaces, local & web video (SponsorBlock, AdBlock, Chrome extensions, A-B clip export), mastering 10-band EQ & Context-Aware DSP, Unified SQLite Library v3, portable .zip backups, omnideck:// control, 13 bundled plugins, and persistent Bandcamp bridge",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "start:x11": "electron . --ozone-platform=x11",
-    "check": "node --check main.js && node --check main/adblock-extensions.js && node --check main/web-stream-protocol.js && node --check main/bandcamp-view.js && node --check main/launcher-manager.js && node --check main/profile-backup.js && node --check main/omnideck-protocol.js && node --check main/clip-exporter.js && node --check tag-engine.js && node --check zip-utils.js && node --check video-utils.js && node --check video-stage-ui.js && node --check web-video-engine.js && node --check deck-prefs-schema.js && node --check autodj-core.js && node --check db-manager.js && node --check preload.js && node --check deck-preload.js && node --check gm-shim.js && node --check deck.js && node --check library-manager.js && node --check library-ui.js && node --check BCH_Player.js && node --check browser-enhancer.js && node --check prefs-ui.js && node --check audio-lab.js && node --check dsp-rack.js && node --check plugin-manager.js && node --check plugin-loader.js && node --check keybinds.js && node --check slider-controls.js && node --check workspace-layout.js && node --check lyrics-preload.js && node --check lufs-worker.js && node --check scripts/smoke-test.js && npm run lint",
+    "check": "node --check main.js && node --check main/adblock-extensions.js && node --check main/web-stream-protocol.js && node --check main/bandcamp-view.js && node --check main/launcher-manager.js && node --check main/profile-backup.js && node --check main/omnideck-protocol.js && node --check main/clip-exporter.js && node --check main/coyote-ws.js && node --check tag-engine.js && node --check zip-utils.js && node --check video-utils.js && node --check video-stage-ui.js && node --check web-video-engine.js && node --check deck-prefs-schema.js && node --check autodj-core.js && node --check db-manager.js && node --check preload.js && node --check deck-preload.js && node --check gm-shim.js && node --check deck-dsp.js && node --check deck-visuals.js && node --check deck.js && node --check library-manager.js && node --check library-ui.js && node --check BCH_Player.js && node --check browser-enhancer.js && node --check prefs-ui.js && node --check audio-lab.js && node --check dsp-rack.js && node --check plugin-manager.js && node --check plugin-loader.js && node --check keybinds.js && node --check slider-controls.js && node --check workspace-layout.js && node --check lyrics-preload.js && node --check lufs-worker.js && node --check scripts/smoke-test.js && npm run lint",
     "lint": "eslint .",
     "test": "node --test tests/*.test.js",
     "test:smoke": "node scripts/smoke-test.js",
@@ -44,6 +44,8 @@
       "deck-preload.js",
       "gm-shim.js",
       "deck.html",
+      "deck-dsp.js",
+      "deck-visuals.js",
       "deck.js",
       "deck.css",
       "library-manager.js",
@@ -138,6 +140,7 @@
     "butterchurn-presets": "^2.4.7",
     "electron-updater": "^6.8.11",
     "music-metadata": "^13.11.0",
-    "node-taglib-sharp": "^6.0.3"
+    "node-taglib-sharp": "^6.0.3",
+    "qrcode": "^1.5.4"
   }
 }

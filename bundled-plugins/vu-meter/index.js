@@ -169,7 +169,8 @@
 
       // Peak marker
       const pa = startA + (endA - startA) * peak;
-      ctx.fillStyle = peak > 0.85 ? '#ef4444' : '#38bdf8';
+      const _acc = (getComputedStyle(document.body || document.documentElement).getPropertyValue('--accent') || '').trim() || '#38bdf8';
+      ctx.fillStyle = peak > 0.85 ? '#ef4444' : _acc;
       ctx.beginPath();
       ctx.arc(cx + Math.cos(pa) * (radius + 4 * dpr), cy + Math.sin(pa) * (radius + 4 * dpr), 2.5 * dpr, 0, Math.PI * 2);
       ctx.fill();
