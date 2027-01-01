@@ -4882,14 +4882,50 @@
   let currentWaveformPeaks = null;
   let autoDjBusy = false;
 
-  const autoDjSteering = {
-    energy: 'neutral', // 'neutral' | 'chill' | 'lock' | 'ramp' | 'heavy'
-    highDr: false,
-    cleanOnly: false,
-    deepCuts: false,
-    eraLock: false,
-    bannedArtists: new Set()
-  };
+  const AUTODJ_STEERING_KEY = 'bch_autodj_steering_v1';
+  const AUTODJ_ENERGY_MODES = ['neutral', 'chill', 'lock', 'ramp', 'heavy', 'sludge'];
+
+  function loadAutoDjSteering() {
+    const defaults = {
+      energy: 'neutral',
+      highDr: false,
+      cleanOnly: false,
+      deepCuts: false,
+      eraLock: false,
+      bannedArtists: new Set()
+    };
+    try {
+      const raw = JSON.parse(localStorage.getItem(AUTODJ_STEERING_KEY) || 'null');
+      if (!raw || typeof raw !== 'object') return defaults;
+      if (AUTODJ_ENERGY_MODES.includes(raw.energy)) defaults.energy = raw.energy;
+      if (typeof raw.highDr === 'boolean') defaults.highDr = raw.highDr;
+      if (typeof raw.cleanOnly === 'boolean') defaults.cleanOnly = raw.cleanOnly;
+      if (typeof raw.deepCuts === 'boolean') defaults.deepCuts = raw.deepCuts;
+      if (typeof raw.eraLock === 'boolean') defaults.eraLock = raw.eraLock;
+      if (Array.isArray(raw.bannedArtists)) {
+        for (const a of raw.bannedArtists) {
+          const k = String(a || '').trim().toLowerCase();
+          if (k) defaults.bannedArtists.add(k);
+        }
+      }
+    } catch { /* ignore */ }
+    return defaults;
+  }
+
+  const autoDjSteering = loadAutoDjSteering();
+
+  function saveAutoDjSteering() {
+    try {
+      localStorage.setItem(AUTODJ_STEERING_KEY, JSON.stringify({
+        energy: autoDjSteering.energy,
+        highDr: Boolean(autoDjSteering.highDr),
+        cleanOnly: Boolean(autoDjSteering.cleanOnly),
+        deepCuts: Boolean(autoDjSteering.deepCuts),
+        eraLock: Boolean(autoDjSteering.eraLock),
+        bannedArtists: [...autoDjSteering.bannedArtists]
+      }));
+    } catch { /* ignore */ }
+  }
   const cleanExemptArtistsSet = new Set();
   const customAutoDjScorers = new Map();
   let lastAutoDjDecision = null;
@@ -5243,10 +5279,46 @@
           loudnessScore += tempoCompat(_refTrack.bpm, t.bpm) * 0.65 * tempoWeight;
         }
         if (harmonicWeight > 0 && _refTrack?.camelot && t?.camelot) {
-          loudnessScore += camelotCompat(_refTrack.camelot, t.camelot) * 0.65 * harmonicWeight;
+          loudnessScore += camelotCompat(_refTrack.camelot, t.camelot, autoDjSteering.energy) * 0.65 * harmonicWeight;
+        }
+        if (typeof autoDjCore.computeTrackEnergy === 'function') {
+          const refE = autoDjCore.computeTrackEnergy(_refTrack);
+          const candE = autoDjCore.computeTrackEnergy(t);
+          if (refE !== null && candE !== null) {
+            const diffE = candE - refE;
+            if (autoDjSteering.energy === 'ramp') {
+              if (diffE >= 0.02 && diffE <= 0.25) loudnessScore += 0.45;
+              else if (diffE < -0.12) loudnessScore -= 0.45;
+            } else if (autoDjSteering.energy === 'chill') {
+              if (diffE <= -0.02 && diffE >= -0.25) loudnessScore += 0.45;
+              else if (diffE > 0.14) loudnessScore -= 0.45;
+            } else if (autoDjSteering.energy === 'heavy') {
+              if (candE >= 0.65) loudnessScore += 0.40;
+              else if (candE <= 0.35) loudnessScore -= 0.35;
+            } else if (autoDjSteering.energy === 'sludge') {
+              const candDens = typeof autoDjCore.computeTrackDensity === 'function'
+                ? autoDjCore.computeTrackDensity(t)
+                : null;
+              if (candDens !== null) {
+                if (candDens >= 0.62) loudnessScore += 0.50;
+                else if (candDens <= 0.35) loudnessScore -= 0.45;
+              }
+            } else if (Math.abs(diffE) <= 0.16) {
+              loudnessScore += 0.25;
+            }
+          }
         }
 
         let cooldownPenalty = 0;
+        if (window.__omniAutoDjSessionQueued instanceof Map) {
+          const sqTs = window.__omniAutoDjSessionQueued.get(t.path) || 0;
+          if (sqTs > 0) {
+            const sqAge = nowMs - sqTs;
+            if (sqAge < 2 * 3600 * 1000) {
+              cooldownPenalty -= 3.5 * (1 - sqAge / (2 * 3600 * 1000));
+            }
+          }
+        }
         if (trackCooldownMs > 0) {
           const _lp = Math.max(Number(t.lastPlayedAt || 0), lastPlayedByKey.get(_normTrackKey(t)) || 0);
           if (_lp > 0) {
@@ -5332,6 +5404,30 @@
           if (candBpm >= 118) { steeringScore += 0.85; steeringReasons.push(`${Math.round(candBpm)} BPM`); }
           else if (candBpm > 0 && candBpm < 95) steeringScore -= 0.65;
           if (gain !== null && gain <= -5.5) steeringScore += 0.45;
+        } else if (autoDjSteering.energy === 'sludge') {
+          if (candBpm >= 55 && candBpm <= 108) {
+            steeringScore += 0.95;
+            steeringReasons.push(`${Math.round(candBpm)} BPM`);
+          } else if (candBpm > 128) {
+            steeringScore -= 0.65;
+          }
+          const candDens = typeof autoDjCore.computeTrackDensity === 'function'
+            ? autoDjCore.computeTrackDensity(t)
+            : null;
+          if (candDens !== null) {
+            if (candDens >= 0.62) { steeringScore += 0.70; steeringReasons.push('heavy weight'); }
+            else if (candDens <= 0.35) steeringScore -= 0.50;
+          } else if (gain !== null && gain <= -5.5) {
+            steeringScore += 0.50;
+            steeringReasons.push('heavy weight');
+          }
+          if (t?.camelot && /A$/i.test(String(t.camelot).trim())) {
+            steeringScore += 0.30;
+          }
+          if (toks.some((tok) => /(sludge|doom|stoner|metal|drone|industrial|fuzz|crust|grunge|heavy|noise rock)/.test(tok))) {
+            steeringScore += 0.60;
+            steeringReasons.push('sludge/metal');
+          }
         }
 
         if (autoDjSteering.highDr && candDr > 0) {
@@ -5409,9 +5505,30 @@
       }
 
       const topK = mode === 'random'
-        ? Math.min(60, scored.length)
-        : Math.round((mode === 'discovery' ? 20 : 14) + variety * 28);
-      const chosen = weightedSampleWithoutReplacement(scored, pickCount, topK, diversity, mode);
+        ? Math.min(120, scored.length)
+        : Math.min(scored.length, Math.round((mode === 'discovery' ? 48 : 36) + variety * 64));
+      const _tailRefTrack = byPath.get(queueTracks[tailIdx]?.localPath || queueTracks[tailIdx]?.path || '')
+        || byPath.get(curRaw?.localPath || curRaw?.path || '')
+        || null;
+      const chosen = (pickCount > 1 && mode !== 'random' && typeof autoDjCore.sequenceAutoDjBatch === 'function')
+        ? autoDjCore.sequenceAutoDjBatch(scored, {
+            pickCount,
+            topK,
+            refTrack: _tailRefTrack,
+            energyMode: autoDjSteering.energy,
+            diversity,
+            variety,
+            tempoWeight,
+            harmonicWeight
+          })
+        : weightedSampleWithoutReplacement(scored, pickCount, topK, diversity, mode);
+      if (!(window.__omniAutoDjSessionQueued instanceof Map)) {
+        window.__omniAutoDjSessionQueued = new Map();
+      }
+      const _pickTs = Date.now();
+      for (const item of (chosen || [])) {
+        if (item?.track?.path) window.__omniAutoDjSessionQueued.set(item.track.path, _pickTs);
+      }
       if (!chosen.length) return false;
 
       const replaceIdx = Number.isInteger(options.replaceIndex) ? options.replaceIndex : -1;
@@ -5514,11 +5631,12 @@
     },
     setSteering(patch) {
       if (!patch || typeof patch !== 'object') return this.getState();
-      if (['neutral', 'chill', 'lock', 'ramp', 'heavy'].includes(patch.energy)) autoDjSteering.energy = patch.energy;
+      if (AUTODJ_ENERGY_MODES.includes(patch.energy)) autoDjSteering.energy = patch.energy;
       if (typeof patch.highDr === 'boolean') autoDjSteering.highDr = patch.highDr;
       if (typeof patch.cleanOnly === 'boolean') autoDjSteering.cleanOnly = patch.cleanOnly;
       if (typeof patch.deepCuts === 'boolean') autoDjSteering.deepCuts = patch.deepCuts;
       if (typeof patch.eraLock === 'boolean') autoDjSteering.eraLock = patch.eraLock;
+      saveAutoDjSteering();
       emitAutoDjUpdated();
       return this.getState();
     },
@@ -5529,6 +5647,7 @@
       autoDjSteering.deepCuts = false;
       autoDjSteering.eraLock = false;
       autoDjSteering.bannedArtists.clear();
+      saveAutoDjSteering();
       emitAutoDjUpdated();
       return this.getState();
     },
@@ -5536,13 +5655,17 @@
       const k = String(artist || '').trim().toLowerCase();
       if (!k) return false;
       autoDjSteering.bannedArtists.add(k);
+      saveAutoDjSteering();
       emitAutoDjUpdated();
       return true;
     },
     unbanArtist(artist) {
       const k = String(artist || '').trim().toLowerCase();
       const ok = autoDjSteering.bannedArtists.delete(k);
-      if (ok) emitAutoDjUpdated();
+      if (ok) {
+        saveAutoDjSteering();
+        emitAutoDjUpdated();
+      }
       return ok;
     },
     exemptCleanArtist(artist, opts = {}) {
@@ -8632,67 +8755,120 @@
       };
 
       const scrollCurrentIntoView = (smooth = true, force = false) => {
-        if (!followEnabled && !force) return;
-        if (list.hidden) return;
+        if (!followEnabled && !force) return false;
+        if (list.hidden) return false;
         const row = list.querySelector('.q-row.current');
-        if (!row) return;
+        if (!row) return false;
         const listRect = list.getBoundingClientRect();
-        if (listRect.height <= 0) return;
+        if (listRect.height <= 0 || list.clientHeight <= 0) return false;
         const rowRect = row.getBoundingClientRect();
         const isAlreadyVisible =
           rowRect.top >= listRect.top + 8 &&
           rowRect.bottom <= listRect.bottom - 8;
-        if (isAlreadyVisible && !force) return;
+        if (isAlreadyVisible && !force) return true;
 
         const offsetTop = (rowRect.top - listRect.top) + list.scrollTop;
         const targetTop = Math.max(0, offsetTop - (list.clientHeight / 2) + (row.offsetHeight / 2));
         list.scrollTo({ top: targetTop, behavior: smooth ? 'smooth' : 'auto' });
+        return true;
       };
 
-      const checkAndFollow = (smooth = true) => {
+      const checkAndFollow = (smooth = true, force = false) => {
         if (!followEnabled) return;
         const filterEl = $('q-filter');
         if (filterEl && document.activeElement === filterEl && filterEl.value.trim()) return;
         const key = getActiveKey();
-        if (!key || key === lastTrackKey) return;
-        lastTrackKey = key;
+        if (!key) return;
+        if (!force && key === lastTrackKey) return;
         clearTimeout(scrollTimer);
         scrollTimer = setTimeout(() => {
-          requestAnimationFrame(() => scrollCurrentIntoView(smooth, false));
+          requestAnimationFrame(() => {
+            if (scrollCurrentIntoView(smooth, force)) {
+              lastTrackKey = key;
+            }
+          });
         }, 30);
       };
+
+      let startupRetryTimer = 0;
+      const runStartupFollow = (maxMs = 3500) => {
+        clearTimeout(startupRetryTimer);
+        if (!followEnabled) return;
+        const startedAt = Date.now();
+        const attempt = () => {
+          if (!followEnabled) return;
+          const key = getActiveKey();
+          if (key && scrollCurrentIntoView(false, true)) {
+            lastTrackKey = key;
+            return;
+          }
+          if (Date.now() - startedAt < maxMs) {
+            startupRetryTimer = setTimeout(attempt, 250);
+          }
+        };
+        requestAnimationFrame(attempt);
+      };
+      window.__syncQueueFollowOnHydrate = () => runStartupFollow(3500);
 
       btn.addEventListener('click', () => {
         followEnabled = !followEnabled;
         try { localStorage.setItem(FOLLOW_KEY, followEnabled ? '1' : '0'); } catch {}
         syncBtn();
         if (followEnabled) {
-          lastTrackKey = getActiveKey();
-          scrollCurrentIntoView(true, true);
+          const key = getActiveKey();
+          if (scrollCurrentIntoView(true, true) && key) lastTrackKey = key;
+          else runStartupFollow(2000);
           showToast('Queue Follow: ON');
         } else {
+          clearTimeout(startupRetryTimer);
           showToast('Queue Follow: OFF');
         }
       });
 
-      new MutationObserver(() => checkAndFollow(true)).observe(list, {
+      new MutationObserver(() => checkAndFollow(true, false)).observe(list, {
         childList: true,
         subtree: true,
         attributes: true,
         attributeFilter: ['class']
       });
 
+      if (typeof ResizeObserver === 'function') {
+        new ResizeObserver(() => {
+          if (followEnabled && list.clientHeight > 0) {
+            checkAndFollow(false, false);
+          }
+        }).observe(list);
+      }
+
       ['loadedmetadata', 'play'].forEach((ev) => {
-        onActiveAudio(ev, () => checkAndFollow(true));
+        onActiveAudio(ev, () => checkAndFollow(true, false));
+      });
+
+      // Re-scroll whenever the BSP workspace mounts, switches, or reparents the Queue pane
+      // (DOM reparenting resets scrollTop to 0).
+      let wsSettleTimer = 0;
+      window.addEventListener('omnideck:workspace-views', (ev) => {
+        if (!followEnabled) return;
+        const views = ev?.detail?.views;
+        if (Array.isArray(views) && views.length && !views.includes('queue')) return;
+        lastTrackKey = '';
+        clearTimeout(wsSettleTimer);
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            const key = getActiveKey();
+            if (key && scrollCurrentIntoView(false, true)) lastTrackKey = key;
+          });
+        });
+        wsSettleTimer = setTimeout(() => {
+          if (!followEnabled) return;
+          const key = getActiveKey();
+          if (key && scrollCurrentIntoView(false, true)) lastTrackKey = key;
+          else runStartupFollow(2500);
+        }, 350);
       });
 
       syncBtn();
-      setTimeout(() => {
-        if (followEnabled) {
-          lastTrackKey = getActiveKey();
-          scrollCurrentIntoView(false, true);
-        }
-      }, 250);
+      runStartupFollow(3500);
     })();
 
     $('wsz-skin-btn')?.addEventListener('click', () => handleImportWsz(''));
@@ -9898,6 +10074,14 @@
     }
 
     syncEqUI();
+    syncQueueGuardUi();
+    if (typeof applyDeFizzForTrack === 'function') {
+      applyDeFizzForTrack(state?.tracks?.[state?.currentIndex] || null);
+    }
+    emitAutoDjUpdated();
+    if (typeof window.__syncQueueFollowOnHydrate === 'function') {
+      window.__syncQueueFollowOnHydrate();
+    }
     reportDesktopState();
   }
 
