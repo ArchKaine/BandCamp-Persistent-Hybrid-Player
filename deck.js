@@ -6316,7 +6316,7 @@
           const runSearch = async () => {
             const q = queryInput.value.trim();
             if (!q) return;
-            statusEl.textContent = 'Searching iTunes & MusicBrainz…';
+            statusEl.textContent = 'Searching iTunes, Deezer, Cover Art Archive & TheAudioDB…';
             gridEl.innerHTML = '';
             const res = await window.deckBridge.searchAlbumArt({
               artist: tr.artist || '',
@@ -6325,10 +6325,16 @@
             });
             const items = (res && res.results) || [];
             if (!items.length) {
-              statusEl.textContent = 'No covers found. Try simplifying the search terms or choose a local file.';
+              statusEl.textContent = 'No covers found across iTunes, Deezer, Cover Art Archive, or TheAudioDB. Try simplifying the search or choose a local file.';
               return;
             }
-            statusEl.textContent = `Found ${items.length} candidates — click one to save${trackPath ? ' as cover.jpg in album folder' : ''}.`;
+            const sourceCounts = items.reduce((acc, it) => {
+              const k = it.source || 'Other';
+              acc[k] = (acc[k] || 0) + 1;
+              return acc;
+            }, {});
+            const breakdown = Object.entries(sourceCounts).map(([k, v]) => `${k}: ${v}`).join(', ');
+            statusEl.textContent = `Found ${items.length} candidates (${breakdown}) — click one to save${trackPath ? ' as cover.jpg in album folder' : ''}.`;
             for (const item of items) {
               const card = document.createElement('button');
               card.type = 'button';
@@ -6343,7 +6349,7 @@
               const img = card.querySelector('img');
               img.addEventListener('error', () => card.remove());
               card.addEventListener('click', async () => {
-                statusEl.textContent = 'Downloading & saving cover…';
+                statusEl.textContent = `Downloading & saving cover from ${item.source || 'source'}…`;
                 const saved = await window.deckBridge.saveAlbumArt({ trackPath, imageUrl: item.url });
                 if (saved && saved.ok) applySaved(saved);
                 else statusEl.textContent = `Failed to save cover: ${saved?.error || 'unknown error'}`;

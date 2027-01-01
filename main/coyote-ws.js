@@ -72,6 +72,7 @@ class CoyoteWsRelay {
     this.heartbeatTimer = null;
     this.sockets = new Set();
     this.strength = { a: 0, b: 0, maxA: 200, maxB: 200 };
+    this.civet = { connected: false, pressure: 0, edgeState: 0, updatedAt: 0 };
     this.qrUrl = '';
     this.qrDataUrl = '';
   }
@@ -87,7 +88,8 @@ class CoyoteWsRelay {
       targetId: this.boundTargetId,
       qrUrl: this.qrUrl,
       qrDataUrl: this.qrDataUrl,
-      strength: { ...this.strength }
+      strength: { ...this.strength },
+      civet: { ...this.civet }
     };
   }
 
@@ -317,6 +319,38 @@ class CoyoteWsRelay {
             maxB: parts[3]
           };
           this.emitState({ reason: 'strength' });
+        }
+      } else if (msg.message.startsWith('feedback-')) {
+        this.onEvent({ type: 'feedback', raw: msg.message, index: Number(msg.message.slice(9)) });
+      }
+      return;
+    }
+
+    // DG-LAB 4.0 V4 Socket Control: devices.snapshot / devices.patch (BMTR_1 Civet)
+    if (msg.type === 'devices.snapshot' || msg.type === 'devices.patch') {
+      const devices = Array.isArray(msg.devices)
+        ? msg.devices
+        : (Array.isArray(msg.payload?.devices) ? msg.payload.devices : (msg.device ? [msg.device] : []));
+      for (const dev of devices) {
+        if (!dev || typeof dev !== 'object') continue;
+        const devType = String(dev.deviceType || dev.type || dev.model || '').toUpperCase();
+        if (devType === 'BMTR_1' || devType.includes('CIVET') || typeof dev.pressure === 'number') {
+          if (typeof dev.connectState === 'string') {
+            this.civet.connected = dev.connectState.toLowerCase() === 'connected';
+          } else if (typeof dev.connected === 'boolean') {
+            this.civet.connected = dev.connected;
+          } else {
+            this.civet.connected = true;
+          }
+          if (typeof dev.pressure === 'number' && Number.isFinite(dev.pressure)) {
+            this.civet.pressure = dev.pressure;
+            this.civet.updatedAt = Date.now();
+          }
+          const es = dev.edge?.edgeState ?? dev.edgeState;
+          if (typeof es === 'number' && Number.isFinite(es)) {
+            this.civet.edgeState = es;
+          }
+          this.onEvent({ type: 'civet', civet: { ...this.civet } });
         }
       }
     }

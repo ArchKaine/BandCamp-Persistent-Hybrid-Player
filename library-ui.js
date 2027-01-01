@@ -411,7 +411,9 @@
         mode,
         artist: artistIn.value.trim(),
         album: albumIn.value.trim(),
-        title: titleIn.value.trim() || seed.title || ''
+        title: titleIn.value.trim() || seed.title || '',
+        trackCount: paths.length > 1 ? paths.length : 0,
+        year: seed.year || ''
       });
       if (!res?.ok) {
         statusEl.textContent = res?.error || 'Search failed.';
@@ -530,12 +532,38 @@
       detailWrap.hidden = true;
       applyBtn.disabled = true;
       fpBtn.disabled = true;
-      statusEl.textContent = 'Fingerprinting audio with fpcalc & querying AcoustID…';
+      const useAlbumConsensus = paths.length > 1;
+      statusEl.textContent = useAlbumConsensus
+        ? `Fingerprinting up to ${Math.min(4, paths.length)} of ${paths.length} tracks for AcoustID album consensus…`
+        : 'Fingerprinting audio with fpcalc & querying AcoustID…';
       resEl.innerHTML = '';
       try {
-        const res = await lib.mbFingerprint({ filePath: paths[0], apiKey: acoustKeyIn.value.trim() });
+        const fpPayload = useAlbumConsensus
+          ? { filePaths: paths, apiKey: acoustKeyIn.value.trim() }
+          : { filePath: paths[0], apiKey: acoustKeyIn.value.trim() };
+        const res = await lib.mbFingerprint(fpPayload);
         if (!res?.ok) {
           statusEl.textContent = res?.error || 'Audio fingerprint lookup failed.';
+          return;
+        }
+        if (res.mode === 'fingerprint-album' && Array.isArray(res.releases) && res.releases.length) {
+          statusEl.textContent = `AcoustID consensus (${res.sampledTracks}/${res.totalTracks} tracks sampled) — click a release to load full tracklist:`;
+          resEl.innerHTML = res.releases.map((r) => `
+            <div class="lib-mb-card" data-rid="${esc(r.id)}">
+              <img class="lib-mb-thumb" src="${esc(r.coverUrl)}" onerror="if(this.dataset.fb&&this.src!==this.dataset.fb){this.src=this.dataset.fb;}else{this.style.opacity='0.15';}" data-fb="${esc(r.fallbackCoverUrl || '')}" />
+              <div style="min-width:0;flex:1;">
+                <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(r.title)} <span style="font-size:10px;opacity:0.8;">(${r.matchedTracks}/${r.sampledTracks} tracks · ${r.score}%)</span></div>
+                <div style="font-size:11px;color:var(--text-muted);">${esc(r.artist || 'Unknown')} · ${esc(r.year || '—')}${r.trackCount ? ` · ${r.trackCount} tracks` : ''}</div>
+              </div>
+            </div>
+          `).join('');
+          resEl.querySelectorAll('.lib-mb-card').forEach((card) => {
+            card.addEventListener('click', () => {
+              resEl.querySelectorAll('.lib-mb-card').forEach((c) => c.classList.remove('active'));
+              card.classList.add('active');
+              loadReleaseById(card.dataset.rid);
+            });
+          });
           return;
         }
         const recs = res.recordings || [];
@@ -594,12 +622,27 @@
       applyBtn.textContent = 'Applying…';
       let coverPath = '';
       if (backdrop.querySelector('#mb-apply-cover').checked && lib.mbDownloadCover && (selectedRelease.id || selectedRelease.releaseGroupId)) {
-        statusEl.textContent = 'Downloading front cover art (with Release-Group fallback)…';
+        statusEl.textContent = 'Downloading cover art (Cover Art Archive → Deezer → iTunes → TheAudioDB)…';
         const cRes = await lib.mbDownloadCover({
           releaseId: selectedRelease.id || '',
-          releaseGroupId: selectedRelease.releaseGroupId || ''
+          releaseGroupId: selectedRelease.releaseGroupId || '',
+          artist: selectedRelease.artist || '',
+          album: selectedRelease.album || selectedRelease.title || ''
         });
-        if (cRes?.ok && cRes.filePath) coverPath = cRes.filePath;
+        if (cRes?.ok && cRes.filePath) {
+          coverPath = cRes.filePath;
+          const srcLabels = {
+            release: 'Cover Art Archive (Release)',
+            'release-group': 'Cover Art Archive (Release Group)',
+            deezer: 'Deezer fallback',
+            itunes: 'iTunes fallback',
+            theaudiodb: 'TheAudioDB fallback'
+          };
+          const srcLabel = srcLabels[cRes.source] || cRes.source || 'online source';
+          statusEl.textContent = `Cover fetched via ${srcLabel} — applying tags…`;
+        } else {
+          statusEl.textContent = 'No cover art found across Cover Art Archive, Deezer, iTunes, or TheAudioDB — applying tags…';
+        }
       }
       const basePatch = {};
       if (backdrop.querySelector('#mb-apply-artist').checked && selectedRelease.artist) {

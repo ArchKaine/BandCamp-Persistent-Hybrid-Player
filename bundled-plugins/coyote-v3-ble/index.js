@@ -24,6 +24,9 @@
     kegelProg: 'endurance',
     pace: 50,              // 10 - 100 (speed/tempo for relax, tease, milking)
     milkingAudio: false,   // optional bass sync in milking mode
+    teaseAudio: true,      // music-reactive tease & chorus restraint
+    teaseUpper: 0.78,      // closed-loop edge ceiling (0.40 - 0.95)
+    teaseLower: 0.45,      // hysteresis cool-down floor (0.20 - 0.75)
     rouletteMaxSec: 35,    // 10 - 90s max wait for roulette
     floorA: 0,
     capA: 30,
@@ -156,7 +159,8 @@
       'Chill / Smooth': { ...DEFAULT_TUNING, mode: 'music', feel: 'smooth', curve: 'gentle', boost: 1.3, ceiling: 0.75, beatFocus: 0.25, breathe: 'gentle', releaseMs: 220 },
       'Bass Punch': { ...DEFAULT_TUNING, mode: 'music', routing: 'split', bassCutoff: 110, feel: 'thump', curve: 'punchy', boost: 1.8, ceiling: 0.85, beatFocus: 0.65, breathe: 'deep', releaseMs: 90 },
       'Kegel Endurance': { ...DEFAULT_TUNING, mode: 'kegel', targetCh: 'a', kegelProg: 'endurance' },
-      'Plug Milking': { ...DEFAULT_TUNING, mode: 'milking', targetCh: 'a', pace: 55 }
+      'Plug Milking': { ...DEFAULT_TUNING, mode: 'milking', targetCh: 'a', pace: 55 },
+      'Sludge / Doom': { ...DEFAULT_TUNING, mode: 'music', routing: 'split', bassCutoff: 115, feel: 'thump', curve: 'gentle', boost: 1.65, ceiling: 0.85, beatFocus: 0.30, breathe: 'deep', releaseMs: 240 }
     });
 
     const root = document.createElement('div');
@@ -236,6 +240,28 @@
           <label>Max Wait</label>
           <input class="coyote-slider" type="range" min="10" max="90" step="5" data-el="rouletteMax" title="Maximum random seconds between surprise bursts">
           <span class="coyote-dyn-val" data-el="rouletteMaxVal">35s</span>
+        </div>
+        <div data-el="teaseSec" hidden style="display:flex;flex-direction:column;gap:6px;">
+          <div class="coyote-row">
+            <label class="coyote-check">
+              <input type="checkbox" data-el="teaseAudioChk">
+              <span>Music-Reactive Tease &amp; Chorus Restraint</span>
+            </label>
+          </div>
+          <div class="coyote-row">
+            <button class="coyote-btn danger" data-el="teaseEdgeBtn" title="Trigger immediate Edge / Deny cool-down">⚡ Edge / Deny</button>
+            <button class="coyote-btn" data-el="teaseCalBtn" title="Zero-point calibrate current pressure baseline">◎ Calibrate Zero</button>
+          </div>
+          <div class="coyote-dyn-row">
+            <label>Edge Ceil</label>
+            <input class="coyote-slider" type="range" min="40" max="95" step="5" data-el="teaseUpper" title="Pressure threshold that triggers denial cool-down">
+            <span class="coyote-dyn-val" data-el="teaseUpperVal">78%</span>
+          </div>
+          <div class="coyote-dyn-row">
+            <label>Pressure</label>
+            <input class="coyote-slider" type="range" min="0" max="100" step="1" value="0" data-el="teaseSim" title="Live / Virtual Pressure Telemetry (0-100%) for closed-loop testing">
+            <span class="coyote-dyn-val" data-el="teaseSimVal">0%</span>
+          </div>
         </div>
       </div>
 
@@ -364,6 +390,88 @@
 
     const standaloneSec = q('standaloneSec');
     const modeHud = q('modeHud');
+    const teaseSec = q('teaseSec');
+    const teaseAudioChk = q('teaseAudioChk');
+    const teaseEdgeBtn = q('teaseEdgeBtn');
+    const teaseCalBtn = q('teaseCalBtn');
+    const teaseUpperEl = q('teaseUpper');
+    const teaseUpperValEl = q('teaseUpperVal');
+    const teaseSimEl = q('teaseSim');
+    const teaseSimValEl = q('teaseSimVal');
+
+    // Closed-loop pressure telemetry state (Civet BLE / Virtual slider / App feedback)
+    const pressureState = {
+      raw: 0,
+      baseline: 0,
+      ema: 0,
+      prevEma: 0,
+      slope: 0,
+      lastLiveTs: 0,
+      simVal: 0
+    };
+
+    const pushPressure = (rawVal) => {
+      const v = clampF(Number(rawVal) || 0, 0, 1);
+      pressureState.raw = v;
+      pressureState.lastLiveTs = Date.now();
+    };
+
+    const calibrateZero = () => {
+      pressureState.baseline = pressureState.raw;
+      pressureState.ema = 0;
+      pressureState.prevEma = 0;
+      pressureState.slope = 0;
+    };
+
+    const triggerManualEdge = () => {
+      if (typeof teaseState !== 'undefined' && teaseState) {
+        teaseState.phase = 'pause';
+        teaseState.elapsed = 0;
+        teaseState.dur = Math.max(4000, randRange(4500, 9000));
+        teaseState.restraintLeft = 0;
+      }
+    };
+
+    window.OmniDeckCoyote = {
+      pushPressure,
+      calibrateZero,
+      triggerEdge: triggerManualEdge,
+      getTelemetry: () => ({ ...pressureState })
+    };
+
+    if (teaseAudioChk) {
+      teaseAudioChk.checked = Boolean(tuning.teaseAudio);
+      teaseAudioChk.addEventListener('change', () => {
+        tuning.teaseAudio = teaseAudioChk.checked;
+        saveJson(STORAGE_KEY, tuning);
+        updateUi();
+      });
+    }
+    if (teaseUpperEl) {
+      teaseUpperEl.value = String(Math.round((tuning.teaseUpper || 0.78) * 100));
+      teaseUpperEl.addEventListener('input', () => {
+        tuning.teaseUpper = clampF(Number(teaseUpperEl.value) / 100, 0.4, 0.95);
+        tuning.teaseLower = Math.max(0.2, Number((tuning.teaseUpper - 0.30).toFixed(2)));
+        if (teaseUpperValEl) teaseUpperValEl.textContent = `${Math.round(tuning.teaseUpper * 100)}%`;
+        saveJson(STORAGE_KEY, tuning);
+      });
+    }
+    if (teaseSimEl) {
+      teaseSimEl.addEventListener('input', () => {
+        pressureState.simVal = clampF(Number(teaseSimEl.value) / 100, 0, 1);
+        if (teaseSimValEl) teaseSimValEl.textContent = `${Math.round(pressureState.simVal * 100)}%`;
+      });
+    }
+    if (teaseEdgeBtn) {
+      teaseEdgeBtn.addEventListener('click', () => triggerManualEdge());
+    }
+    if (teaseCalBtn) {
+      teaseCalBtn.addEventListener('click', () => {
+        calibrateZero();
+        if (teaseSimEl) { teaseSimEl.value = '0'; pressureState.simVal = 0; }
+        if (teaseSimValEl) teaseSimValEl.textContent = '0%';
+      });
+    }
     const targetChSel = q('targetChSel');
     const kegelRow = q('kegelRow');
     const kegelProgSel = q('kegelProgSel');
@@ -533,13 +641,15 @@
       // Show/hide mode-specific sections
       musicSec.hidden = !isMusic;
       standaloneSec.hidden = isMusic;
-      boostRow.hidden = !isMusic;
-      gateRow.hidden = !isMusic;
+      boostRow.hidden = false;
+      gateRow.hidden = false;
 
       kegelRow.hidden = tuning.mode !== 'kegel';
       paceRow.hidden = !(tuning.mode === 'relax' || tuning.mode === 'tease' || tuning.mode === 'milking');
       milkAudioRow.hidden = tuning.mode !== 'milking';
       rouletteRow.hidden = tuning.mode !== 'roulette';
+      if (teaseSec) teaseSec.hidden = tuning.mode !== 'tease';
+      if (teaseUpperValEl) teaseUpperValEl.textContent = `${Math.round((tuning.teaseUpper || 0.78) * 100)}%`;
 
       paceValEl.textContent = `${tuning.pace}%`;
       rouletteMaxValEl.textContent = `${tuning.rouletteMaxSec}s`;
@@ -644,6 +754,21 @@
 
     const unsub = api?.onEvent?.((ev) => {
       if (destroyed || !ev) return;
+      if (ev.type === 'feedback') {
+        if (tuning.mode === 'tease') triggerManualEdge();
+        return;
+      }
+      if (ev.type === 'civet' && ev.civet) {
+        relayState = { ...relayState, civet: ev.civet };
+        const rawP = Number(ev.civet.pressure) || 0;
+        // Normalize raw pressure (supports 0-1, 0-100%, or 0-1000+ sensor scales)
+        const normP = rawP > 100 ? (rawP / 1000) : (rawP > 1 ? (rawP / 100) : rawP);
+        pushPressure(normP);
+        if (ev.civet.edgeState === 2 && tuning.mode === 'tease') {
+          triggerManualEdge();
+        }
+        return;
+      }
       relayState = { ...relayState, ...ev };
       if (ev.ips) populateIps(ev.ips, ev.host);
       updateUi();
@@ -842,28 +967,85 @@
       if (tuning.mode === 'tease') {
         teaseState.elapsed += dtMs;
         const speed = 1.4 - (tuning.pace / 100) * 0.8;
+        const upper = clampF(tuning.teaseUpper || 0.78, 0.4, 0.95);
+        const lower = clampF(tuning.teaseLower || (upper - 0.30), 0.15, upper - 0.12);
+
+        // 1. Update filtered pressure telemetry (350 ms EMA + 500 ms watchdog)
+        const nowTs = Date.now();
+        const liveFresh = (nowTs - pressureState.lastLiveTs) <= 500;
+        const targetP = liveFresh
+          ? clampF(pressureState.raw - pressureState.baseline, 0, 1)
+          : pressureState.simVal;
+        const emaAlpha = 1 - Math.exp(-dtMs / 350);
+        pressureState.prevEma = pressureState.ema;
+        pressureState.ema += (targetP - pressureState.ema) * emaAlpha;
+        pressureState.slope = (pressureState.ema - pressureState.prevEma) / Math.max(0.01, dtMs / 1000);
+        const pVal = pressureState.ema;
+        const pSlope = pressureState.slope;
+        if (liveFresh && teaseSimValEl) teaseSimValEl.textContent = `${Math.round(pVal * 100)}%`;
+
+        // 2. Optional music coupling & chorus restraint
+        let musicEnv = 0;
+        let musicActive = false;
+        if (tuning.teaseAudio) {
+          const an = findAnalysers();
+          const audioEl = document.querySelector('audio');
+          if (an && (!audioEl || (!audioEl.paused && !audioEl.ended))) {
+            if (!freqBuf || freqBuf.length !== an.L.frequencyBinCount) {
+              freqBuf = new Uint8Array(an.L.frequencyBinCount);
+            }
+            const bands = sampleBandEnergy(an.L, freqBuf, tuning.bassCutoff || 140);
+            const rawEnv = clampF(bands.bass * 0.65 + bands.midHigh * 0.35, 0, 1);
+            musicEnv = clampF(shapeSignal(rawEnv, tuning).val, 0, 1);
+            musicActive = true;
+          }
+        }
+
+        // Closed-loop edge trigger (threshold OR rapid dP/dt rise)
+        const edgeTriggered = teaseState.phase !== 'pause' && (pVal >= upper || (pVal >= upper * 0.72 && pSlope >= 0.55));
+        if (edgeTriggered) {
+          teaseState.phase = 'pause';
+          teaseState.elapsed = 0;
+          teaseState.dur = randRange(3500, 8000) * speed;
+        }
+
         let val = 0;
         if (teaseState.phase === 'climb') {
           const p = clampF(teaseState.elapsed / Math.max(500, teaseState.dur), 0, 1);
-          val = Math.pow(p, 1.35) * teaseState.targetPeak;
-          hudText = `TEASE · Climbing (${Math.round(val * 100)}%)`;
+          const base = Math.pow(p, 1.3) * teaseState.targetPeak;
+          const adaptiveBoost = 1 + (0.35 - pVal) * 0.25;
+          val = clampF(musicActive ? base * (0.55 + 0.55 * musicEnv) * adaptiveBoost : base * adaptiveBoost, 0, 1);
+          // Chorus restraint: hold back when a loud drop hits mid-climb
+          if (musicActive && musicEnv > 0.78 && val > 0.55) {
+            val = Math.min(val, 0.48);
+            hudText = `TEASE · Chorus Restraint (${Math.round(val * 100)}%)`;
+          } else {
+            hudText = `TEASE · Climbing (${Math.round(val * 100)}%${pVal > 0.02 ? ` · P:${Math.round(pVal * 100)}%` : ''})`;
+          }
           if (teaseState.elapsed >= teaseState.dur) {
             teaseState.phase = 'hover';
             teaseState.elapsed = 0;
-            teaseState.dur = randRange(700, 2000) * speed;
+            teaseState.dur = randRange(900, 2400) * speed;
           }
         } else if (teaseState.phase === 'hover') {
-          val = teaseState.targetPeak * (0.94 + 0.06 * Math.sin(teaseState.elapsed * 0.025));
-          hudText = teaseState.targetPeak < 0.7 ? 'TEASE · Fake-Out Hover' : 'TEASE · Edging Peak';
+          const wobble = 0.92 + 0.08 * Math.sin(teaseState.elapsed * 0.024);
+          val = clampF(teaseState.targetPeak * wobble * (musicActive ? (0.7 + 0.35 * musicEnv) : 1), 0, 1);
+          hudText = teaseState.targetPeak < 0.7
+            ? `TEASE · Fake-Out Hover (${Math.round(val * 100)}%)`
+            : `TEASE · Edging Peak (${Math.round(val * 100)}%)`;
           if (teaseState.elapsed >= teaseState.dur) {
             teaseState.phase = 'pause';
             teaseState.elapsed = 0;
-            teaseState.dur = randRange(3000, 9500) * speed;
+            teaseState.dur = randRange(3000, 8500) * speed;
           }
         } else {
           val = 0;
-          hudText = `TEASE · Denied (${((teaseState.dur - teaseState.elapsed) / 1000).toFixed(1)}s)`;
-          if (teaseState.elapsed >= teaseState.dur) {
+          const rem = Math.max(0, (teaseState.dur - teaseState.elapsed) / 1000);
+          const waitingCool = pVal > lower;
+          hudText = waitingCool
+            ? `TEASE · Cooling (P:${Math.round(pVal * 100)}% > ${Math.round(lower * 100)}%)`
+            : `TEASE · Denied (${rem.toFixed(1)}s)`;
+          if (teaseState.elapsed >= teaseState.dur && !waitingCool) {
             teaseState.phase = 'climb';
             teaseState.elapsed = 0;
             teaseState.dur = randRange(3000, 6000) * speed;

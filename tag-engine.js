@@ -189,6 +189,8 @@ function getTagEngineStatus() {
   };
 }
 
+const { extractBandcampUrl } = require('./main/bandcamp-art');
+
 async function scanOneFile(mm, filePath) {
   const codec = path.extname(filePath).replace(/^\./, '').toUpperCase();
   const baseName = path.basename(filePath, path.extname(filePath));
@@ -200,7 +202,9 @@ async function scanOneFile(mm, filePath) {
     const duration = Number(format.duration) || 0;
     const rawBr = Number(format.bitrate) || 0;
     const bitrate = rawBr > 0 ? Math.round(rawBr / 1000) : 0;
+    const firstStr = (v) => String(Array.isArray(v) ? (v[0] ?? '') : (v ?? '')).trim();
     const artist = String(common.artist || common.albumArtist || common.albumartist || '').trim() || 'Unknown Artist';
+    const albumArtist = String(common.albumArtist || common.albumartist || '').trim();
     const album = String(common.album || '').trim() || 'Unknown Album';
     const title = String(common.title || '').trim() || baseName;
     const genre = cleanGenres(common.genres ?? common.genre);
@@ -208,11 +212,16 @@ async function scanOneFile(mm, filePath) {
     const rawTrackNo = common.trackNumber ?? (common.track && common.track.no);
     const trackNo = rawTrackNo ? String(rawTrackNo) : '';
     const hasArt = Array.isArray(common.picture) && common.picture.length > 0;
+    const musicBrainzReleaseId = firstStr(common.musicbrainz_albumid);
+    const musicBrainzReleaseGroupId = firstStr(common.musicbrainz_releasegroupid);
+    const musicBrainzTrackId = firstStr(common.musicbrainz_trackid || common.musicbrainz_recordingid);
+    const bandcampUrl = extractBandcampUrl(common);
     const rg = extractReplayGain(common, native);
 
     return {
       title,
       artist,
+      albumArtist,
       album,
       genre,
       year,
@@ -221,6 +230,10 @@ async function scanOneFile(mm, filePath) {
       bitrate,
       codec,
       hasArt,
+      musicBrainzReleaseId,
+      musicBrainzReleaseGroupId,
+      musicBrainzTrackId,
+      bandcampUrl,
       ...rg
     };
   } catch (err) {

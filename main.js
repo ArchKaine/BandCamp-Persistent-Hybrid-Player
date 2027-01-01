@@ -43,6 +43,7 @@ const { createProfileBackupManager } = require('./main/profile-backup');
 const { createOmnideckProtocolManager } = require('./main/omnideck-protocol');
 const { createClipExporterManager } = require('./main/clip-exporter');
 const musicbrainz = require('./main/musicbrainz');
+const bandcampArt = require('./main/bandcamp-art');
 
 const PARTITION = 'persist:bandcamp';
 const BANDCAMP_HOME = 'https://bandcamp.com/';
@@ -1071,7 +1072,22 @@ async function extractEmbeddedArtViaMutagen(audioPath) {
 }
 
 let activeLibraryManager = null;
-const missingAlbumArtCache = new Set();
+const MISSING_ALBUM_ART_TTL_MS = 20 * 60 * 1000;
+const missingAlbumArtCache = new Map();
+
+function isMissingAlbumArtCached(key) {
+  const ts = missingAlbumArtCache.get(key);
+  if (!ts) return false;
+  if (Date.now() - ts > MISSING_ALBUM_ART_TTL_MS) {
+    missingAlbumArtCache.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function markMissingAlbumArt(key) {
+  missingAlbumArtCache.set(key, Date.now());
+}
 const albumArtInflight = new Map();
 
 const WEAK_TAG_RE = /^(unknown|unknown artist|unknown album|various|various artists|va|misc|miscellaneous|singles?|none|n\/a|untitled|default|soundtrack)$/i;
@@ -1120,6 +1136,188 @@ function hasUnwantedTrapWord(candText, userText) {
   return TRAP_WORDS.some((w) => cLow.includes(w) && !uLow.includes(w));
 }
 
+const ART_LIGATURES = {
+  'Æ': 'AE', 'æ': 'ae', 'Œ': 'OE', 'œ': 'oe', 'ß': 'ss',
+  'Ø': 'O', 'ø': 'o', 'Ł': 'L', 'ł': 'l', 'Đ': 'D', 'đ': 'd',
+  'Ð': 'D', 'ð': 'd', 'Þ': 'Th', 'þ': 'th'
+};
+
+function foldArtAscii(s) {
+  return String(s || '')
+    .replace(/[ÆæŒœßØøŁłĐđÐðÞþ]/g, (ch) => ART_LIGATURES[ch] || ch)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[’‘`]/g, "'")
+    .trim();
+}
+
+async function fetchArtJson(url, headers = {}, timeoutMs = 6000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, {
+      signal: ctrl.signal,
+      headers: { 'User-Agent': musicbrainz.MB_USER_AGENT || 'OmniDeckStudio/5.0', ...headers }
+    });
+    if (!resp.ok) return null;
+    return await resp.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function downloadValidatedCover(imageUrl, timeoutMs = 8000) {
+  if (!imageUrl) return null;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const resp = await fetch(imageUrl, {
+      signal: ctrl.signal,
+      redirect: 'follow',
+      headers: { 'User-Agent': musicbrainz.MB_USER_AGENT || 'OmniDeckStudio/5.0' }
+    });
+    if (!resp.ok) return null;
+    const ct = String(resp.headers.get('content-type') || '').toLowerCase();
+    if (!ct.startsWith('image/')) return null;
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.length < 1024 || buf.length > 8 * 1024 * 1024) return null;
+    const ext = ct.includes('png') ? '.png' : ct.includes('webp') ? '.webp' : '.jpg';
+    return { buf, ext };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function scoreStrictCandidate({ cArtist, cAlbum, cYear, nArtist, nAlbum, rawYear, userCombined }) {
+  if (!cArtist || !cAlbum) return -1;
+  if (hasUnwantedTrapWord(`${cArtist} ${cAlbum}`, userCombined)) return -1;
+
+  const aSim = diceSimilarity(nArtist, normMetaStr(cArtist, false));
+  const alSim = diceSimilarity(nAlbum, normMetaStr(cAlbum, true));
+  if (aSim < 0.90 || alSim < 0.90) return -1;
+
+  let score = aSim + alSim;
+  if (rawYear > 1900 && cYear > 1900) {
+    const diff = Math.abs(cYear - rawYear);
+    if (diff <= 1) score += 0.25;
+    else if (diff <= 3) score += 0.1;
+  }
+  return score;
+}
+
+async function findStrictItunesCover(ctx) {
+  const q = encodeURIComponent(foldArtAscii(`${ctx.rawArtist} ${ctx.rawAlbum}`));
+  const data = await fetchArtJson(`https://itunes.apple.com/search?term=${q}&media=music&entity=album&limit=10`);
+  const results = Array.isArray(data?.results) ? data.results : [];
+  let bestUrl = null;
+  let bestScore = -1;
+  for (const r of results) {
+    if (!r.artworkUrl100) continue;
+    const score = scoreStrictCandidate({
+      ...ctx,
+      cArtist: r.artistName,
+      cAlbum: r.collectionName,
+      cYear: Number(String(r.releaseDate || '').slice(0, 4)) || 0
+    });
+    if (score > bestScore) {
+      bestScore = score;
+      bestUrl = String(r.artworkUrl100).replace(/\/\d+x\d+bb\./, '/600x600bb.');
+    }
+  }
+  return bestUrl;
+}
+
+async function findStrictDeezerCover(ctx) {
+  const q = encodeURIComponent(`artist:"${foldArtAscii(ctx.rawArtist)}" album:"${foldArtAscii(ctx.rawAlbum)}"`);
+  const data = await fetchArtJson(`https://api.deezer.com/search/album?q=${q}&limit=10`);
+  const results = Array.isArray(data?.data) ? data.data : [];
+  let bestUrl = null;
+  let bestScore = -1;
+  for (const r of results) {
+    const cover = r.cover_xl || r.cover_big || r.cover_medium;
+    if (!cover) continue;
+    const score = scoreStrictCandidate({
+      ...ctx,
+      cArtist: r.artist?.name,
+      cAlbum: r.title,
+      cYear: 0
+    });
+    if (score > bestScore) {
+      bestScore = score;
+      bestUrl = cover;
+    }
+  }
+  return bestUrl;
+}
+
+async function findStrictCaaCover(ctx) {
+  const rawQuery = `${ctx.rawArtist} ${ctx.rawAlbum}`;
+  const groups = await musicbrainz.searchReleaseGroups({
+    artist: ctx.rawArtist,
+    album: ctx.rawAlbum,
+    rawQuery,
+    asciiQuery: foldArtAscii(rawQuery),
+    limit: 5
+  });
+  let bestRgId = null;
+  let bestScore = -1;
+  for (const rg of groups) {
+    if (!rg?.id) continue;
+    const mbArtist = Array.isArray(rg['artist-credit'])
+      ? rg['artist-credit'].map((c) => `${c.name || c.artist?.name || ''}${c.joinphrase || ''}`).join('').trim()
+      : '';
+    const score = scoreStrictCandidate({
+      ...ctx,
+      cArtist: mbArtist,
+      cAlbum: rg.title,
+      cYear: Number(String(rg['first-release-date'] || '').slice(0, 4)) || 0
+    });
+    if (score > bestScore) {
+      bestScore = score;
+      bestRgId = rg.id;
+    }
+  }
+  return bestRgId ? `https://coverartarchive.org/release-group/${bestRgId}/front-500` : null;
+}
+
+async function findStrictAudioDbCover(ctx) {
+  const url = `https://www.theaudiodb.com/api/v1/json/123/searchalbum.php?s=${encodeURIComponent(foldArtAscii(ctx.rawArtist))}&a=${encodeURIComponent(foldArtAscii(ctx.rawAlbum))}`;
+  const data = await fetchArtJson(url);
+  const albums = Array.isArray(data?.album) ? data.album : [];
+  let bestUrl = null;
+  let bestScore = -1;
+  for (const a of albums) {
+    const thumb = a.strAlbumThumb || a.strAlbumThumbHQ;
+    if (!thumb) continue;
+    const score = scoreStrictCandidate({
+      ...ctx,
+      cArtist: a.strArtist,
+      cAlbum: a.strAlbum,
+      cYear: Number(a.intYearReleased) || 0
+    });
+    if (score > bestScore) {
+      bestScore = score;
+      bestUrl = thumb;
+    }
+  }
+  return bestUrl;
+}
+
+async function findBandcampCommentCover(ctx) {
+  if (!ctx.bandcampUrl) return null;
+  return bandcampArt.findBandcampCover({
+    bandcampUrl: ctx.bandcampUrl,
+    album: ctx.rawAlbum,
+    normFn: normMetaStr,
+    simFn: diceSimilarity,
+    userAgent: musicbrainz.MB_USER_AGENT || 'OmniDeckStudio/5.0'
+  });
+}
+
 async function fetchStrictOnlineCover(audioPath) {
   const track = activeLibraryManager?.getTrackByPath?.(audioPath) || activeLibraryManager?.data?.tracks?.[audioPath];
   if (!track) return null;
@@ -1145,91 +1343,50 @@ async function fetchStrictOnlineCover(audioPath) {
     if (fs.existsSync(cand)) return cand;
   }
 
-  if (missingAlbumArtCache.has(albumKey)) return null;
+  if (isMissingAlbumArtCached(albumKey)) return null;
   if (albumArtInflight.has(albumKey)) return albumArtInflight.get(albumKey);
 
+  const ctx = {
+    rawArtist,
+    rawAlbum,
+    rawYear,
+    nArtist,
+    nAlbum,
+    mbReleaseId: String(track.musicBrainzReleaseId || '').trim(),
+    mbReleaseGroupId: String(track.musicBrainzReleaseGroupId || '').trim(),
+    bandcampUrl: String(track.bandcampUrl || track.pageUrl || '').trim(),
+    userCombined: `${rawArtist} ${rawAlbum}`
+  };
+
   const job = (async () => {
-    try {
-      const q = encodeURIComponent(`${rawArtist} ${rawAlbum}`);
-      const url = `https://itunes.apple.com/search?term=${q}&media=music&entity=album&limit=10`;
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 5500);
-      const resp = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'OmniDeckStudio/5.0' } });
-      clearTimeout(timer);
-      if (!resp.ok) {
-        missingAlbumArtCache.add(albumKey);
-        return null;
+    const providers = [
+      async (c) => (c.mbReleaseId ? `https://coverartarchive.org/release/${encodeURIComponent(c.mbReleaseId)}/front-500` : null),
+      async (c) => (c.mbReleaseGroupId ? `https://coverartarchive.org/release-group/${encodeURIComponent(c.mbReleaseGroupId)}/front-500` : null),
+      findBandcampCommentCover,
+      findStrictItunesCover,
+      findStrictDeezerCover,
+      findStrictCaaCover,
+      findStrictAudioDbCover
+    ];
+
+    for (const provider of providers) {
+      try {
+        const imageUrl = await provider(ctx);
+        if (!imageUrl) continue;
+        const downloaded = await downloadValidatedCover(imageUrl);
+        if (!downloaded) continue;
+
+        fs.mkdirSync(artDir, { recursive: true });
+        const outPath = path.join(artDir, `alb-${albumHash}${downloaded.ext}`);
+        fs.writeFileSync(outPath, downloaded.buf);
+        return outPath;
+      } catch {
+        // continue to next provider
       }
-      const data = await resp.json();
-      const results = Array.isArray(data?.results) ? data.results : [];
-
-      let best = null;
-      let bestScore = -1;
-      const userCombined = `${rawArtist} ${rawAlbum}`;
-
-      for (const r of results) {
-        const cArtist = String(r.artistName || '');
-        const cAlbum = String(r.collectionName || '');
-        if (!cArtist || !cAlbum || !r.artworkUrl100) continue;
-        if (hasUnwantedTrapWord(`${cArtist} ${cAlbum}`, userCombined)) continue;
-
-        const aSim = diceSimilarity(nArtist, normMetaStr(cArtist, false));
-        const alSim = diceSimilarity(nAlbum, normMetaStr(cAlbum, true));
-
-        // Strict dual-field gate: both artist AND album must be >= 0.90
-        if (aSim < 0.90 || alSim < 0.90) continue;
-
-        let score = aSim + alSim;
-        if (rawYear > 1900 && r.releaseDate) {
-          const rYear = Number(String(r.releaseDate).slice(0, 4)) || 0;
-          if (rYear > 1900) {
-            const diff = Math.abs(rYear - rawYear);
-            if (diff <= 1) score += 0.25;
-            else if (diff <= 3) score += 0.1;
-          }
-        }
-        if (score > bestScore) {
-          bestScore = score;
-          best = r;
-        }
-      }
-
-      if (!best) {
-        missingAlbumArtCache.add(albumKey);
-        return null;
-      }
-
-      const hiResUrl = String(best.artworkUrl100).replace(/\/\d+x\d+bb\./, '/600x600bb.');
-      const imgCtrl = new AbortController();
-      const imgTimer = setTimeout(() => imgCtrl.abort(), 7000);
-      const imgResp = await fetch(hiResUrl, { signal: imgCtrl.signal });
-      clearTimeout(imgTimer);
-      if (!imgResp.ok) {
-        missingAlbumArtCache.add(albumKey);
-        return null;
-      }
-
-      const ct = String(imgResp.headers.get('content-type') || '').toLowerCase();
-      if (!ct.startsWith('image/')) {
-        missingAlbumArtCache.add(albumKey);
-        return null;
-      }
-
-      const buf = Buffer.from(await imgResp.arrayBuffer());
-      if (buf.length < 1024 || buf.length > 8 * 1024 * 1024) {
-        missingAlbumArtCache.add(albumKey);
-        return null;
-      }
-
-      fs.mkdirSync(artDir, { recursive: true });
-      const ext = ct.includes('png') ? '.png' : ct.includes('webp') ? '.webp' : '.jpg';
-      const outPath = path.join(artDir, `alb-${albumHash}${ext}`);
-      fs.writeFileSync(outPath, buf);
-      return outPath;
-    } catch {
-      missingAlbumArtCache.add(albumKey);
-      return null;
     }
+
+    markMissingAlbumArt(albumKey);
+    return null;
   })().finally(() => {
     albumArtInflight.delete(albumKey);
   });
@@ -4440,34 +4597,82 @@ function registerIpc() {
     }
   })();
 
-  // 2. MusicBrainz Release Groups + Cover Art Archive (canonical cover across all pressings)
+  // 2. MusicBrainz Release Groups + Cover Art Archive (HEAD-verified so 404 tiles are skipped)
   const mbTask = (async () => {
-    const parseMb = (data) => {
-      if (!data || !Array.isArray(data['release-groups'])) return 0;
-      let added = 0;
-      for (const rg of data['release-groups']) {
-        if (!rg.id) continue;
-        const mbArtist = Array.isArray(rg['artist-credit'])
-          ? rg['artist-credit'].map((c) => c.name || c.artist?.name || '').join('')
-          : '';
-        const before = results.length;
-        addResult({
-          title: rg.title || rawQuery,
-          artist: mbArtist,
-          thumb: `https://coverartarchive.org/release-group/${rg.id}/front-250`,
-          url: `https://coverartarchive.org/release-group/${rg.id}/front-500`,
-          source: 'CoverArtArchive'
-        });
-        if (results.length > before) added++;
-      }
-      return added;
-    };
-
     const groups = await musicbrainz.searchReleaseGroups({ artist, album, rawQuery, asciiQuery, limit: 6 });
-    parseMb({ 'release-groups': groups });
+    await Promise.all(groups.map(async (rg) => {
+      if (!rg?.id) return;
+      const thumbUrl = `https://coverartarchive.org/release-group/${rg.id}/front-250`;
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 4500);
+      try {
+        const head = await fetch(thumbUrl, {
+          method: 'HEAD',
+          redirect: 'follow',
+          signal: ctrl.signal,
+          headers: { 'User-Agent': musicbrainz.MB_USER_AGENT || 'OmniDeckStudio/5.0' }
+        });
+        if (!head.ok) return;
+      } catch {
+        return;
+      } finally {
+        clearTimeout(t);
+      }
+
+      const mbArtist = Array.isArray(rg['artist-credit'])
+        ? rg['artist-credit'].map((c) => c.name || c.artist?.name || '').join('')
+        : '';
+      addResult({
+        title: rg.title || rawQuery,
+        artist: mbArtist,
+        thumb: thumbUrl,
+        url: `https://coverartarchive.org/release-group/${rg.id}/front-500`,
+        source: 'CoverArtArchive'
+      });
+    }));
   })();
 
-  await Promise.allSettled([itunesTask, mbTask]);
+  // 3. Deezer Search API (keyless, fast, high-res cover_xl / cover_big)
+  const deezerTask = (async () => {
+    const dzQuery = (artist && album)
+      ? `artist:"${foldToAscii(artist)}" album:"${foldToAscii(album)}"`
+      : (asciiQuery || rawQuery);
+    const data = await fetchJson(`https://api.deezer.com/search/album?q=${encodeURIComponent(dzQuery)}&limit=8`);
+    const list = Array.isArray(data?.data) ? data.data : [];
+    for (const r of list) {
+      const thumb = r.cover_medium || r.cover_big;
+      const hiRes = r.cover_xl || r.cover_big || thumb;
+      if (!hiRes) continue;
+      addResult({
+        title: r.title || rawQuery,
+        artist: r.artist?.name || '',
+        thumb: thumb || hiRes,
+        url: hiRes,
+        source: 'Deezer'
+      });
+    }
+  })();
+
+  // 4. TheAudioDB (free v1 public key 123, best when artist + album are both known)
+  const audioDbTask = (async () => {
+    if (!artist || !album) return;
+    const url = `https://www.theaudiodb.com/api/v1/json/123/searchalbum.php?s=${encodeURIComponent(foldToAscii(artist))}&a=${encodeURIComponent(foldToAscii(album))}`;
+    const data = await fetchJson(url);
+    const list = Array.isArray(data?.album) ? data.album : [];
+    for (const a of list) {
+      const hiRes = a.strAlbumThumbHQ || a.strAlbumThumb;
+      if (!hiRes) continue;
+      addResult({
+        title: a.strAlbum || album,
+        artist: a.strArtist || artist,
+        thumb: a.strAlbumThumb || hiRes,
+        url: hiRes,
+        source: 'TheAudioDB'
+      });
+    }
+  })();
+
+  await Promise.allSettled([itunesTask, deezerTask, mbTask, audioDbTask]);
   return { ok: true, results };
 });
 

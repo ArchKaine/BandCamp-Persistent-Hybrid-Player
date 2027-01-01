@@ -1135,6 +1135,7 @@ class LibraryManager {
                   path: f,
                   title: m.title || path.basename(f, path.extname(f)),
                   artist: m.artist || grandParentArtist,
+                  albumArtist: m.albumArtist || '',
                   album: m.album || parentAlbum,
                   genre: m.genre || '',
                   year: m.year || '',
@@ -1148,6 +1149,10 @@ class LibraryManager {
                   codec: m.codec || path.extname(f).slice(1).toUpperCase(),
                   mediaType: isVideoPath(f) ? 'video' : 'audio',
                   hasArt: !!m.hasArt,
+                  musicBrainzReleaseId: m.musicBrainzReleaseId || '',
+                  musicBrainzReleaseGroupId: m.musicBrainzReleaseGroupId || '',
+                  musicBrainzTrackId: m.musicBrainzTrackId || '',
+                  bandcampUrl: m.bandcampUrl || '',
                   size: st ? st.size : 0,
                   mtimeMs: st ? st.mtimeMs : 0,
                   addedAt: prev ? prev.addedAt : now,
@@ -1208,6 +1213,7 @@ class LibraryManager {
         path: filePath,
         title: m.title || path.basename(filePath, path.extname(filePath)),
         artist: m.artist || 'Unknown Artist',
+        albumArtist: m.albumArtist || '',
         album: m.album || 'Unknown Album',
         genre: m.genre || '',
         year: m.year || '',
@@ -1221,6 +1227,10 @@ class LibraryManager {
         codec: m.codec || path.extname(filePath).slice(1).toUpperCase(),
         mediaType: isVideoPath(filePath) ? 'video' : 'audio',
         hasArt: !!m.hasArt,
+        musicBrainzReleaseId: m.musicBrainzReleaseId || '',
+        musicBrainzReleaseGroupId: m.musicBrainzReleaseGroupId || '',
+        musicBrainzTrackId: m.musicBrainzTrackId || '',
+        bandcampUrl: m.bandcampUrl || '',
         size: st.size,
         mtimeMs: st.mtimeMs,
         addedAt: prev ? prev.addedAt : Date.now(),
@@ -2248,7 +2258,10 @@ class LibraryManager {
       try {
         const releaseId = typeof arg === 'string' ? arg : (arg?.releaseId || arg?.id || '');
         const releaseGroupId = typeof arg === 'object' && arg ? (arg.releaseGroupId || '') : '';
-        return await musicbrainz.downloadCoverArt(releaseId, releaseGroupId);
+        const meta = typeof arg === 'object' && arg
+          ? { artist: arg.artist || '', album: arg.album || '' }
+          : {};
+        return await musicbrainz.downloadCoverArt(releaseId, releaseGroupId, meta);
       } catch (err) {
         return { ok: false, error: String(err?.message || err) };
       }
@@ -2263,6 +2276,9 @@ class LibraryManager {
 
     ipcMain.handle('lib:mb-fingerprint', async (_e, opts = {}) => {
       try {
+        if (opts && Array.isArray(opts.filePaths) && opts.filePaths.length > 1) {
+          return await musicbrainz.lookupAcoustIdAlbum(opts);
+        }
         return await musicbrainz.lookupAcoustId(opts || {});
       } catch (err) {
         return { ok: false, error: String(err?.message || err) };

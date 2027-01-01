@@ -2248,11 +2248,149 @@ test('UI layout & overlap fixes: library columns min-width, header scroll sync, 
   assert.ok(prefsCss.includes('minmax(145px, 180px) minmax(0, 1fr)'), 'prefs-body must allow pane shrinking');
   assert.ok(prefsCss.includes('overflow-wrap: anywhere;'), '.prefs-hint must wrap long paths');
 });
+test('main/musicbrainz.js — Lucene escaping, query builders & smart track matching', () => {
+  const mb = require('../main/musicbrainz');
+  assert.match(mb.MB_USER_AGENT, /^OmniDeckStudio\/\d+\.\d+\.\d+/);
+  assert.equal(mb.escapeLucene('AC/DC: Back (In) [Black]!'), 'AC\\/DC\\: Back \\(In\\) \\[Black\\]\\!');
+  assert.equal(
+    mb.buildReleaseQuery({ artist: 'Sunn O)))', album: 'Black One' }),
+    'release:"Black One" AND artist:"Sunn O\\)\\)\\)"'
+  );
+  assert.equal(
+    mb.buildRecordingQuery({ artist: 'Daft Punk', title: 'Around the World' }),
+    'recording:"Around the World" AND artist:"Daft Punk"'
+  );
+  assert.equal(
+    mb.formatArtistCredit([
+      { name: 'Artist A', joinphrase: ' & ' },
+      { artist: { name: 'Artist B' }, joinphrase: '' }
+    ]),
+    'Artist A & Artist B'
+  );
 
+  const mbTracks = [
+    { number: 1, title: 'Intro (Remastered)', lengthMs: 90000 },
+    { number: 2, title: 'Main Theme', lengthMs: 240000 },
+    { number: 3, title: 'Outro', lengthMs: 120000 }
+  ];
+  const used = new Set();
+  // Title match ignores parentheticals
+  const m1 = mb.matchTrackToRelease({ title: 'Intro', trackNo: '9', duration: 300 }, mbTracks, 2, used);
+  assert.equal(m1.number, 1);
+  // Duration match when title/trackNo missing
+  const m2 = mb.matchTrackToRelease({ title: 'Unknown', trackNo: '', duration: 121.5 }, mbTracks, 0, used);
+  assert.equal(m2.number, 3);
+  // Remaining unused track
+  const m3 = mb.matchTrackToRelease({ title: '', trackNo: '2', duration: 0 }, mbTracks, 0, used);
+  assert.equal(m3.number, 2);
+});
+test('main/musicbrainz.js — fpcalc output & AcoustID response parsers', () => {
+  const mb = require('../main/musicbrainz');
 
+  const jsonParsed = mb.parseFpcalcOutput('{"duration": 214.7, "fingerprint": "AQADtMmy"}');
+  assert.deepEqual(jsonParsed, { duration: 215, fingerprint: 'AQADtMmy' });
 
+  const textParsed = mb.parseFpcalcOutput('FILE=/tmp/a.flac\nDURATION=180\nFINGERPRINT=AQAB1234\n');
+  assert.deepEqual(textParsed, { duration: 180, fingerprint: 'AQAB1234' });
+  assert.equal(mb.parseFpcalcOutput(''), null);
 
+  const recs = mb.parseAcoustIdResponse({
+    status: 'ok',
+    results: [
+      {
+        score: 0.962,
+        recordings: [
+          {
+            id: 'rec-1',
+            title: 'Dragon Forge',
+            duration: 242,
+            artists: [{ name: 'ArchKaine' }],
+            releasegroups: [
+              {
+                id: 'rg-1',
+                title: 'Forged in Fire',
+                releases: [{ id: 'rel-1', title: 'Forged in Fire', date: { year: 2025 } }]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  });
+  assert.equal(recs.length, 1);
+  assert.equal(recs[0].title, 'Dragon Forge');
+  assert.equal(recs[0].artist, 'ArchKaine');
+  assert.equal(recs[0].album, 'Forged in Fire');
+  assert.equal(recs[0].year, '2025');
+  assert.equal(recs[0].score, 96);
+  assert.equal(recs[0].releaseId, 'rel-1');
+  assert.equal(recs[0].releaseGroupId, 'rg-1');
+});
+test('autodj-core.js — directional Camelot, acoustic energy fusion & beam-search batch sequencing', () => {
+  const core = require('../autodj-core');
 
+  // Directional Camelot: +2 energy boost rewarded in ramp/heavy, -1 favored in chill
+  assert.equal(core.camelotCompat('8A', '10A'), 0.3);
+  assert.equal(core.camelotCompat('8A', '10A', 'ramp'), 0.9);
+  assert.equal(core.camelotCompat('8A', '3A', 'heavy'), 0.7);
+  assert.equal(core.camelotCompat('8A', '7A', 'chill'), 0.95);
+  assert.equal(core.camelotCompat('8B', '8A', 'chill'), 0.95);
 
+  // Composite acoustic energy separates dense/loud tracks from dynamic/quiet ones at same BPM
+  const heavyTrack = { bpm: 128, lufs: -6.5, drScore: 5 };
+  const chillTrack = { bpm: 128, lufs: -17.5, drScore: 14 };
+  const eHeavy = core.computeTrackEnergy(heavyTrack);
+  const eChill = core.computeTrackEnergy(chillTrack);
+  assert.ok(eHeavy > eChill + 0.35, `Expected heavy (${eHeavy}) >> chill (${eChill})`);
+  assert.equal(core.computeTrackEnergy({ title: 'No Metrics' }), null);
 
+  // Beam-search sequencer builds an ascending ramp chain instead of clashing or stalling
+  const ref = { path: '/ref.flac', artist: 'Seed', album: 'S0', bpm: 100, camelot: '8A', lufs: -14, drScore: 11 };
+  const candidates = [
+    { score: 5.0, primary: 'synth', reason: 'synth', track: { path: '/a.flac', artist: 'A1', album: 'Alb1', bpm: 106, camelot: '9A', lufs: -12, drScore: 10 } },
+    { score: 4.9, primary: 'electro', reason: 'electro', track: { path: '/b.flac', artist: 'B1', album: 'Alb2', bpm: 114, camelot: '11A', lufs: -10, drScore: 8 } },
+    { score: 4.85, primary: 'techno', reason: 'techno', track: { path: '/c.flac', artist: 'C1', album: 'Alb3', bpm: 122, camelot: '1A', lufs: -8, drScore: 6 } },
+    { score: 4.95, primary: 'ambient', reason: 'ambient', track: { path: '/d.flac', artist: 'D1', album: 'Alb4', bpm: 78, camelot: '2B', lufs: -19, drScore: 15 } }
+  ];
+  const chain = core.sequenceAutoDjBatch(candidates, {
+    pickCount: 3,
+    topK: 4,
+    refTrack: ref,
+    energyMode: 'ramp',
+    diversity: 0.6,
+    variety: 0,
+    tempoWeight: 0.8,
+    harmonicWeight: 0.8,
+    rng: () => 0.5
+  });
+  assert.equal(chain.length, 3);
+  assert.deepEqual(chain.map((c) => c.track.bpm), [106, 114, 122]);
+  assert.ok(chain[1].reason.includes('energy boost (+2)') || chain[1].reason.includes('smooth ramp'));
+});
+test('autodj-core.js — sludge/doom mode favors low-ish BPM, heavy density & minor keys', () => {
+  const core = require('../autodj-core');
 
+  // Minor-key preference & dark B->A pivot in sludge mode
+  assert.equal(core.camelotCompat('4A', '4A', 'sludge'), 1.0);
+  assert.equal(core.camelotCompat('4A', '5A', 'sludge'), 0.92);
+  assert.equal(core.camelotCompat('4B', '4A', 'sludge'), 0.95);
+  assert.ok(core.camelotCompat('4A', '4B', 'sludge') < 0.5);
+
+  // Density is BPM-independent: slow crushed sludge beats fast airy pop
+  const sludgeTrack = { bpm: 74, camelot: '4A', lufs: -6.5, drScore: 5 };
+  const airyTrack = { bpm: 132, camelot: '4B', lufs: -17.0, drScore: 14 };
+  assert.ok(core.computeTrackDensity(sludgeTrack) >= 0.75);
+  assert.ok(core.computeTrackDensity(airyTrack) <= 0.25);
+
+  const goodTr = core.scoreTransition(
+    { bpm: 78, camelot: '4A', lufs: -7.0, drScore: 6 },
+    sludgeTrack,
+    { energyMode: 'sludge', tempoWeight: 0.7, harmonicWeight: 0.7 }
+  );
+  const badTr = core.scoreTransition(
+    { bpm: 78, camelot: '4A', lufs: -7.0, drScore: 6 },
+    airyTrack,
+    { energyMode: 'sludge', tempoWeight: 0.7, harmonicWeight: 0.7 }
+  );
+  assert.ok(goodTr.score > badTr.score + 1.0, `Expected sludge (${goodTr.score}) >> airy (${badTr.score})`);
+});
