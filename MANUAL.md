@@ -202,7 +202,7 @@ Synchronized lyrics highlight and auto-scroll in real time, and clicking any lin
 
 When a local track is missing embedded or folder art, a subtle **Find Art** button appears on the placeholder (or right-click the album art box on any track to replace existing art):
 
-* **On-Demand Dual Lookup:** Searches **iTunes** (high-res 600×600+) and **MusicBrainz / Cover Art Archive** in parallel only when clicked—zero background network calls.
+* **Multi-Source Lookup & Waterfall:** Searches **iTunes** (600×600+), **Deezer** (1000×1000), **MusicBrainz / Cover Art Archive** (HEAD-verified), and **TheAudioDB** in parallel, showing a per-engine hit breakdown and source badge on every candidate. Automatic missing-art lookups also check persisted **MusicBrainz IDs** (`musicBrainzReleaseId` / `musicBrainzReleaseGroupId`) and **Bandcamp `COMMENT` URLs** (`main/bandcamp-art.js`, upgraded to `_10.jpg`) before falling back to fuzzy search, with `image/*` content-type/size validation and a 20-minute miss-cache TTL.
 * **Smart Query Normalization:** Strips tag noise (`[FLAC]`, `(Remastered)`, `(Disc 1)`) and folds Unicode ligatures/diacritics (`Æ` → `AE`, `ö` → `o`, `ø` → `o`).
 * **Local Picker & Persistence:** Click any cover or **Choose File…** to save `cover.jpg` (`.png`/`.webp`) straight into the album folder, update the deck immediately, and rescan the library.
 
@@ -415,9 +415,9 @@ Right-click any Artist, Album, or selection → **🔄 Transcode Format (ffmpeg)
 ---
 
 ### MusicBrainz Auto-Tagger & AcoustID Audio Fingerprinting
-* **Rate-Limited Release & Recording Search:** Right-click any track or album in the Media Library and open **MusicBrainz Auto-Tagger** to search full **Releases (Album)** or single **Recordings** with automatic Lucene escaping, 1.1 s API throttling, Release-Group cover art fallback, original release year, and record label lookup.
-* **Audio Fingerprinting (`fpcalc` + AcoustID):** For untagged or mangled files, install Chromaprint (`libchromaprint-tools` / `chromaprint`), paste a free AcoustID API key (`acoustid.org/new-application`), and click **Identify Audio (fpcalc)**—then apply the single recording or click **Load Full Album Tracklist**.
-* **Smart Track Matching & Full Tag Writing:** Matches local files by normalized title → track number → duration proximity (±4 s), writing Title, Artist, Album Artist, Album, Original Year, Genre, Track #, Disc #, Label, Front Cover Art, and MusicBrainz IDs (`musicBrainzReleaseId`, `musicBrainzReleaseGroupId`, `musicBrainzTrackId`).
+* **Album-Level Release Scoring & Rate-Limited Search:** Right-click any track or album in the Media Library and open **MusicBrainz Auto-Tagger** to search full **Releases (Album)** or single **Recordings** with automatic Lucene escaping, 1.1 s API throttling, original release year, and record label lookup. Multi-track searches rank `Official` studio albums matching your track count and year ahead of compilations, bootlegs, and live/remix pressings unless explicitly queried.
+* **Multi-Track AcoustID Album Consensus (`fpcalc` + AcoustID):** For untagged or mangled files, install Chromaprint (`libchromaprint-tools` / `chromaprint`), paste a free AcoustID API key (`acoustid.org/new-application`), and click **Identify Audio (fpcalc)**. Single tracks return recording matches; multi-track selections automatically fingerprint up to 4 spaced tracks and vote on the shared release pressing (`X/Y tracks`) to avoid compilation mismatches.
+* **Validated Cover Fallbacks & Full Tag Persistence:** Cover downloads validate `image/*` responses and fall back cleanly through **Cover Art Archive (Release → Release Group) → Deezer → iTunes → TheAudioDB**, reporting the winning source in the modal status. Smart track matching (normalized title → track number → duration ±4 s) writes and persists Title, Artist, Album Artist, Album, Original Year, Genre, Track #, Disc #, Label, Front Cover Art, Bandcamp `COMMENT` URLs, and MusicBrainz IDs (`musicBrainzReleaseId`, `musicBrainzReleaseGroupId`, `musicBrainzTrackId`).
 
 ## 8. System Integration, `omnideck://` Protocol, Backups & Browser Userscript
 
@@ -541,8 +541,8 @@ OmniDeck Studio collects **zero** analytics, telemetry, usage statistics, or tra
 * **Feature-gated / only when requested:**
   * `sponsor.ajay.app` (SponsorBlock skip-segment lookups for YouTube when SponsorBlock is enabled)
   * User-requested web video hosts via `yt-dlp` (YouTube, Vimeo, etc.)
-  * `musicbrainz.org` and `coverartarchive.org` (Auto-Tag via MusicBrainz & Find Album Art)
-  * `itunes.apple.com` (Find Album Art only)
+  * `musicbrainz.org`, `api.acoustid.org`, and `coverartarchive.org` (Auto-Tag via MusicBrainz, AcoustID fingerprinting & Album Art)
+  * `itunes.apple.com`, `api.deezer.com`, and `www.theaudiodb.com` (Find Album Art & Auto-Tagger cover fallbacks)
 * **100% Local Processing:** Library indexing & SQLite stats, Audio Lab & all `ffmpeg` analysis, Mastering EQ & DSP Rack & IR Convolution, Context-Aware DSP profiles, Smart Auto-DJ, transcoding, A–B clip export, tag editing & regex cleanup, lyrics reading, waveform generation, ReplayGain, duplicate detection, file organization, Profile Backup/Restore, and Embedded MilkDrop.
 
 ### Troubleshooting

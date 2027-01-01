@@ -122,7 +122,7 @@ Don't need the desktop app? Install **`BCH_Player.js`** (`v1.9.0`) in Violentmon
 
 ## Privacy
 
-Zero analytics, telemetry, or tracking. Network access is limited to Bandcamp streaming (`bandcamp.com`, `*.bcbits.com`), GitHub update checks (`api.github.com`, `github.com`, `raw.githubusercontent.com`), **SponsorBlock** segment lookups when enabled (`sponsor.ajay.app`), user-requested web video playback (`yt-dlp`), and MusicBrainz / Cover Art Archive / iTunes **only** when you explicitly click **Auto-Tag via MusicBrainz** or **Find Art**. All indexing, analysis, DSP, Auto-DJ, transcoding, clip export, backups, and tagging run 100% locally. → [Full Details](MANUAL.md#10-configuration-files-privacy--troubleshooting)
+Zero analytics, telemetry, or tracking. Network access is limited to Bandcamp streaming (`bandcamp.com`, `*.bcbits.com`), GitHub update checks (`api.github.com`, `github.com`, `raw.githubusercontent.com`), **SponsorBlock** segment lookups when enabled (`sponsor.ajay.app`), user-requested web video playback (`yt-dlp`), and MusicBrainz / AcoustID / Cover Art Archive / iTunes / Deezer / TheAudioDB (plus Bandcamp release pages referenced in a file's `COMMENT` tag) **only** when you explicitly click **Auto-Tag via MusicBrainz** or **Find Art**, or when resolving missing cover art. All indexing, analysis, DSP, Auto-DJ, transcoding, clip export, backups, and tagging run 100% locally. → [Full Details](MANUAL.md#10-configuration-files-privacy--troubleshooting)
 
 ---
 

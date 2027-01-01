@@ -576,7 +576,7 @@ Handled in `library-manager.js`.
 | `analyzeDR(opts)` / `analyzeBpmKey(opts)` / `analyzeBatch(opts)` / `analyzeSingleIfMissing(payload)` / `cancelBatchAnalysis()` / `getHardwareProfile(profile)` | `lib:analyze-*` / `lib:get-hw-profile` | Dynamic Range, BPM/Camelot, hardware-aware multi-worker batch analysis, and lazy on-play analysis. |
 | `calculateReplayGain(opts)` / `cancelReplayGain()` | `lib:calc-replaygain` / `lib:cancel-replaygain` | ReplayGain scanning. |
 | `previewOrganize(opts)` / `organizeFiles(opts)` | `lib:*-organize*` | Pattern-based file organizer. |
-| `mbSearch(opts)` / `mbReleaseDetails(releaseId)` / `mbDownloadCover(releaseId)` | `lib:mb-*` | MusicBrainz auto-tagging & cover fetch. |
+| `mbSearch(opts)` / `mbReleaseDetails(releaseId)` / `mbDownloadCover(opts)` / `mbFpcalcStatus()` / `mbFingerprint(opts)` | `lib:mb-*` | MusicBrainz release/recording search (with `trackCount`/`year` ranking), multi-track AcoustID album consensus (`filePaths`), and validated cover fetch (CAA → Deezer → iTunes → TheAudioDB). |
 | `pickOutputDir()` / `transcodeFiles(opts)` / `cancelTranscode()` | `lib:pick-output-dir` / `lib:*-transcode` | Batch `ffmpeg` transcoder. |
 | `revealInFolder(path)` / `trashFile(path)` / `checkPythonEnv()` / `setWindowLayout(opts)` | `lib:*` | OS/UI utilities (`checkPythonEnv()` is retained as a backwards-compatible alias returning `getTagEngineStatus()`). |
 | `onUpdated(cb)` / `onProgress(cb)` / `onBatchAnalysisProgress(cb)` / `onBpmKeyProgress(cb)` / `onDRProgress(cb)` / `onReplayGainProgress(cb)` / `onTranscodeProgress(cb)` | `lib:*` | Live progress and snapshot events (each returns an unsubscribe function). |
@@ -587,7 +587,7 @@ Handled in `library-manager.js`.
 | --- | --- |
 | `bandcampView` | `setBounds(opts)`, `nav(opts)`, `popOut()`, `onActivate(cb)`, `onState(cb)` — controls the embedded `WebContentsView` Bandcamp browser tab. |
 | Detached Lyrics | `openLyricsWindow()`, `closeLyricsWindow()`, `syncLyricsWindow(payload)`, `onLyricsWindowClosed(cb)`, `onLyricsRequestSync(cb)`, `onLyricsSeek(cb)`. |
-| Album Art | `searchAlbumArt(opts)`, `saveAlbumArt(opts)` (iTunes & MusicBrainz cover lookup or local file). |
+| Album Art | `searchAlbumArt(opts)`, `saveAlbumArt(opts)` (parallel iTunes, Deezer, Cover Art Archive & TheAudioDB cover lookup or local file). |
 | Local Audio & Importers | `pickAudioFiles()`, `pickAudioFolder()`, `registerDroppedPaths(paths)`, `getPathForFile(file)`, `importM3u()`, `exportM3u(tracks, name)`, `readLyrics(filePath)`, `importWsz(filePath)`, `importEqf(filePath)`, `importAutoEq()`, `exportEqPack(pack)`, `importEqPack()`, `getWaveform(filePath)`, `saveWaveform(filePath, peaks)`. |
 | Bandcamp Stream | `pingPlayStat(track)`, `refreshStreamUrl(releaseUrl)`. |
 
