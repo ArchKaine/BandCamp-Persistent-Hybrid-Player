@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('deckBridge', {
 
   // Window chrome controls
   minimizeWindow: () => ipcRenderer.send('deck:minimize'),
+  toggleMaximizeWindow: () => ipcRenderer.send('deck:toggle-maximize'),
   hideWindow: () => ipcRenderer.send('deck:hide'),
   togglePin: () => ipcRenderer.invoke('deck:toggle-pin'),
   setShadeMode: (shaded) => ipcRenderer.invoke('deck:set-shade', shaded),
@@ -307,6 +308,41 @@ contextBridge.exposeInMainWorld('deckBridge', {
     return () => ipcRenderer.removeListener('deck:ble-devices', handler);
   },
   selectBleDevice: (deviceId) => ipcRenderer.send('deck:ble-select', deviceId || ''),
+
+  // PipeWire System-Wide Speaker Matrix
+  speakerMatrix: {
+    getState: () => ipcRenderer.invoke('speaker-matrix:get-state'),
+    start: () => ipcRenderer.invoke('speaker-matrix:start'),
+    stop: () => ipcRenderer.invoke('speaker-matrix:stop'),
+    update: (payload) => ipcRenderer.invoke('speaker-matrix:update', payload || {}),
+    setAutostart: (enabled) => ipcRenderer.invoke('speaker-matrix:autostart', Boolean(enabled)),
+    savePreset: (name) => ipcRenderer.invoke('speaker-matrix:save-preset', name),
+    deletePreset: (name) => ipcRenderer.invoke('speaker-matrix:delete-preset', name),
+    setMetering: (enabled) => ipcRenderer.invoke('speaker-matrix:meter', Boolean(enabled)),
+    listMics: () => ipcRenderer.invoke('speaker-matrix:list-mics'),
+    calibrate: (micSource) => ipcRenderer.invoke('speaker-matrix:calibrate', micSource),
+    pickIrFile: () => ipcRenderer.invoke('speaker-matrix:pick-ir'),
+    getSmartState: () => ipcRenderer.invoke('speaker-matrix:smart-state'),
+    updateSmartConfig: (patch) => ipcRenderer.invoke('speaker-matrix:smart-update', patch || {}),
+    startBuses: () => ipcRenderer.invoke('speaker-matrix:buses-start'),
+    stopBuses: () => ipcRenderer.invoke('speaker-matrix:buses-stop'),
+    listAppStreams: () => ipcRenderer.invoke('speaker-matrix:list-apps'),
+    moveAppStream: (inputId, busName) => ipcRenderer.invoke('speaker-matrix:move-app', { inputId, busName }),
+    addHotplugRule: (rule) => ipcRenderer.invoke('speaker-matrix:add-rule', rule || {}),
+    removeHotplugRule: (id) => ipcRenderer.invoke('speaker-matrix:remove-rule', id),
+    saveClasses: (classes) => ipcRenderer.invoke('speaker-matrix:save-classes', classes),
+    setActiveClass: (classId) => ipcRenderer.invoke('speaker-matrix:set-active-class', classId),
+    lockA2dp: () => ipcRenderer.invoke('speaker-matrix:lock-a2dp'),
+    updateMixMatrix: (payload) => ipcRenderer.invoke('speaker-matrix:update-mix', payload || {}),
+    updateXoverLink: (patch) => ipcRenderer.invoke('speaker-matrix:update-xover-link', patch || {}),
+    setBusCrosspoint: (payload) => ipcRenderer.invoke('speaker-matrix:set-bus-xpt', payload || {}),
+    saveUiPrefs: (patch) => ipcRenderer.invoke('speaker-matrix:save-ui-prefs', patch || {}),
+    onEvent: (cb) => {
+      const handler = (_e, payload) => cb(payload);
+      ipcRenderer.on('speaker-matrix:event', handler);
+      return () => ipcRenderer.removeListener('speaker-matrix:event', handler);
+    }
+  },
 
   // DG-LAB Coyote V3 App-Relay WebSocket
   coyoteWs: {

@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#141418"/>
+      <stop offset="100%" stop-color="#070709"/>
+    </linearGradient>
+    <linearGradient id="bezel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#52525b"/>
+      <stop offset="50%" stop-color="#27272a"/>
+      <stop offset="100%" stop-color="#18181b"/>
+    </linearGradient>
+    <linearGradient id="silver" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f4f4f5"/>
+      <stop offset="55%" stop-color="#a1a1aa"/>
+      <stop offset="100%" stop-color="#71717a"/>
+    </linearGradient>
+    <linearGradient id="crimson" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f87171"/>
+      <stop offset="45%" stop-color="#dc2626"/>
+      <stop offset="100%" stop-color="#991b1b"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="8" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Matte black chassis + machined dark grey bezel -->
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#bg)" stroke="url(#bezel)" stroke-width="10"/>
+
+  <!-- Subtle dark grey studio grid -->
+  <g stroke="#27272a" stroke-width="2" opacity="0.65">
+    <line x1="88" y1="156" x2="424" y2="156"/>
+    <line x1="88" y1="218" x2="424" y2="218"/>
+    <line x1="88" y1="280" x2="424" y2="280"/>
+    <line x1="172" y1="108" x2="172" y2="348"/>
+    <line x1="256" y1="108" x2="256" y2="348"/>
+    <line x1="340" y1="108" x2="340" y2="348"/>
+  </g>
+
+  <!-- Brushed silver deck platter + recessed vinyl grooves -->
+  <circle cx="256" cy="218" r="108" fill="#0b0b0e" stroke="url(#silver)" stroke-width="16"/>
+  <circle cx="256" cy="218" r="82" fill="none" stroke="#27272a" stroke-width="2.5"/>
+  <circle cx="256" cy="218" r="64" fill="none" stroke="#27272a" stroke-width="2.5"/>
+
+  <!-- Glowing crimson playback arc (12 o'clock clockwise to 7:30) -->
+  <path d="M 256 110 A 108 108 0 1 1 179.6 294.4"
+        fill="none" stroke="url(#crimson)" stroke-width="18" stroke-linecap="round" filter="url(#glow)"/>
+
+  <!-- Playhead / cue node -->
+  <circle cx="179.6" cy="294.4" r="15" fill="#09090b" stroke="#e4e4e7" stroke-width="5"/>
+  <circle cx="179.6" cy="294.4" r="6.5" fill="#ef4444" filter="url(#glow)"/>
+
+  <!-- Center spindle hub + brushed silver play glyph -->
+  <circle cx="256" cy="218" r="46" fill="#09090b" stroke="url(#bezel)" stroke-width="5"/>
+  <polygon points="242,194 242,242 282,218"
+           fill="url(#silver)" stroke="url(#silver)" stroke-width="4" stroke-linejoin="round"/>
+
+  <!-- Matching bottom transport / meter pills -->
+  <g>
+    <rect x="116" y="380" width="76" height="18" rx="9" fill="#27272a"/>
+    <rect x="116" y="380" width="64" height="18" rx="9" fill="url(#silver)"/>
+
+    <rect x="218" y="380" width="76" height="18" rx="9" fill="#27272a"/>
+    <rect x="218" y="380" width="54" height="18" rx="9" fill="url(#crimson)"/>
+
+    <rect x="320" y="380" width="76" height="18" rx="9" fill="#27272a"/>
+    <rect x="320" y="380" width="44" height="18" rx="9" fill="#52525b"/>
+  </g>
+</svg>

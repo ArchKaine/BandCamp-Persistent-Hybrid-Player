@@ -6862,7 +6862,9 @@
     });
     $('tb-shade-btn').addEventListener('click', () => setShadeMode(true));
     $('shade-expand').addEventListener('click', () => setShadeMode(false));
+    $('shade-bar').addEventListener('dblclick', (e) => { if (!e.target.closest('.no-drag')) setShadeMode(false); });
     $('tb-min-btn').addEventListener('click', () => bridge.minimizeWindow());
+    $('tb-max-btn').addEventListener('click', () => bridge.toggleMaximizeWindow());
     $('tb-close-btn').addEventListener('click', () => bridge.hideWindow());
     $('dsp-bypass-badge')?.addEventListener('click', () => {
       window.OmniDeckDSP?.setMasterBypass?.(false);

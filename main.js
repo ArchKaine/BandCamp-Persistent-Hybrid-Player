@@ -39,6 +39,8 @@ const { createWebStreamManager } = require('./main/web-stream-protocol');
 const { createBandcampViewManager } = require('./main/bandcamp-view');
 const { createLauncherManager } = require('./main/launcher-manager');
 const { CoyoteWsRelay } = require('./main/coyote-ws');
+const { SpeakerMatrixManager } = require('./main/speaker-matrix');
+const { SmartRoutingManager } = require('./main/speaker-smart-routing');
 const { createProfileBackupManager } = require('./main/profile-backup');
 const { createOmnideckProtocolManager } = require('./main/omnideck-protocol');
 const { createClipExporterManager } = require('./main/clip-exporter');
@@ -142,7 +144,7 @@ const DEFAULT_WINDOW_STATE = {
   deck: { ...DEFAULT_DECK_PREFS }
 };
 
-const SHADE_HEIGHT = 72;
+const SHADE_HEIGHT = 48;
 const DECK_MIN_WIDTH = 480;
 const DECK_MIN_EXPANDED_HEIGHT = 270;
 
@@ -3588,36 +3590,57 @@ function applyDeckShadeBounds(shaded) {
     deckWindow.setFullScreen(false);
     return;
   }
-  windowState.deck.shaded = Boolean(shaded);
+  const wantShaded = Boolean(shaded);
+  windowState.deck.shaded = wantShaded;
 
-  if (shaded) {
-    if (deckWindow.isMaximized()) deckWindow.unmaximize();
-    const currentW = deckWindow.getSize()[0];
-    const targetW = Math.max(DECK_MIN_WIDTH, currentW);
+  const applyShaded = () => {
+    if (!deckWindow || deckWindow.isDestroyed() || !windowState.deck.shaded) return;
+    const b = deckWindow.getBounds();
+    const targetW = Math.max(DECK_MIN_WIDTH, b.width || windowState.deck.width || DECK_MIN_WIDTH);
     deckWindow.setMinimumSize(DECK_MIN_WIDTH, SHADE_HEIGHT);
     deckWindow.setMaximumSize(process.platform === 'linux' ? 4096 : 0, SHADE_HEIGHT);
-    deckWindow.setSize(targetW, SHADE_HEIGHT);
+    let nextX = b.x;
+    let nextY = b.y;
     try {
-      const b = deckWindow.getBounds();
       const wa = screen.getDisplayMatching(b).workArea;
-      const clampedX = Math.max(wa.x, Math.min(b.x, wa.x + wa.width - b.width));
-      const clampedY = Math.max(wa.y, Math.min(b.y, wa.y + wa.height - SHADE_HEIGHT));
-      if (clampedX !== b.x || clampedY !== b.y) {
-        deckWindow.setPosition(clampedX, clampedY);
-      }
+      nextX = Math.max(wa.x, Math.min(b.x, wa.x + wa.width - targetW));
+      nextY = Math.max(wa.y, Math.min(b.y, wa.y + wa.height - SHADE_HEIGHT));
     } catch {}
+    deckWindow.setBounds({ x: Math.round(nextX), y: Math.round(nextY), width: Math.round(targetW), height: SHADE_HEIGHT });
+    scheduleWindowStateSave();
+  };
+
+  if (wantShaded) {
+    if (!deckWindow.isMaximized()) {
+      const [, curH] = deckWindow.getSize();
+      if (curH >= DECK_MIN_EXPANDED_HEIGHT) {
+        windowState.deck.height = curH;
+      }
+      applyShaded();
+    } else {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        applyShaded();
+      };
+      deckWindow.once('unmaximize', () => setTimeout(finish, 30));
+      deckWindow.unmaximize();
+      setTimeout(finish, 140);
+    }
   } else {
-    const currentW = deckWindow.getSize()[0];
+    const b = deckWindow.getBounds();
     if (process.platform === 'win32' || process.platform === 'darwin') {
       deckWindow.setMaximumSize(0, 0);
     } else {
       deckWindow.setMaximumSize(4096, 4096);
     }
     deckWindow.setMinimumSize(DECK_MIN_WIDTH, DECK_MIN_EXPANDED_HEIGHT);
+    const targetW = Math.max(DECK_MIN_WIDTH, b.width || windowState.deck.width || DECK_MIN_WIDTH);
     const targetH = Math.max(DECK_MIN_EXPANDED_HEIGHT, windowState.deck.height || 560);
-    deckWindow.setSize(Math.max(DECK_MIN_WIDTH, currentW), targetH);
+    deckWindow.setBounds({ x: Math.round(b.x), y: Math.round(b.y), width: Math.round(targetW), height: Math.round(targetH) });
+    scheduleWindowStateSave();
   }
-  scheduleWindowStateSave();
 }
 
 function attachDiagnostics(win, label) {
@@ -3771,6 +3794,64 @@ function createDeckWindow() {
   deckWindow.on('closed', () => resolvePendingBle(''));
   ipcMain.removeAllListeners('deck:ble-select');
   ipcMain.on('deck:ble-select', (_e, deviceId) => resolvePendingBle(String(deviceId || '')));
+
+  // PipeWire System-Wide Speaker Matrix (per-speaker crossover, EQ & delay)
+  if (!global.__speakerMatrix) {
+    global.__speakerMatrix = new SpeakerMatrixManager({
+      configDir: app.getPath('userData'),
+      onEvent: (payload) => {
+        if (deckWindow && !deckWindow.isDestroyed()) {
+          deckWindow.webContents.send('speaker-matrix:event', payload);
+        }
+      }
+    });
+    ipcMain.handle('speaker-matrix:get-state', () => global.__speakerMatrix.getState());
+    ipcMain.handle('speaker-matrix:start', () => global.__speakerMatrix.start());
+    ipcMain.handle('speaker-matrix:stop', () => global.__speakerMatrix.stop());
+    ipcMain.handle('speaker-matrix:update', (_e, payload) => global.__speakerMatrix.updateParams(payload || {}));
+    ipcMain.handle('speaker-matrix:autostart', (_e, enabled) => global.__speakerMatrix.setAutostart(Boolean(enabled)));
+    ipcMain.handle('speaker-matrix:save-preset', (_e, name) => global.__speakerMatrix.savePreset(name));
+    ipcMain.handle('speaker-matrix:delete-preset', (_e, name) => global.__speakerMatrix.deletePreset(name));
+    ipcMain.handle('speaker-matrix:meter', (_e, enabled) => global.__speakerMatrix.setMetering(Boolean(enabled)));
+    ipcMain.handle('speaker-matrix:list-mics', () => global.__speakerMatrix.listMics());
+    ipcMain.handle('speaker-matrix:calibrate', (_e, micSource) => global.__speakerMatrix.runCalibration(micSource));
+    global.__speakerSmartRouting = new SmartRoutingManager({
+      configDir: app.getPath('userData'),
+      matrixManager: global.__speakerMatrix,
+      getCoyoteRelay: () => global.__coyoteWsRelay || null,
+      onEvent: (payload) => {
+        if (deckWindow && !deckWindow.isDestroyed()) {
+          deckWindow.webContents.send('speaker-matrix:event', payload);
+        }
+      }
+    });
+    ipcMain.handle('speaker-matrix:smart-state', () => global.__speakerSmartRouting.getState());
+    ipcMain.handle('speaker-matrix:smart-update', (_e, patch) => global.__speakerSmartRouting.updateConfig(patch || {}));
+    ipcMain.handle('speaker-matrix:buses-start', () => global.__speakerSmartRouting.startBuses());
+    ipcMain.handle('speaker-matrix:buses-stop', () => global.__speakerSmartRouting.stopBuses());
+    ipcMain.handle('speaker-matrix:list-apps', () => global.__speakerSmartRouting.listAppStreams());
+    ipcMain.handle('speaker-matrix:move-app', (_e, { inputId, busName }) => global.__speakerSmartRouting.moveAppStream(inputId, busName));
+    ipcMain.handle('speaker-matrix:add-rule', (_e, rule) => global.__speakerSmartRouting.addHotplugRule(rule || {}));
+    ipcMain.handle('speaker-matrix:remove-rule', (_e, id) => global.__speakerSmartRouting.removeHotplugRule(id));
+    app.on('before-quit', () => { global.__speakerSmartRouting?.dispose?.(); });
+    ipcMain.handle('speaker-matrix:pick-ir', async () => {
+    ipcMain.handle('speaker-matrix:save-classes', (_e, classes) => global.__speakerMatrix.saveClasses(classes));
+    ipcMain.handle('speaker-matrix:set-active-class', (_e, classId) => global.__speakerMatrix.setActiveClass(classId));
+    ipcMain.handle('speaker-matrix:lock-a2dp', () => global.__speakerMatrix.lockBluetoothA2dp());
+    ipcMain.handle('speaker-matrix:update-mix', (_e, payload) => global.__speakerMatrix.updateMixMatrix(payload || {}));
+    ipcMain.handle('speaker-matrix:update-xover-link', (_e, patch) => global.__speakerMatrix.updateXoverLink(patch || {}));
+    ipcMain.handle('speaker-matrix:set-bus-xpt', (_e, payload) => global.__speakerSmartRouting.setBusCrosspoint(payload || {}));
+    ipcMain.handle('speaker-matrix:save-ui-prefs', (_e, patch) => global.__speakerMatrix.saveUiPrefs(patch || {}));
+    setTimeout(() => { global.__speakerMatrix?.restoreIfNeeded?.().then(() => global.__speakerSmartRouting?.restoreIfNeeded?.()).catch(() => {}); }, 1500);
+      const { dialog: dlg } = require('electron');
+      const res = await dlg.showOpenDialog(deckWindow || undefined, {
+        title: 'Select FIR Impulse Response (.wav)',
+        properties: ['openFile'],
+        filters: [{ name: 'Impulse Response Audio', extensions: ['wav', 'WAV', 'flac'] }]
+      });
+      return res.canceled || !res.filePaths?.[0] ? { ok: false } : { ok: true, path: res.filePaths[0] };
+    });
+  }
 
   // DG-LAB Coyote V3 App-Relay WebSocket Server
   if (!global.__coyoteWsRelay) {
@@ -4458,6 +4539,18 @@ function registerIpc() {
   ipcMain.on('deck:minimize', () => {
     if (deckWindow && !deckWindow.isDestroyed()) deckWindow.minimize();
   });
+
+ipcMain.on('deck:toggle-maximize', () => {
+  if (!deckWindow || deckWindow.isDestroyed()) return;
+  if (windowState.deck.shaded) {
+    applyDeckShadeBounds(false);
+  }
+  if (deckWindow.isMaximized()) {
+    deckWindow.unmaximize();
+  } else {
+    deckWindow.maximize();
+  }
+});
 
   ipcMain.on('deck:hide', () => {
     if (deckWindow && !deckWindow.isDestroyed()) {
