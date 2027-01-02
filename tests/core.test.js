@@ -247,7 +247,7 @@ test('static invariants: deckPrefs parity & preload bridge coverage', () => {
   }
 });
 
-test('bundled-plugins: all 14 bundled plugins have valid manifests, stylesheets, and syntax-checked entry scripts', () => {
+test('bundled-plugins: all 15 bundled plugins have valid manifests, stylesheets, and syntax-checked entry scripts', () => {
   const expected = [
     'auto-dj-cockpit',
     'camelot-wheel',
@@ -261,6 +261,7 @@ test('bundled-plugins: all 14 bundled plugins have valid manifests, stylesheets,
     'playback-macros',
     'rig-profiles',
     'smart-crates',
+    'speaker-matrix',
     'true-peak-meter',
     'vu-meter'
   ];
@@ -298,10 +299,10 @@ test('plugin-manager: seeds bundled plugins once, auto-upgrades on semver bump, 
     const dbm = getDbManager(tmpDir);
     const bundledDir = path.join(ROOT, 'bundled-plugins');
 
-    // First launch seeds all 14 bundled plugins
+    // First launch seeds all 15 bundled plugins
     const pm1 = new PluginManager({ configDir: tmpDir, bundledDir, getDb: () => dbm });
     const list1 = pm1.listForRenderer();
-    assert.equal(list1.length, 14);
+    assert.equal(list1.length, 15);
     assert.ok(list1.every((p) => p.valid && p.enabled));
 
     // User modifies one plugin at same version — re-instantiating must NOT overwrite it
@@ -327,7 +328,7 @@ test('plugin-manager: seeds bundled plugins once, auto-upgrades on semver bump, 
     const pm3 = new PluginManager({ configDir: tmpDir, bundledDir, getDb: () => dbm });
     const idsAfter = pm3.listForRenderer().map((p) => p.id);
     assert.equal(idsAfter.includes('true-peak-meter'), false);
-    assert.equal(idsAfter.length, 13);
+    assert.equal(idsAfter.length, 14);
   } finally {
     closeAllDbs();
     fs.rmSync(tmpDir, { recursive: true, force: true });

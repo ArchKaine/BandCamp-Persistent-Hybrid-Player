@@ -45,8 +45,14 @@
     releaseMs: 140         // 40 - 400 ms envelope decay
   };
 
-  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(v)));
-  const clampF = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const clamp = (v, lo, hi) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, Math.round(n))) : lo;
+  };
+  const clampF = (v, lo, hi) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : lo;
+  };
   const hex2 = (n) => clamp(n, 0, 255).toString(16).padStart(2, '0').toUpperCase();
   const randRange = (lo, hi) => lo + Math.random() * (hi - lo);
 
@@ -152,6 +158,11 @@
 
   function mount(container) {
     if (!container) return;
+    if (typeof container.__coyoteStop === 'function') {
+      container.__coyoteStop();
+      delete container.__coyoteStop;
+    }
+    container.innerHTML = '';
     const api = window.deckBridge?.coyoteWs;
 
     const tuning = { ...DEFAULT_TUNING, ...loadJson(STORAGE_KEY, {}) };
@@ -202,6 +213,14 @@
           </select>
         </div>
         <div class="coyote-row">
+          <select class="coyote-select" data-el="targetChSel" title="Active Output Channel(s) for All Modes">
+            <option value="a">Output: Ch A Only</option>
+            <option value="b">Output: Ch B Only</option>
+            <option value="both">Output: Both A + B (Sync / Stereo)</option>
+            <option value="alt">Output: Both A ↔ B (Alt / Split)</option>
+          </select>
+        </div>
+        <div class="coyote-row">
           <select class="coyote-select" data-el="profSel" title="Load saved user tuning profile"></select>
           <input class="coyote-input" type="text" data-el="profName" placeholder="Profile name…" title="Name for saving current tuning">
         </div>
@@ -209,14 +228,6 @@
 
       <div class="coyote-section" data-el="standaloneSec" hidden>
         <div class="coyote-hud" data-el="modeHud">Ready — Arm to begin</div>
-        <div class="coyote-row">
-          <select class="coyote-select" data-el="targetChSel" title="Active Channel(s) for Standalone Modes">
-            <option value="a">Output: Ch A Only (Plug)</option>
-            <option value="b">Output: Ch B Only</option>
-            <option value="both">Output: Both A + B (Sync)</option>
-            <option value="alt">Output: Both A ↔ B (180° Alt)</option>
-          </select>
-        </div>
         <div class="coyote-row" data-el="kegelRow" hidden>
           <select class="coyote-select" data-el="kegelProgSel" title="Kegel Training Program">
             <option value="endurance">Endurance (5s / 10s · 10 reps)</option>
@@ -241,7 +252,7 @@
           <input class="coyote-slider" type="range" min="10" max="90" step="5" data-el="rouletteMax" title="Maximum random seconds between surprise bursts">
           <span class="coyote-dyn-val" data-el="rouletteMaxVal">35s</span>
         </div>
-        <div data-el="teaseSec" hidden style="display:flex;flex-direction:column;gap:6px;">
+        <div class="coyote-tease-sec" data-el="teaseSec" hidden>
           <div class="coyote-row">
             <label class="coyote-check">
               <input type="checkbox" data-el="teaseAudioChk">
@@ -541,7 +552,7 @@
     let modeClockMs = 0;
     let phaseAngle = 0;
     let kegelState = { rep: 1, phase: 'rampUp', elapsed: 0 };
-    let teaseState = { phase: 'climb', elapsed: 0, dur: 4500, targetPeak: 0.95 };
+    let teaseState = { phase: 'climb', elapsed: 0, dur: 4500, targetPeak: 0.95, pattern: 'creep', hoverStyle: 'wobble', cycle: 1, ghostAt: -1 };
     let rouletteState = { phase: 'wait', elapsed: 0, dur: 12000, burstPeak: 0.85 };
     let hudText = 'Ready — Arm to begin';
 
@@ -559,7 +570,7 @@
       phaseAngle = 0;
       kegelState = { rep: 1, phase: 'rampUp', elapsed: 0 };
       const speed = 1.4 - (tuning.pace / 100) * 0.8;
-      teaseState = { phase: 'climb', elapsed: 0, dur: randRange(3500, 6000) * speed, targetPeak: 0.95 };
+      teaseState = { phase: 'climb', elapsed: 0, dur: randRange(3500, 6500) * speed, targetPeak: 0.95, pattern: 'creep', hoverStyle: 'wobble', cycle: 1, ghostAt: -1 };
       rouletteState = { phase: 'wait', elapsed: 0, dur: randRange(5000, Math.max(10000, tuning.rouletteMaxSec * 1000)), burstPeak: randRange(0.7, 0.98) };
       hudText = customHud || 'Ready — Arm to begin';
       modeHud.textContent = hudText;
@@ -666,8 +677,16 @@
       ceilEl.disabled = !tuning.limiterOn;
 
       if (isMusic) {
-        lblAEl.textContent = tuning.routing === 'split' ? `Ch A (<${tuning.bassCutoff}Hz)` : 'Ch A (L)';
-        lblBEl.textContent = tuning.routing === 'split' ? 'Ch B (Mids)' : 'Ch B (R)';
+        if (tuning.targetCh === 'a') {
+          lblAEl.textContent = 'Ch A (Music)';
+          lblBEl.textContent = 'Ch B (Idle)';
+        } else if (tuning.targetCh === 'b') {
+          lblAEl.textContent = 'Ch A (Idle)';
+          lblBEl.textContent = 'Ch B (Music)';
+        } else {
+          lblAEl.textContent = tuning.routing === 'split' ? `Ch A (<${tuning.bassCutoff}Hz)` : 'Ch A (L)';
+          lblBEl.textContent = tuning.routing === 'split' ? 'Ch B (Mids)' : 'Ch B (R)';
+        }
       } else {
         lblAEl.textContent = tuning.targetCh === 'b' ? 'Ch A (Idle)' : 'Ch A (Active)';
         lblBEl.textContent = tuning.targetCh === 'a' ? 'Ch B (Idle)' : 'Ch B (Active)';
@@ -970,21 +989,36 @@
         const upper = clampF(tuning.teaseUpper || 0.78, 0.4, 0.95);
         const lower = clampF(tuning.teaseLower || (upper - 0.30), 0.15, upper - 0.12);
 
+        const TEASE_PATTERNS = ['creep', 'staircase', 'surge', 'pulse', 'fakeout', 'flutter'];
+        const TEASE_PATTERN_LABELS = {
+          creep: 'Slow Creep',
+          staircase: 'Staircase',
+          surge: 'Surge',
+          pulse: 'Rhythmic Pulse',
+          fakeout: 'Fake-Out',
+          flutter: 'Edge Flutter'
+        };
+        const HOVER_STYLES = ['wobble', 'flutter', 'hold', 'snapback'];
+        const pickDifferent = (list, prev) => {
+          const pool = list.filter((x) => x !== prev);
+          return pool[Math.floor(Math.random() * pool.length)] || list[0];
+        };
+
         // 1. Update filtered pressure telemetry (350 ms EMA + 500 ms watchdog)
         const nowTs = Date.now();
         const liveFresh = (nowTs - pressureState.lastLiveTs) <= 500;
         const targetP = liveFresh
-          ? clampF(pressureState.raw - pressureState.baseline, 0, 1)
-          : pressureState.simVal;
+          ? clampF((Number(pressureState.raw) || 0) - (Number(pressureState.baseline) || 0), 0, 1)
+          : clampF(Number(pressureState.simVal) || 0, 0, 1);
         const emaAlpha = 1 - Math.exp(-dtMs / 350);
-        pressureState.prevEma = pressureState.ema;
-        pressureState.ema += (targetP - pressureState.ema) * emaAlpha;
+        pressureState.prevEma = Number.isFinite(pressureState.ema) ? pressureState.ema : 0;
+        pressureState.ema = pressureState.prevEma + (targetP - pressureState.prevEma) * emaAlpha;
         pressureState.slope = (pressureState.ema - pressureState.prevEma) / Math.max(0.01, dtMs / 1000);
-        const pVal = pressureState.ema;
-        const pSlope = pressureState.slope;
+        const pVal = Number.isFinite(pressureState.ema) ? pressureState.ema : 0;
+        const pSlope = Number.isFinite(pressureState.slope) ? pressureState.slope : 0;
         if (liveFresh && teaseSimValEl) teaseSimValEl.textContent = `${Math.round(pVal * 100)}%`;
 
-        // 2. Optional music coupling & chorus restraint
+        // 2. Optional music coupling & chorus restraint (shapeSignal returns { value, limiting })
         let musicEnv = 0;
         let musicActive = false;
         if (tuning.teaseAudio) {
@@ -995,8 +1029,11 @@
               freqBuf = new Uint8Array(an.L.frequencyBinCount);
             }
             const bands = sampleBandEnergy(an.L, freqBuf, tuning.bassCutoff || 140);
-            const rawEnv = clampF(bands.bass * 0.65 + bands.midHigh * 0.35, 0, 1);
-            musicEnv = clampF(shapeSignal(rawEnv, tuning).val, 0, 1);
+            const bassE = Number.isFinite(bands?.bass) ? bands.bass : 0;
+            const midE = Number.isFinite(bands?.midHigh) ? bands.midHigh : 0;
+            const rawEnv = clampF(bassE * 0.65 + midE * 0.35, 0, 1);
+            const shaped = shapeSignal(rawEnv, tuning);
+            musicEnv = clampF(Number.isFinite(shaped?.value) ? shaped.value : 0, 0, 1);
             musicActive = true;
           }
         }
@@ -1007,54 +1044,164 @@
           teaseState.phase = 'pause';
           teaseState.elapsed = 0;
           teaseState.dur = randRange(3500, 8000) * speed;
+          teaseState.ghostAt = -1;
         }
 
+        const pat = teaseState.pattern || 'creep';
+        const patLabel = TEASE_PATTERN_LABELS[pat] || 'Climbing';
+        const cyc = teaseState.cycle || 1;
         let val = 0;
+        let valAlt = 0;
+        let freqOffsetA = 0;
+        let freqOffsetB = 0;
+
         if (teaseState.phase === 'climb') {
           const p = clampF(teaseState.elapsed / Math.max(500, teaseState.dur), 0, 1);
-          const base = Math.pow(p, 1.3) * teaseState.targetPeak;
+          let shape = 0;
+          let shapeAlt = 0;
+
+          if (pat === 'staircase') {
+            const steps = 5;
+            const idx = Math.floor(p * steps);
+            const frac = (p * steps) - idx;
+            const smoothStep = idx + clampF(frac / 0.22, 0, 1);
+            shape = clampF(smoothStep / steps, 0, 1);
+            shapeAlt = clampF((idx + 0.5) / steps, 0, 1) * (0.78 + 0.14 * Math.sin(teaseState.elapsed * 0.01));
+          } else if (pat === 'surge') {
+            shape = Math.pow(p, 2.55);
+            shapeAlt = Math.pow(p, 1.35) * 0.65;
+            freqOffsetA = Math.round((1 - p) * 14);
+          } else if (pat === 'pulse') {
+            const wave = 0.5 + 0.5 * Math.sin(teaseState.elapsed * 0.0085);
+            const waveB = 0.5 + 0.5 * Math.sin(teaseState.elapsed * 0.0085 + Math.PI);
+            const env = 0.22 + 0.78 * Math.pow(p, 1.15);
+            shape = env * (0.45 + 0.55 * wave);
+            shapeAlt = env * (0.45 + 0.55 * waveB);
+            freqOffsetA = Math.round((wave - 0.5) * 16);
+            freqOffsetB = Math.round((waveB - 0.5) * 16);
+          } else if (pat === 'fakeout') {
+            if (p < 0.48) {
+              shape = (p / 0.48) * 0.68;
+            } else if (p < 0.68) {
+              const dip = (p - 0.48) / 0.20;
+              shape = 0.68 - dip * 0.36;
+            } else {
+              const rush = (p - 0.68) / 0.32;
+              shape = 0.32 + Math.pow(rush, 0.85) * 0.68;
+            }
+            shapeAlt = clampF(shape * 0.82 + 0.12 * Math.sin(p * Math.PI * 3), 0, 1);
+          } else if (pat === 'flutter') {
+            const trem = 0.84 + 0.16 * Math.sin(teaseState.elapsed * 0.038);
+            shape = Math.pow(p, 1.1) * trem;
+            shapeAlt = Math.pow(p, 1.1) * (0.84 + 0.16 * Math.cos(teaseState.elapsed * 0.038));
+            freqOffsetA = Math.round(Math.sin(teaseState.elapsed * 0.025) * 12);
+            freqOffsetB = -freqOffsetA;
+          } else {
+            shape = Math.pow(p, 1.4) * (0.95 + 0.05 * Math.sin(teaseState.elapsed * 0.012));
+            shapeAlt = Math.pow(p, 1.2) * (0.72 + 0.18 * Math.sin(teaseState.elapsed * 0.009 + 1.4));
+          }
+
+          const base = shape * teaseState.targetPeak;
+          const baseAlt = shapeAlt * teaseState.targetPeak;
           const adaptiveBoost = 1 + (0.35 - pVal) * 0.25;
-          val = clampF(musicActive ? base * (0.55 + 0.55 * musicEnv) * adaptiveBoost : base * adaptiveBoost, 0, 1);
-          // Chorus restraint: hold back when a loud drop hits mid-climb
+          const musicScale = musicActive ? (0.55 + 0.55 * musicEnv) : 1;
+          val = clampF(base * musicScale * adaptiveBoost, 0, 1);
+          valAlt = clampF(baseAlt * musicScale * adaptiveBoost, 0, 1);
+
           if (musicActive && musicEnv > 0.78 && val > 0.55) {
             val = Math.min(val, 0.48);
-            hudText = `TEASE · Chorus Restraint (${Math.round(val * 100)}%)`;
+            valAlt = Math.min(valAlt, 0.42);
+            hudText = `TEASE #${cyc} · Chorus Restraint (${Math.round(val * 100)}%)`;
           } else {
-            hudText = `TEASE · Climbing (${Math.round(val * 100)}%${pVal > 0.02 ? ` · P:${Math.round(pVal * 100)}%` : ''})`;
+            hudText = `TEASE #${cyc} · ${patLabel} (${Math.round(val * 100)}%${pVal > 0.02 ? ` · P:${Math.round(pVal * 100)}%` : ''})`;
           }
+
           if (teaseState.elapsed >= teaseState.dur) {
             teaseState.phase = 'hover';
             teaseState.elapsed = 0;
-            teaseState.dur = randRange(900, 2400) * speed;
+            teaseState.dur = randRange(1100, 2900) * speed;
+            teaseState.hoverStyle = pickDifferent(HOVER_STYLES, teaseState.hoverStyle);
           }
         } else if (teaseState.phase === 'hover') {
-          const wobble = 0.92 + 0.08 * Math.sin(teaseState.elapsed * 0.024);
-          val = clampF(teaseState.targetPeak * wobble * (musicActive ? (0.7 + 0.35 * musicEnv) : 1), 0, 1);
+          const hp = clampF(teaseState.elapsed / Math.max(400, teaseState.dur), 0, 1);
+          const hStyle = teaseState.hoverStyle || 'wobble';
+          let modA = 1;
+          let modB = 0.85;
+          let hoverLabel = 'Edging Peak';
+
+          if (hStyle === 'flutter') {
+            modA = 0.86 + 0.14 * Math.sin(teaseState.elapsed * 0.045);
+            modB = 0.82 + 0.16 * Math.cos(teaseState.elapsed * 0.045);
+            freqOffsetA = Math.round(Math.sin(teaseState.elapsed * 0.03) * 10);
+            freqOffsetB = -freqOffsetA;
+            hoverLabel = 'Flutter Edge';
+          } else if (hStyle === 'hold') {
+            modA = 0.98;
+            modB = 0.70 + 0.25 * Math.sin(teaseState.elapsed * 0.014);
+            hoverLabel = 'Peak Lock';
+          } else if (hStyle === 'snapback') {
+            modA = (hp > 0.35 && hp < 0.62) ? 0.52 : 0.98;
+            modB = (hp > 0.35 && hp < 0.62) ? 0.45 : 0.92;
+            hoverLabel = (hp > 0.35 && hp < 0.62) ? 'False Pullback' : 'Snap-Back Peak';
+          } else {
+            modA = 0.92 + 0.08 * Math.sin(teaseState.elapsed * 0.024);
+            modB = 0.86 + 0.12 * Math.cos(teaseState.elapsed * 0.020);
+          }
+
+          const musicScale = musicActive ? (0.7 + 0.35 * musicEnv) : 1;
+          val = clampF(teaseState.targetPeak * modA * musicScale, 0, 1);
+          valAlt = clampF(teaseState.targetPeak * modB * musicScale, 0, 1);
           hudText = teaseState.targetPeak < 0.7
-            ? `TEASE · Fake-Out Hover (${Math.round(val * 100)}%)`
-            : `TEASE · Edging Peak (${Math.round(val * 100)}%)`;
+            ? `TEASE #${cyc} · Fake-Out Hover (${Math.round(val * 100)}%)`
+            : `TEASE #${cyc} · ${hoverLabel} (${Math.round(val * 100)}%)`;
+
           if (teaseState.elapsed >= teaseState.dur) {
             teaseState.phase = 'pause';
             teaseState.elapsed = 0;
             teaseState.dur = randRange(3000, 8500) * speed;
+            teaseState.ghostAt = Math.random() < 0.35 ? teaseState.dur * randRange(0.42, 0.58) : -1;
           }
         } else {
-          val = 0;
           const rem = Math.max(0, (teaseState.dur - teaseState.elapsed) / 1000);
           const waitingCool = pVal > lower;
-          hudText = waitingCool
-            ? `TEASE · Cooling (P:${Math.round(pVal * 100)}% > ${Math.round(lower * 100)}%)`
-            : `TEASE · Denied (${rem.toFixed(1)}s)`;
+          const ghostActive = !waitingCool
+            && teaseState.ghostAt > 0
+            && teaseState.elapsed >= teaseState.ghostAt
+            && teaseState.elapsed <= (teaseState.ghostAt + 1150);
+
+          if (ghostActive) {
+            const gp = (teaseState.elapsed - teaseState.ghostAt) / 1150;
+            val = Math.sin(gp * Math.PI) * 0.18;
+            valAlt = val * 0.8;
+            freqOffsetA = 20;
+            freqOffsetB = 20;
+            hudText = `TEASE #${cyc} · Ghost Whisper (${rem.toFixed(1)}s)`;
+          } else {
+            val = 0;
+            valAlt = 0;
+            hudText = waitingCool
+              ? `TEASE #${cyc} · Cooling (P:${Math.round(pVal * 100)}% > ${Math.round(lower * 100)}%)`
+              : `TEASE #${cyc} · Denied (${rem.toFixed(1)}s)`;
+          }
+
           if (teaseState.elapsed >= teaseState.dur && !waitingCool) {
             teaseState.phase = 'climb';
             teaseState.elapsed = 0;
-            teaseState.dur = randRange(3000, 6000) * speed;
-            teaseState.targetPeak = Math.random() < 0.3 ? randRange(0.45, 0.62) : randRange(0.88, 1.0);
+            teaseState.cycle = cyc + 1;
+            teaseState.pattern = pickDifferent(TEASE_PATTERNS, pat);
+            teaseState.dur = randRange(3200, 7200) * speed;
+            teaseState.targetPeak = Math.random() < 0.25 ? randRange(0.48, 0.65) : randRange(0.86, 1.0);
+            teaseState.ghostAt = -1;
           }
         }
-        const scaled = val * ceilScale;
-        const freq = clamp(75 - scaled * 58, 14, 80);
-        return { ...routeStandalone(scaled, scaled, freq, freq), limiting: false };
+
+        const safeVal = Number.isFinite(val) ? clampF(val, 0, 1) : 0;
+        const safeAlt = Number.isFinite(valAlt) ? clampF(valAlt, 0, 1) : 0;
+        const scaledA = safeVal * ceilScale;
+        const scaledB = safeAlt * ceilScale;
+        const freqA = clamp(75 - scaledA * 58 + freqOffsetA, 14, 110);
+        const freqB = clamp(78 - scaledB * 58 + freqOffsetB, 14, 110);
+        return { ...routeStandalone(scaledA, scaledB, freqA, freqB), limiting: false };
       }
 
       if (tuning.mode === 'milking') {
@@ -1176,8 +1323,20 @@
         valB = applySustainRelief(valB, hotMsB, tuning.breathe);
 
         const feel = FEEL_PRESETS[tuning.feel] || FEEL_PRESETS.balanced;
-        freqA = clamp(feel.maxP - valA * (feel.maxP - feel.minP), 10, 240);
-        freqB = clamp(feel.maxP - valB * (feel.maxP - feel.minP), 10, 240);
+        if (tuning.targetCh === 'a') {
+          valA = Math.max(valA, valB);
+          valB = 0;
+          freqA = clamp(feel.maxP - valA * (feel.maxP - feel.minP), 10, 240);
+          freqB = 40;
+        } else if (tuning.targetCh === 'b') {
+          valB = Math.max(valA, valB);
+          valA = 0;
+          freqA = 40;
+          freqB = clamp(feel.maxP - valB * (feel.maxP - feel.minP), 10, 240);
+        } else {
+          freqA = clamp(feel.maxP - valA * (feel.maxP - feel.minP), 10, 240);
+          freqB = clamp(feel.maxP - valB * (feel.maxP - feel.minP), 10, 240);
+        }
       } else {
         const res = stepStandaloneMode(25);
         if (res.done) return;

@@ -1,0 +1,12 @@
+{
+  "id": "speaker-matrix",
+  "name": "Speaker Matrix (PipeWire)",
+  "version": "1.0.0",
+  "author": "OmniDeck Studio",
+  "description": "System-wide PipeWire multi-speaker combiner with live per-output crossover, 3-band EQ, delay alignment, and interactive dual-curve studio GUI.",
+  "main": "index.js",
+  "style": "style.css",
+  "styles": [
+    "style.css"
+  ]
+}

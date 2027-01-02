@@ -162,10 +162,16 @@
   background: var(--accent, #1da0c3);
   transition: width 40ms linear;
 }
+.coyote-tease-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.coyote-panel [hidden],
 .coyote-section[hidden],
 .coyote-dyn-row[hidden],
 .coyote-row[hidden] {
-  display: none;
+  display: none !important;
 }
 .coyote-hud {
   padding: 6px 8px;

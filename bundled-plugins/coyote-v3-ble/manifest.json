@@ -1,7 +1,7 @@
 {
   "id": "coyote-v3-ble",
   "name": "Coyote V3 (App Relay)",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "description": "DG-LAB Coyote V3 controller with Music Reactive DSP, Kegel Trainer, Relax/Down-Train, Tease & Edge, Milking Wave, and Roulette modes.",
   "author": "OmniDeck Studio",
   "main": "index.js",
